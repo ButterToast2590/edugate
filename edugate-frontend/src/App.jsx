@@ -2,6 +2,15 @@ import { Routes, Route } from 'react-router-dom'
 import Landing from './pages/Landing'
 import Login from './pages/Login'
 import Placeholder from './pages/Placeholder'
+import RequireRole from './components/RequireRole'
+
+function Protected({ role, title }) {
+  return (
+    <RequireRole roles={[role]}>
+      <Placeholder title={title} />
+    </RequireRole>
+  )
+}
 
 export default function App() {
   return (
@@ -9,10 +18,10 @@ export default function App() {
       <Route path="/" element={<Landing />} />
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Placeholder title="Register (new enrollees)" />} />
-      <Route path="/admin" element={<Placeholder title="Administrator Portal" />} />
-      <Route path="/faculty" element={<Placeholder title="Faculty Portal" />} />
-      <Route path="/cashier" element={<Placeholder title="Cashier Portal" />} />
-      <Route path="/student" element={<Placeholder title="Student Portal" />} />
+      <Route path="/admin" element={<Protected role="admin" title="Administrator Portal" />} />
+      <Route path="/faculty" element={<Protected role="faculty" title="Faculty Portal" />} />
+      <Route path="/cashier" element={<Protected role="cashier" title="Cashier Portal" />} />
+      <Route path="/student" element={<Protected role="student" title="Student Portal" />} />
     </Routes>
   )
 }
