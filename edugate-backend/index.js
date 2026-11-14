@@ -1,0 +1,33 @@
+require('dotenv').config()
+const express = require('express')
+const cors = require('cors')
+const { initializeApp, cert } = require('firebase-admin/app')
+const { getFirestore } = require('firebase-admin/firestore')
+const serviceAccount = require('./serviceAccountKey.json')
+
+initializeApp({ credential: cert(serviceAccount) })
+const db = getFirestore()
+
+const app = express()
+app.use(cors({ origin: 'http://localhost:5173' }))
+app.use(express.json())
+
+// Is the server alive?
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'ok' })
+})
+
+// Can the server talk to Firestore?
+app.get('/api/db-check', async (req, res) => {
+  try {
+    const snap = await db.collection('courses').limit(1).get()
+    res.json({ connected: true, documentsFound: snap.size })
+  } catch (error) {
+    res.status(500).json({ connected: false, error: error.message })
+  }
+})
+
+const PORT = process.env.PORT || 5000
+app.listen(PORT, () => {
+  console.log(`EduGate API running on http://localhost:${PORT}`)
+})
