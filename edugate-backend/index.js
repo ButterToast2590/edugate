@@ -4,6 +4,7 @@ const cors = require('cors')
 const { initializeApp, cert } = require('firebase-admin/app')
 const { getFirestore } = require('firebase-admin/firestore')
 const serviceAccount = require('./serviceAccountKey.json')
+const { requireRole } = require('./middleware/auth')
 
 initializeApp({ credential: cert(serviceAccount) })
 const db = getFirestore()
@@ -11,6 +12,10 @@ const db = getFirestore()
 const app = express()
 app.use(cors({ origin: 'http://localhost:5173' }))
 app.use(express.json())
+
+app.get('/api/admin/ping', requireRole('admin'), (req, res) => {
+  res.json({ message: 'Hello admin', uid: req.user.uid })
+})
 
 // Is the server alive?
 app.get('/api/health', (req, res) => {
