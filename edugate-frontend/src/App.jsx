@@ -1,9 +1,8 @@
 import { Routes, Route } from 'react-router-dom'
 import Landing from './pages/Landing'
-import Login from './pages/Login'
 import Placeholder from './pages/Placeholder'
-import RequireRole from './components/RequireRole'
 import AdminDashboard from './pages/AdminDashboard'
+import RequireRole from './components/RequireRole'
 
 function Protected({ role, title }) {
   return (
@@ -17,7 +16,7 @@ export default function App() {
   return (
     <Routes>
       <Route path="/" element={<Landing />} />
-      <Route path="/login" element={<Login />} />
+      <Route path="/login" element={<Landing openLogin />} />
       <Route path="/register" element={<Placeholder title="Register (new enrollees)" />} />
       <Route path="/admin" element={<RequireRole roles={['admin']}><AdminDashboard /></RequireRole>} />
       <Route path="/faculty" element={<Protected role="faculty" title="Faculty Portal" />} />

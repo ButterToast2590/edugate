@@ -13,11 +13,15 @@ router.get('/', requireRole('admin', 'faculty', 'cashier', 'student'), async (re
 // Only admins can add courses
 router.post('/', requireRole('admin'), async (req, res) => {
   const db = getFirestore()
-  const { title, units, pricePerUnit, prerequisites } = req.body
+  const { title, units, pricePerUnit, prerequisites, yearLevel, semester } = req.body
   const code = String(req.body.courseCode || '').trim().toUpperCase()
+  const program = String(req.body.program || '').trim().toUpperCase()
 
   if (!/^[A-Z0-9-]+$/.test(code)) {
     return res.status(400).json({ error: 'Course code may only use letters, numbers and dashes' })
+  }
+  if (!/^[A-Z0-9-]+$/.test(program)) {
+    return res.status(400).json({ error: 'Program is required (for example BSIT)' })
   }
   if (!title || !String(title).trim()) {
     return res.status(400).json({ error: 'Title is required' })
@@ -27,6 +31,12 @@ router.post('/', requireRole('admin'), async (req, res) => {
   }
   if (!Number.isFinite(pricePerUnit) || pricePerUnit < 0) {
     return res.status(400).json({ error: 'Price per unit must be 0 or more' })
+  }
+  if (![1, 2, 3, 4].includes(yearLevel)) {
+    return res.status(400).json({ error: 'Year level must be 1 to 4' })
+  }
+  if (![1, 2, 3].includes(semester)) {
+    return res.status(400).json({ error: 'Semester must be 1, 2 or 3 (summer)' })
   }
   if (!Array.isArray(prerequisites)) {
     return res.status(400).json({ error: 'Prerequisites must be a list' })
@@ -53,6 +63,9 @@ router.post('/', requireRole('admin'), async (req, res) => {
     title: String(title).trim(),
     units,
     pricePerUnit,
+    program,
+    yearLevel,
+    semester,
     prerequisites: prereqs,
   })
   res.status(201).json({ ok: true })

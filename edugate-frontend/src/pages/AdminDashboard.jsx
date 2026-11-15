@@ -4,7 +4,16 @@ import { signOut } from 'firebase/auth'
 import { auth } from '../firebase'
 import { apiFetch } from '../api'
 
-const empty = { courseCode: '', title: '', units: '', pricePerUnit: '', prerequisites: '' }
+const empty = {
+  courseCode: '',
+  title: '',
+  units: '',
+  pricePerUnit: '',
+  program: '',
+  yearLevel: '1',
+  semester: '1',
+  prerequisites: '',
+}
 
 export default function AdminDashboard() {
   const navigate = useNavigate()
@@ -32,6 +41,9 @@ export default function AdminDashboard() {
       title: form.title,
       units: Number(form.units),
       pricePerUnit: Number(form.pricePerUnit),
+      program: form.program,
+      yearLevel: Number(form.yearLevel),
+      semester: Number(form.semester),
       prerequisites: form.prerequisites
         .split(',')
         .map((s) => s.trim())
@@ -65,7 +77,7 @@ export default function AdminDashboard() {
   const input = 'rounded border p-2'
 
   return (
-    <div className="mx-auto max-w-4xl p-8">
+    <div className="mx-auto max-w-5xl p-8">
       <div className="flex items-center justify-between">
         <h1 className="text-3xl font-bold text-blue-800">Administrator Portal</h1>
         <button
@@ -83,6 +95,19 @@ export default function AdminDashboard() {
         <input className={input} placeholder="Title" value={form.title} onChange={set('title')} required />
         <input className={input} type="number" step="0.5" placeholder="Units" value={form.units} onChange={set('units')} required />
         <input className={input} type="number" placeholder="Price per unit (PHP)" value={form.pricePerUnit} onChange={set('pricePerUnit')} required />
+        <input className={input} placeholder="Program (e.g. BSIT)" value={form.program} onChange={set('program')} required />
+        <div className="flex gap-3">
+          <select className={input + ' flex-1'} value={form.yearLevel} onChange={set('yearLevel')}>
+            <option value="1">Year 1</option>
+            <option value="2">Year 2</option>
+            <option value="3">Year 3</option>
+            <option value="4">Year 4</option>
+          </select>
+          <select className={input + ' flex-1'} value={form.semester} onChange={set('semester')}>
+            <option value="1">1st semester</option>
+            <option value="2">2nd semester</option>
+          </select>
+        </div>
         <input className={input + ' sm:col-span-2'} placeholder="Prerequisites, comma separated (e.g. IT101, IT102)" value={form.prerequisites} onChange={set('prerequisites')} />
         <button className="rounded bg-blue-700 py-2 font-semibold text-white hover:bg-blue-800 sm:col-span-2">
           Add course
@@ -99,6 +124,7 @@ export default function AdminDashboard() {
               <th>Title</th>
               <th>Units</th>
               <th>Price/unit</th>
+              <th>Curriculum slot</th>
               <th>Prerequisites</th>
               <th></th>
             </tr>
@@ -110,6 +136,7 @@ export default function AdminDashboard() {
                 <td>{c.title}</td>
                 <td>{c.units}</td>
                 <td>{c.pricePerUnit}</td>
+                <td>{c.program ? c.program + ' Y' + c.yearLevel + ' S' + c.semester : '-'}</td>
                 <td>{c.prerequisites.join(', ') || 'None'}</td>
                 <td>
                   <button onClick={() => handleDelete(c.courseCode)} className="text-red-600 hover:underline">
@@ -120,7 +147,7 @@ export default function AdminDashboard() {
             ))}
             {courses.length === 0 && (
               <tr>
-                <td colSpan="6" className="py-4 text-gray-500">No courses yet.</td>
+                <td colSpan="7" className="py-4 text-gray-500">No courses yet.</td>
               </tr>
             )}
           </tbody>
