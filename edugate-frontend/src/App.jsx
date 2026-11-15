@@ -3,6 +3,7 @@ import Landing from './pages/Landing'
 import Login from './pages/Login'
 import Placeholder from './pages/Placeholder'
 import RequireRole from './components/RequireRole'
+import AdminDashboard from './pages/AdminDashboard'
 
 function Protected({ role, title }) {
   return (
@@ -18,7 +19,7 @@ export default function App() {
       <Route path="/" element={<Landing />} />
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Placeholder title="Register (new enrollees)" />} />
-      <Route path="/admin" element={<Protected role="admin" title="Administrator Portal" />} />
+      <Route path="/admin" element={<RequireRole roles={['admin']}><AdminDashboard /></RequireRole>} />
       <Route path="/faculty" element={<Protected role="faculty" title="Faculty Portal" />} />
       <Route path="/cashier" element={<Protected role="cashier" title="Cashier Portal" />} />
       <Route path="/student" element={<Protected role="student" title="Student Portal" />} />

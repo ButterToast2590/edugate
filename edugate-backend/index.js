@@ -32,6 +32,14 @@ app.get('/api/db-check', async (req, res) => {
   }
 })
 
+app.use('/api/courses', require('./routes/courses'))
+
+// Catch-all so errors come back as JSON
+app.use((err, req, res, next) => {
+  console.error(err)
+  res.status(500).json({ error: 'Server error' })
+})
+
 const PORT = process.env.PORT || 5000
 app.listen(PORT, () => {
   console.log(`EduGate API running on http://localhost:${PORT}`)
