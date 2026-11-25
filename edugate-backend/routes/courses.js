@@ -4,13 +4,11 @@ const { requireRole } = require('../middleware/auth')
 
 const router = express.Router()
 
-// Anyone logged in can read the catalog
 router.get('/', requireRole('admin', 'faculty', 'cashier', 'student'), async (req, res) => {
   const snap = await getFirestore().collection('courses').orderBy('courseCode').get()
   res.json(snap.docs.map((d) => d.data()))
 })
 
-// Only admins can add courses
 router.post('/', requireRole('admin'), async (req, res) => {
   const db = getFirestore()
   const { title, units, pricePerUnit, prerequisites, yearLevel, semester } = req.body

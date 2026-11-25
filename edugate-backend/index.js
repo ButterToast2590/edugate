@@ -40,6 +40,10 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Server error' })
 })
 
+app.use('/api/courses', require('./routes/courses'))
+
+app.use('/api/academic-periods', require('./routes/academicPeriods'))
+
 const PORT = process.env.PORT || 5000
 app.listen(PORT, () => {
   console.log(`EduGate API running on http://localhost:${PORT}`)

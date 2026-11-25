@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { signOut } from 'firebase/auth'
 import { auth } from '../firebase'
 import { apiFetch } from '../api'
+import AcademicPeriods from '../components/AcademicPeriods'
 
 const empty = {
   courseCode: '',
@@ -87,7 +88,8 @@ export default function AdminDashboard() {
           Sign out
         </button>
       </div>
-
+      
+      <AcademicPeriods />
       <h2 className="mt-8 text-xl font-semibold">Course catalog</h2>
 
       <form onSubmit={handleSubmit} className="mt-4 grid gap-3 sm:grid-cols-2">
