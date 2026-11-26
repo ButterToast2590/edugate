@@ -44,6 +44,10 @@ app.use('/api/courses', require('./routes/courses'))
 
 app.use('/api/academic-periods', require('./routes/academicPeriods'))
 
+app.use('/api/academic-periods', require('./routes/academicPeriods'))
+
+app.use('/api/faculty', require('./routes/faculty'))
+
 const PORT = process.env.PORT || 5000
 app.listen(PORT, () => {
   console.log(`EduGate API running on http://localhost:${PORT}`)
