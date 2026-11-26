@@ -5,11 +5,13 @@ import { auth } from '../firebase'
 import AcademicPeriods from '../components/AcademicPeriods'
 import CourseCatalog from '../components/CourseCatalog'
 import FacultyManagement from '../components/FacultyManagement'
+import EnrollmentPersonnel from '../components/EnrollmentPersonnel'
 
 const tabs = [
   { id: 'periods', label: 'Academic periods' },
   { id: 'courses', label: 'Courses' },
   { id: 'faculty', label: 'Faculty' },
+  { id: 'personnel', label: 'Enrollment personnel' },
 ]
 
 export default function AdminDashboard() {
@@ -53,6 +55,7 @@ export default function AdminDashboard() {
       {tab === 'periods' && <AcademicPeriods />}
       {tab === 'courses' && <CourseCatalog />}
       {tab === 'faculty' && <FacultyManagement />}
+      {tab === 'personnel' && <EnrollmentPersonnel />}
     </div>
   )
 }
