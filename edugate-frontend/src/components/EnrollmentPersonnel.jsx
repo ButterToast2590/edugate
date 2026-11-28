@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { apiFetch } from '../api'
+import ConfirmDialog from './ConfirmDialog'
 
 const semesterName = { 1: '1st semester', 2: '2nd semester', 3: 'Summer' }
 const dutyLabel = { on: 'On duty now', upcoming: 'Upcoming', ended: 'Ended' }
@@ -12,6 +13,7 @@ export default function EnrollmentPersonnel() {
   const [form, setForm] = useState({ uid: '', startDate: '', endDate: '' })
   const [editing, setEditing] = useState(null)
   const [message, setMessage] = useState('')
+  const [removeTarget, setRemoveTarget] = useState(null)
 
   const period = periods.find((p) => p.id === periodId)
 
@@ -86,7 +88,6 @@ export default function EnrollmentPersonnel() {
   }
 
   async function handleRemove(a) {
-    if (!window.confirm('Remove ' + a.name + ' from enrollment duty?')) return
     const res = await apiFetch('/api/enrollment-personnel/' + periodId + '/' + a.uid, {
       method: 'DELETE',
     })
@@ -188,7 +189,7 @@ export default function EnrollmentPersonnel() {
                       <button onClick={() => startEdit(a)} className="text-blue-700 hover:underline">
                         Edit dates
                       </button>
-                      <button onClick={() => handleRemove(a)} className="text-red-600 hover:underline">
+                      <button onClick={() => setRemoveTarget(a)} className="text-red-600 hover:underline">
                         Remove
                       </button>
                     </td>
@@ -242,6 +243,19 @@ export default function EnrollmentPersonnel() {
             </table>
           </div>
         </>
+      )}
+        {removeTarget && (<ConfirmDialog
+          title={'Remove ' + removeTarget.name + '?'}
+          message="They will be removed from enrollment duty for this period. Their faculty account is not affected."
+          confirmLabel="Remove"
+          danger
+          onConfirm={() => {
+            const a = removeTarget
+            setRemoveTarget(null)
+            handleRemove(a)
+          }}
+          onCancel={() => setRemoveTarget(null)}
+        />
       )}
     </div>
   )

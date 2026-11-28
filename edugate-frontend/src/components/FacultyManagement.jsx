@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { apiFetch } from '../api'
+import ConfirmDialog from './ConfirmDialog'
 
 const emptyForm = {
   firstName: '',
@@ -17,6 +18,7 @@ export default function FacultyManagement() {
   const [form, setForm] = useState(emptyForm)
   const [editing, setEditing] = useState(null)
   const [message, setMessage] = useState('')
+  const [confirmTarget, setConfirmTarget] = useState(null)
 
   async function load() {
     const data = await apiFetch('/api/faculty')
@@ -64,17 +66,18 @@ export default function FacultyManagement() {
     load()
   }
 
-  async function toggleStatus(f) {
-    const activate = f.status === 'INACTIVE'
-    if (!activate && !window.confirm('Deactivate ' + fullName(f) + '? They will not be able to log in.')) {
-      return
-    }
+  async function changeStatus(f, activate) {
     const data = await apiFetch('/api/faculty/' + f.uid + '/status', {
       method: 'PATCH',
       body: JSON.stringify({ active: activate }),
     })
     setMessage(data.error || (activate ? 'Account activated.' : 'Account deactivated.'))
     load()
+  }
+
+  function toggleStatus(f) {
+    if (f.status === 'INACTIVE') changeStatus(f, true)
+    else setConfirmTarget(f)
   }
 
   const input = 'rounded border p-2'
@@ -152,6 +155,19 @@ export default function FacultyManagement() {
           </tbody>
         </table>
       </div>
+          {confirmTarget && (<ConfirmDialog
+          title={'Deactivate ' + fullName(confirmTarget) + '?'}
+          message="They will not be able to log in until you activate the account again. Their records are kept."
+          confirmLabel="Deactivate"
+          danger
+          onConfirm={() => {
+            const f = confirmTarget
+            setConfirmTarget(null)
+            changeStatus(f, false)
+          }}
+          onCancel={() => setConfirmTarget(null)}
+        />
+      )}
     </div>
   )
 }

@@ -25,30 +25,24 @@ app.get('/api/health', (req, res) => {
 // Can the server talk to Firestore?
 app.get('/api/db-check', async (req, res) => {
   try {
-    const snap = await db.collection('courses').limit(1).get()
+    const snap = await db.collection('users').limit(1).get()
     res.json({ connected: true, documentsFound: snap.size })
   } catch (error) {
     res.status(500).json({ connected: false, error: error.message })
   }
 })
 
-app.use('/api/courses', require('./routes/courses'))
+app.use('/api/academic-periods', require('./routes/academicPeriods'))
+app.use('/api/programs', require('./routes/programs'))
+app.use('/api/subjects', require('./routes/subjects'))
+app.use('/api/faculty', require('./routes/faculty'))
+app.use('/api/enrollment-personnel', require('./routes/enrollmentPersonnel'))
 
-// Catch-all so errors come back as JSON
+// Catch-all so errors come back as JSON (must stay after all the routes)
 app.use((err, req, res, next) => {
   console.error(err)
   res.status(500).json({ error: 'Server error' })
 })
-
-app.use('/api/courses', require('./routes/courses'))
-
-app.use('/api/academic-periods', require('./routes/academicPeriods'))
-
-app.use('/api/academic-periods', require('./routes/academicPeriods'))
-
-app.use('/api/faculty', require('./routes/faculty'))
-
-app.use('/api/enrollment-personnel', require('./routes/enrollmentPersonnel'))
 
 const PORT = process.env.PORT || 5000
 app.listen(PORT, () => {

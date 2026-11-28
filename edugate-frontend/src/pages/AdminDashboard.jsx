@@ -3,13 +3,15 @@ import { useNavigate } from 'react-router-dom'
 import { signOut } from 'firebase/auth'
 import { auth } from '../firebase'
 import AcademicPeriods from '../components/AcademicPeriods'
-import CourseCatalog from '../components/CourseCatalog'
+import ProgramsManager from '../components/ProgramsManager'
+import SubjectsManager from '../components/SubjectsManager'
 import FacultyManagement from '../components/FacultyManagement'
 import EnrollmentPersonnel from '../components/EnrollmentPersonnel'
 
 const tabs = [
   { id: 'periods', label: 'Academic periods' },
   { id: 'courses', label: 'Courses' },
+  { id: 'subjects', label: 'Subjects' },
   { id: 'faculty', label: 'Faculty' },
   { id: 'personnel', label: 'Enrollment personnel' },
 ]
@@ -35,7 +37,7 @@ export default function AdminDashboard() {
         </button>
       </div>
 
-      <nav className="mt-6 flex gap-6 border-b">
+      <nav className="mt-6 flex gap-6 overflow-x-auto whitespace-nowrap border-b">
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -53,7 +55,8 @@ export default function AdminDashboard() {
       </nav>
 
       {tab === 'periods' && <AcademicPeriods />}
-      {tab === 'courses' && <CourseCatalog />}
+      {tab === 'courses' && <ProgramsManager />}
+      {tab === 'subjects' && <SubjectsManager />}
       {tab === 'faculty' && <FacultyManagement />}
       {tab === 'personnel' && <EnrollmentPersonnel />}
     </div>
