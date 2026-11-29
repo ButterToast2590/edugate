@@ -8,6 +8,7 @@ import SubjectsManager from '../components/SubjectsManager'
 import CurriculumManager from '../components/CurriculumManager'
 import FacultyManagement from '../components/FacultyManagement'
 import EnrollmentPersonnel from '../components/EnrollmentPersonnel'
+import OfferingsManager from '../components/OfferingsManager'
 
 const tabs = [
   { id: 'periods', label: 'Academic periods' },
@@ -16,6 +17,7 @@ const tabs = [
   { id: 'curriculum', label: 'Curriculum' },
   { id: 'faculty', label: 'Faculty' },
   { id: 'personnel', label: 'Enrollment personnel' },
+  { id: 'offerings', label: 'Offerings' },
 ]
 
 export default function AdminDashboard() {
@@ -67,6 +69,7 @@ export default function AdminDashboard() {
       {tab === 'curriculum' && <CurriculumManager />}
       {tab === 'faculty' && <FacultyManagement />}
       {tab === 'personnel' && <EnrollmentPersonnel />}
+      {tab === 'offerings' && <OfferingsManager />}
     </div>
   )
 }

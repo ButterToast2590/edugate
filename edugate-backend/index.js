@@ -38,6 +38,7 @@ app.use('/api/subjects', require('./routes/subjects'))
 app.use('/api/faculty', require('./routes/faculty'))
 app.use('/api/enrollment-personnel', require('./routes/enrollmentPersonnel'))
 app.use('/api/curricula', require('./routes/curricula'))
+app.use('/api/offerings', require('./routes/offerings'))
 
 // Catch-all so errors come back as JSON (must stay after all the routes)
 app.use((err, req, res, next) => {
