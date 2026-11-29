@@ -1,46 +1,86 @@
 import { useEffect, useRef, useState } from 'react'
 import { apiFetch } from '../api'
 import ConfirmDialog from './ConfirmDialog'
+import Drawer from './Drawer'
+import { useToast } from './toastContext'
 
 const MAX_PREREQUISITES = 10
 const emptyForm = { code: '', title: '', units: '', prerequisites: [] }
 const cleanCode = (v) => v.toUpperCase().replace(/[^A-Z0-9-]/g, '')
 const grade = (g) => Number(g).toFixed(2)
+const prereqKey = (list) => list.map((p) => p.code + ':' + Number(p.minGrade)).join(',')
 
 export default function SubjectsManager() {
+  const toast = useToast()
   const [subjects, setSubjects] = useState([])
   const [gradeScale, setGradeScale] = useState({ options: [3], defaultGrade: 3 })
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [drawer, setDrawer] = useState(null) // { editing: subject or null, initial: form values }
   const [form, setForm] = useState(emptyForm)
   const [pick, setPick] = useState({ code: '', minGrade: '3' })
-  const [editing, setEditing] = useState(null)
-  const [notice, setNotice] = useState(null)
+  const [formError, setFormError] = useState('')
   const [busy, setBusy] = useState(false)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('ACTIVE')
   const [confirm, setConfirm] = useState(null) // { kind: 'delete' | 'deactivate', item }
-  const formRef = useRef(null)
+  const errorRef = useRef(null)
 
   async function load() {
     const data = await apiFetch('/api/subjects')
-    if (Array.isArray(data)) setSubjects(data)
-    else setNotice({ type: 'error', text: data.error || 'Could not load subjects' })
+    if (Array.isArray(data)) {
+      setSubjects(data)
+      setLoadError('')
+    } else {
+      setLoadError(data.error || 'Could not load subjects')
+    }
     setLoading(false)
   }
 
   useEffect(() => {
     async function init() {
-      const scale = await apiFetch('/api/subjects/grade-options')
+      // Ask for both at the same time, so the page waits for one round trip instead of two
+      const [scale] = await Promise.all([apiFetch('/api/subjects/grade-options'), load()])
       if (scale.options) {
         setGradeScale(scale)
         setPick({ code: '', minGrade: String(scale.defaultGrade) })
       } else {
-        setNotice({ type: 'error', text: scale.error || 'Could not load the grading scale' })
+        toast.error(scale.error || 'Could not load the grading scale')
       }
-      load()
     }
     init()
   }, [])
+  
+  // Keep a red message in view if the panel is scrolled
+  useEffect(() => {
+    if (formError) errorRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [formError])
+
+  function openDrawer(subject) {
+    const initial = subject
+      ? {
+          code: subject.code,
+          title: subject.title,
+          units: String(subject.units),
+          prerequisites: subject.prerequisites.map((p) => ({ ...p })),
+        }
+      : emptyForm
+    setForm({ ...initial, prerequisites: initial.prerequisites.map((p) => ({ ...p })) })
+    setPick({ code: '', minGrade: String(gradeScale.defaultGrade) })
+    setFormError('')
+    setDrawer({ editing: subject, initial })
+  }
+
+  const closeDrawer = () => setDrawer(null)
+
+  // A prerequisite that is chosen but not added yet also counts as unsaved
+  const dirty =
+    drawer !== null &&
+    (form.code !== drawer.initial.code ||
+      form.title !== drawer.initial.title ||
+      form.units !== drawer.initial.units ||
+      prereqKey(form.prerequisites) !== prereqKey(drawer.initial.prerequisites) ||
+      pick.code !== '')
 
   const titleOf = (code) => subjects.find((s) => s.code === code)?.title || ''
 
@@ -52,35 +92,18 @@ export default function SubjectsManager() {
       !form.prerequisites.some((p) => p.code === s.code)
   )
 
-  const set = (key) => (e) =>
-    setForm({ ...form, [key]: key === 'code' ? cleanCode(e.target.value) : e.target.value })
-
-  function resetForm() {
-    setEditing(null)
-    setForm(emptyForm)
-    setPick({ code: '', minGrade: String(gradeScale.defaultGrade) })
-  }
-
-  function startEdit(s) {
-    setEditing(s)
-    setForm({
-      code: s.code,
-      title: s.title,
-      units: String(s.units),
-      prerequisites: s.prerequisites.map((p) => ({ ...p })),
-    })
-    setPick({ code: '', minGrade: String(gradeScale.defaultGrade) })
-    setNotice(null)
-    formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  const set = (key) => (e) => {
+    const value = key === 'code' ? cleanCode(e.target.value) : e.target.value
+    setForm({ ...form, [key]: value })
   }
 
   function addPrerequisite() {
     if (!pick.code) {
-      setNotice({ type: 'error', text: 'Choose a subject to add as a prerequisite.' })
+      setFormError('Choose a subject to add as a prerequisite.')
       return
     }
     if (form.prerequisites.length >= MAX_PREREQUISITES) {
-      setNotice({ type: 'error', text: 'A subject can have at most ' + MAX_PREREQUISITES + ' prerequisites.' })
+      setFormError('A subject can have at most ' + MAX_PREREQUISITES + ' prerequisites.')
       return
     }
     setForm({
@@ -88,27 +111,34 @@ export default function SubjectsManager() {
       prerequisites: [...form.prerequisites, { code: pick.code, minGrade: Number(pick.minGrade) }],
     })
     setPick({ ...pick, code: '' })
-    setNotice(null)
+    setFormError('')
   }
 
   function removePrerequisite(code) {
     setForm({ ...form, prerequisites: form.prerequisites.filter((p) => p.code !== code) })
+    setFormError('')
   }
 
   async function handleSubmit(e) {
     e.preventDefault()
     if (busy) return
-    setNotice(null)
+    setFormError('')
 
+    if (pick.code) {
+      setFormError(
+        pick.code + ' is chosen but not added yet. Click Add prerequisite to include it, or clear the choice.'
+      )
+      return
+    }
     if (form.prerequisites.some((p) => p.code === form.code)) {
-      setNotice({ type: 'error', text: 'A subject cannot be its own prerequisite.' })
+      setFormError('A subject cannot be its own prerequisite.')
       return
     }
 
     setBusy(true)
-    const isEdit = editing !== null
-    const data = await apiFetch(isEdit ? '/api/subjects/' + editing.code : '/api/subjects', {
-      method: isEdit ? 'PATCH' : 'POST',
+    const editing = drawer.editing
+    const data = await apiFetch(editing ? '/api/subjects/' + editing.code : '/api/subjects', {
+      method: editing ? 'PATCH' : 'POST',
       body: JSON.stringify({
         code: form.code,
         title: form.title,
@@ -118,24 +148,23 @@ export default function SubjectsManager() {
     })
     setBusy(false)
     if (data.error) {
-      setNotice({ type: 'error', text: data.error })
+      setFormError(data.error)
       return
     }
-    setNotice({ type: 'ok', text: isEdit ? 'Subject updated.' : 'Subject added.' })
-    resetForm()
+    toast.success(form.code + (editing ? ' updated.' : ' added.'))
+    closeDrawer()
     load()
   }
 
   async function changeStatus(s, activate) {
-    setNotice(null)
     setBusy(true)
     const data = await apiFetch('/api/subjects/' + s.code + '/status', {
       method: 'PATCH',
       body: JSON.stringify({ active: activate }),
     })
     setBusy(false)
-    if (data.error) setNotice({ type: 'error', text: data.error })
-    else setNotice({ type: 'ok', text: s.code + (activate ? ' activated.' : ' deactivated.') })
+    if (data.error) toast.error(data.error)
+    else toast.success(s.code + (activate ? ' activated.' : ' deactivated.'))
     load()
   }
 
@@ -146,16 +175,11 @@ export default function SubjectsManager() {
   }
 
   async function deleteSubject(s) {
-    setNotice(null)
     setBusy(true)
     const data = await apiFetch('/api/subjects/' + s.code, { method: 'DELETE' })
     setBusy(false)
-    if (data.error) {
-      setNotice({ type: 'error', text: data.error })
-    } else {
-      setNotice({ type: 'ok', text: s.code + ' deleted.' })
-      if (editing && editing.code === s.code) resetForm()
-    }
+    if (data.error) toast.error(data.error)
+    else toast.success(s.code + ' deleted.')
     load()
   }
 
@@ -173,203 +197,279 @@ export default function SubjectsManager() {
       (!q || s.code.toLowerCase().includes(q) || s.title.toLowerCase().includes(q))
   )
 
-  const input = 'rounded border p-2'
-  const label = 'flex flex-col gap-1 text-sm text-gray-600'
+  const fieldBase =
+    'rounded-xl bg-surface px-4 py-3 outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60'
+  const field = 'w-full ' + fieldBase
+  const pageInput =
+    'rounded-xl border border-line bg-white px-4 py-3 outline-none focus:ring-2 focus:ring-ios-blue'
+  const label = 'flex flex-col gap-1.5 text-sm font-medium'
+  const link = 'text-ios-blue hover:underline disabled:opacity-50'
 
   return (
     <div>
-      <h2 ref={formRef} className="mt-8 text-xl font-semibold">Subjects</h2>
-      <p className="mt-1 text-sm text-gray-600">
-        The subject catalog. Which subjects belong to which course is set in the curriculum.
-      </p>
-
-      <form onSubmit={handleSubmit} className="mt-4 grid gap-3 sm:grid-cols-2">
-        <label className={label}>
-          Subject code
-          <input
-            className={input + (editing ? ' bg-gray-100' : '')}
-            placeholder="e.g. IT101"
-            value={form.code}
-            onChange={set('code')}
-            maxLength={15}
-            minLength={2}
-            disabled={editing !== null}
-            required
-          />
-          {!editing && (
-            <span className="text-xs text-gray-500">Cannot be changed after saving, so double-check it.</span>
-          )}
-        </label>
-        <label className={label}>
-          Units
-          <input
-            className={input}
-            type="number"
-            step="0.5"
-            min="0.5"
-            max="12"
-            placeholder="e.g. 3"
-            value={form.units}
-            onChange={set('units')}
-            required
-          />
-        </label>
-        <label className={label + ' sm:col-span-2'}>
-          Title
-          <input
-            className={input}
-            placeholder="e.g. Introduction to Computing"
-            value={form.title}
-            onChange={set('title')}
-            maxLength={120}
-            minLength={3}
-            required
-          />
-        </label>
-
-        <div className="sm:col-span-2">
-          <p className="text-sm text-gray-600">Prerequisites (optional)</p>
-          <div className="mt-1 flex flex-wrap gap-3">
-            <select
-              className={input + ' min-w-0 flex-1'}
-              value={pick.code}
-              onChange={(e) => setPick({ ...pick, code: e.target.value })}
-            >
-              <option value="">
-                {pickable.length ? 'Choose a subject' : 'No other active subjects to choose from'}
-              </option>
-              {pickable.map((s) => (
-                <option key={s.code} value={s.code}>{s.code} - {s.title}</option>
-              ))}
-            </select>
-            <select
-              className={input}
-              value={pick.minGrade}
-              onChange={(e) => setPick({ ...pick, minGrade: e.target.value })}
-              aria-label="Required grade"
-            >
-              {gradeScale.options.map((g) => (
-                <option key={g} value={g}>
-                  {grade(g)} or better{g === gradeScale.defaultGrade ? ' (passing)' : ''}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              onClick={addPrerequisite}
-              className="rounded border border-blue-700 px-4 py-2 text-blue-700 hover:bg-blue-100"
-            >
-              Add prerequisite
-            </button>
-          </div>
-
-          {form.prerequisites.length > 0 && (
-            <ul className="mt-3 space-y-1 text-sm">
-              {form.prerequisites.map((p) => (
-                <li key={p.code} className="flex items-center justify-between rounded bg-gray-100 px-3 py-2">
-                  <span>
-                    <span className="font-semibold">{p.code}</span>
-                    {titleOf(p.code) && ' - ' + titleOf(p.code)}
-                    <span className="text-gray-500"> (grade {grade(p.minGrade)} or better)</span>
-                  </span>
-                  <button type="button" onClick={() => removePrerequisite(p.code)} className="text-red-600 hover:underline">
-                    Remove
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
+      <div className="mt-8 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-semibold">Subjects</h2>
+          <p className="mt-1 text-sm text-muted">
+            The subject catalog. Which subjects belong to which course is set in the curriculum.
+          </p>
         </div>
-
         <button
-          disabled={busy}
-          className="rounded bg-blue-700 py-2 font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+          onClick={() => openDrawer(null)}
+          className="rounded-full bg-ios-blue px-5 py-2 text-sm font-semibold text-white hover:bg-ios-blue-dark"
         >
-          {busy ? 'Saving...' : editing ? 'Save changes' : 'Add subject'}
+          Add subject
         </button>
-        {editing && (
-          <button type="button" onClick={resetForm} className="rounded border border-blue-700 py-2 text-blue-700 hover:bg-blue-100">
-            Cancel
-          </button>
-        )}
-      </form>
+      </div>
 
-      {notice && (
-        <p className={'mt-3 text-sm ' + (notice.type === 'error' ? 'text-red-600' : 'text-green-700')}>
-          {notice.text}
-        </p>
-      )}
-
-      <div className="mt-8 flex flex-wrap items-center gap-3">
+      <div className="mt-6 flex flex-wrap items-center gap-3">
         <input
-          className={input + ' min-w-0 flex-1'}
+          className={pageInput + ' min-w-0 flex-1'}
           placeholder="Search by code or title"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
-        <select className={input} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+        <select className={pageInput} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
           <option value="ACTIVE">Active only</option>
           <option value="INACTIVE">Inactive only</option>
           <option value="ALL">All</option>
         </select>
       </div>
-      <p className="mt-2 text-sm text-gray-500">
+      <p className="mt-2 text-sm text-muted">
         Showing {visible.length} of {subjects.length} subjects
       </p>
 
-      <div className="mt-2 overflow-x-auto">
+      <div className="mt-3 overflow-x-auto rounded-card border border-line bg-white">
         <table className="w-full text-left text-sm">
           <thead>
-            <tr className="border-b text-gray-600">
-              <th className="py-2">Code</th>
-              <th>Title</th>
-              <th>Units</th>
-              <th>Prerequisites</th>
-              <th>Status</th>
+            <tr className="border-b border-line text-muted">
+              <th className="px-4 py-3 font-medium">Code</th>
+              <th className="font-medium">Title</th>
+              <th className="font-medium">Units</th>
+              <th className="font-medium">Prerequisites</th>
+              <th className="font-medium">Status</th>
               <th></th>
             </tr>
           </thead>
           <tbody>
-            {visible.map((s) => (
-              <tr key={s.code} className={'border-b ' + (s.status === 'INACTIVE' ? 'text-gray-400' : '')}>
-                <td className="py-2 font-semibold">{s.code}</td>
-                <td>{s.title}</td>
-                <td>{s.units}</td>
-                <td>
-                  {s.prerequisites.length
-                    ? s.prerequisites.map((p) => p.code + ' (' + grade(p.minGrade) + ')').join(', ')
-                    : 'None'}
-                </td>
-                <td>{s.status === 'INACTIVE' ? 'Inactive' : 'Active'}</td>
-                <td className="space-x-4 text-right">
-                  <button onClick={() => startEdit(s)} className="text-blue-700 hover:underline">Edit</button>
-                  <button onClick={() => toggleStatus(s)} disabled={busy} className="text-blue-700 hover:underline disabled:opacity-50">
-                    {s.status === 'INACTIVE' ? 'Activate' : 'Deactivate'}
-                  </button>
-                  <button onClick={() => !busy && setConfirm({ kind: 'delete', item: s })} disabled={busy} className="text-red-600 hover:underline disabled:opacity-50">
-                    Delete
-                  </button>
-                </td>
-              </tr>
-            ))}
+            {visible.map((s) => {
+              const inactive = s.status === 'INACTIVE'
+              return (
+                <tr key={s.code} className={'border-b border-line last:border-0 ' + (inactive ? 'text-muted' : '')}>
+                  <td className="px-4 py-3 font-semibold">{s.code}</td>
+                  <td>{s.title}</td>
+                  <td>{s.units}</td>
+                  <td>
+                    {s.prerequisites.length
+                      ? s.prerequisites.map((p) => p.code + ' (' + grade(p.minGrade) + ')').join(', ')
+                      : 'None'}
+                  </td>
+                  <td>
+                    <span
+                      className={
+                        'rounded-full px-2.5 py-0.5 text-xs font-medium ' +
+                        (inactive ? 'bg-surface text-muted' : 'bg-ios-blue/10 text-ios-blue')
+                      }
+                    >
+                      {inactive ? 'Inactive' : 'Active'}
+                    </span>
+                  </td>
+                  <td className="space-x-4 whitespace-nowrap px-4 text-right">
+                    <button onClick={() => openDrawer(s)} disabled={busy} className={link}>
+                      Edit
+                    </button>
+                    <button onClick={() => toggleStatus(s)} disabled={busy} className={link}>
+                      {inactive ? 'Activate' : 'Deactivate'}
+                    </button>
+                    <button
+                      onClick={() => setConfirm({ kind: 'delete', item: s })}
+                      disabled={busy}
+                      className="text-red-600 hover:underline disabled:opacity-50"
+                    >
+                      Delete
+                    </button>
+                  </td>
+                </tr>
+              )
+            })}
             {loading && (
               <tr>
-                <td colSpan="6" className="py-4 text-gray-500">Loading...</td>
+                <td colSpan="6" className="px-4 py-6 text-muted">Loading...</td>
               </tr>
             )}
-            {!loading && subjects.length === 0 && (
+            {!loading && loadError && (
               <tr>
-                <td colSpan="6" className="py-4 text-gray-500">No subjects yet. Add your first one above.</td>
+                <td colSpan="6" className="px-4 py-6 text-red-600">
+                  {loadError}{' '}
+                  <button onClick={load} className="font-medium text-ios-blue hover:underline">
+                    Try again
+                  </button>
+                </td>
               </tr>
             )}
-            {!loading && subjects.length > 0 && visible.length === 0 && (
+            {!loading && !loadError && subjects.length === 0 && (
               <tr>
-                <td colSpan="6" className="py-4 text-gray-500">No subjects match your search or filter.</td>
+                <td colSpan="6" className="px-4 py-6 text-muted">
+                  No subjects yet. Click Add subject to create the first one.
+                </td>
+              </tr>
+            )}
+            {!loading && !loadError && subjects.length > 0 && visible.length === 0 && (
+              <tr>
+                <td colSpan="6" className="px-4 py-6 text-muted">No subjects match your search or filter.</td>
               </tr>
             )}
           </tbody>
         </table>
       </div>
+
+      {drawer && (
+        <Drawer
+          wide
+          title={drawer.editing ? 'Edit subject' : 'Add subject'}
+          dirty={dirty}
+          busy={busy}
+          onClose={closeDrawer}
+          footer={({ requestClose }) => (
+            <>
+              <button
+                type="button"
+                onClick={requestClose}
+                disabled={busy}
+                className="flex-1 rounded-full border border-line py-2.5 font-medium hover:bg-surface disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="subject-form"
+                disabled={busy}
+                className="flex-1 rounded-full bg-ios-blue py-2.5 font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
+              >
+                {busy ? 'Saving...' : drawer.editing ? 'Save changes' : 'Add subject'}
+              </button>
+            </>
+          )}
+        >
+          <form id="subject-form" onSubmit={handleSubmit} className="space-y-4">
+            {formError && (
+              <p ref={errorRef} role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
+                {formError}
+              </p>
+            )}
+
+            <div className="grid grid-cols-2 items-start gap-4">
+              <label className={label}>
+                Subject code
+                <input
+                  className={field}
+                  placeholder="e.g. IT101"
+                  value={form.code}
+                  onChange={set('code')}
+                  maxLength={15}
+                  minLength={2}
+                  disabled={drawer.editing !== null}
+                  required
+                />
+                {!drawer.editing && (
+                  <span className="text-xs font-normal text-muted">
+                    Cannot be changed after saving, so double-check it.
+                  </span>
+                )}
+              </label>
+              <label className={label}>
+                Units
+                <input
+                  className={field}
+                  type="number"
+                  step="0.5"
+                  min="0.5"
+                  max="12"
+                  placeholder="e.g. 3"
+                  value={form.units}
+                  onChange={set('units')}
+                  required
+                />
+              </label>
+            </div>
+
+            <label className={label}>
+              Title
+              <input
+                className={field}
+                placeholder="e.g. Introduction to Computing"
+                value={form.title}
+                onChange={set('title')}
+                maxLength={120}
+                minLength={3}
+                autoFocus={drawer.editing !== null}
+                required
+              />
+            </label>
+
+            <div>
+              <p className="text-sm font-medium">Prerequisites (optional)</p>
+              <div className="mt-1.5 flex flex-wrap gap-3">
+                <select
+                  className={fieldBase + ' min-w-0 flex-1'}
+                  value={pick.code}
+                  onChange={(e) => setPick({ ...pick, code: e.target.value })}
+                  aria-label="Prerequisite subject"
+                >
+                  <option value="">
+                    {pickable.length ? 'Choose a subject' : 'No other active subjects to choose from'}
+                  </option>
+                  {pickable.map((s) => (
+                    <option key={s.code} value={s.code}>
+                      {s.code} - {s.title}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  className={fieldBase}
+                  value={pick.minGrade}
+                  onChange={(e) => setPick({ ...pick, minGrade: e.target.value })}
+                  aria-label="Required grade"
+                >
+                  {gradeScale.options.map((g) => (
+                    <option key={g} value={g}>
+                      {grade(g)} or better{g === gradeScale.defaultGrade ? ' (passing)' : ''}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={addPrerequisite}
+                  className="rounded-full border border-ios-blue px-4 py-2 text-sm font-medium text-ios-blue hover:bg-ios-blue/10"
+                >
+                  Add prerequisite
+                </button>
+              </div>
+
+              {form.prerequisites.length > 0 && (
+                <ul className="mt-3 space-y-2 text-sm">
+                  {form.prerequisites.map((p) => (
+                    <li key={p.code} className="flex items-center justify-between rounded-xl bg-surface px-3 py-2">
+                      <span>
+                        <span className="font-semibold">{p.code}</span>
+                        {titleOf(p.code) && ' - ' + titleOf(p.code)}
+                        <span className="text-muted"> (grade {grade(p.minGrade)} or better)</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => removePrerequisite(p.code)}
+                        className="text-red-600 hover:underline"
+                      >
+                        Remove
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </form>
+        </Drawer>
+      )}
 
       {confirm && (
         <ConfirmDialog
