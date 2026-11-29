@@ -1,258 +1,488 @@
 import { useEffect, useState } from 'react'
 import { apiFetch } from '../api'
 import ConfirmDialog from './ConfirmDialog'
+import Drawer from './Drawer'
+import { useToast } from './toastContext'
 
 const semesterName = { 1: '1st semester', 2: '2nd semester', 3: 'Summer' }
 const dutyLabel = { on: 'On duty now', upcoming: 'Upcoming', ended: 'Ended' }
+const periodName = (p) => p.academicYear + ', ' + semesterName[p.semester]
 const localDate = (iso) => new Date(iso).toLocaleDateString('en-CA')
+const today = () => new Date().toLocaleDateString('en-CA')
+
+// Start with the enrollment window's dates, and never suggest an end date in the past
+function defaultDates(period) {
+  if (!period) return { startDate: '', endDate: '' }
+  const end = localDate(period.enrollmentEnd)
+  return { startDate: localDate(period.enrollmentStart), endDate: end < today() ? today() : end }
+}
+
+function checkDates({ startDate, endDate }) {
+  if (!startDate || !endDate) return 'Enter both the start and the end date.'
+  if (endDate < startDate) return 'The end date cannot be before the start date.'
+  if (endDate < today()) return 'The end date must be today or later.'
+  return null
+}
+
+function dutyBadgeClass(a) {
+  if (!a.active) return 'bg-red-50 text-red-700'
+  if (a.dutyStatus === 'on') return 'bg-ios-blue/10 text-ios-blue'
+  if (a.dutyStatus === 'upcoming') return 'bg-amber-50 text-amber-800'
+  return 'bg-surface text-muted'
+}
 
 export default function EnrollmentPersonnel() {
+  const toast = useToast()
   const [periods, setPeriods] = useState([])
   const [periodId, setPeriodId] = useState('')
-  const [data, setData] = useState({ assigned: [], unassigned: [] })
-  const [form, setForm] = useState({ uid: '', startDate: '', endDate: '' })
-  const [editing, setEditing] = useState(null)
-  const [message, setMessage] = useState('')
+  const [loadingPeriods, setLoadingPeriods] = useState(true)
+  const [periodsError, setPeriodsError] = useState('')
+  const [data, setData] = useState({ assigned: [], unassigned: [], locked: false })
+  const [loadingData, setLoadingData] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const [selected, setSelected] = useState(new Set())
+  const [dates, setDates] = useState({ startDate: '', endDate: '' })
+  const [editDrawer, setEditDrawer] = useState(null) // { person, initial: { startDate, endDate } }
+  const [editDates, setEditDates] = useState({ startDate: '', endDate: '' })
+  const [editError, setEditError] = useState('')
+  const [assignError, setAssignError] = useState('')
   const [removeTarget, setRemoveTarget] = useState(null)
+  const [busy, setBusy] = useState(false)
 
   const period = periods.find((p) => p.id === periodId)
 
-  function resetForm() {
-    setEditing(null)
-    setForm({
-      uid: '',
-      startDate: period ? localDate(period.enrollmentStart) : '',
-      endDate: period ? localDate(period.enrollmentEnd) : '',
-    })
+  async function loadPeriods() {
+    setLoadingPeriods(true)
+    const list = await apiFetch('/api/academic-periods')
+    if (Array.isArray(list)) {
+      setPeriods(list)
+      setPeriodsError('')
+      const start = list.find((p) => p.isCurrent) || list[0]
+      if (start) setPeriodId((prev) => prev || start.id)
+    } else {
+      setPeriodsError(list.error || 'Could not load academic periods')
+    }
+    setLoadingPeriods(false)
   }
 
-  async function load() {
-    if (!periodId) return
-    const res = await apiFetch('/api/enrollment-personnel?periodId=' + encodeURIComponent(periodId))
-    if (res.assigned) setData(res)
-    else setMessage(res.error || 'Could not load enrollment personnel')
+  async function load(id = periodId) {
+    if (!id) return
+    setLoadingData(true)
+    const res = await apiFetch('/api/enrollment-personnel?periodId=' + encodeURIComponent(id))
+    if (res.assigned) {
+      setData(res)
+      setLoadError('')
+      // Drop anyone who is no longer in the unassigned list
+      setSelected((prev) => new Set([...prev].filter((uid) => res.unassigned.some((f) => f.uid === uid))))
+    } else {
+      setLoadError(res.error || 'Could not load enrollment personnel')
+    }
+    setLoadingData(false)
   }
 
   useEffect(() => {
-    async function loadPeriods() {
-      const list = await apiFetch('/api/academic-periods')
-      if (!Array.isArray(list)) {
-        setMessage(list.error || 'Could not load academic periods')
-        return
-      }
-      setPeriods(list)
-      const start = list.find((p) => p.isCurrent) || list[0]
-      if (start) setPeriodId(start.id)
-    }
     loadPeriods()
   }, [])
 
   useEffect(() => {
     if (!periodId) return
-    resetForm()
-    load()
+    setEditDrawer(null)
+    setEditError('')
+    setAssignError('')
+    setSelected(new Set())
+    setDates(defaultDates(periods.find((p) => p.id === periodId)))
+    load(periodId)
   }, [periodId])
 
-  const set = (key) => (e) => setForm({ ...form, [key]: e.target.value })
+  function toggleOne(uid) {
+    const next = new Set(selected)
+    if (next.has(uid)) next.delete(uid)
+    else next.add(uid)
+    setSelected(next)
+  }
 
-  async function handleSubmit(e) {
+  const allSelected = data.unassigned.length > 0 && selected.size === data.unassigned.length
+  const toggleAll = () => setSelected(allSelected ? new Set() : new Set(data.unassigned.map((f) => f.uid)))
+
+  async function handleAssign(e) {
     e.preventDefault()
-    setMessage('')
-    const isEdit = editing !== null
-    const res = await apiFetch(
-      isEdit
-        ? '/api/enrollment-personnel/' + periodId + '/' + editing.uid
-        : '/api/enrollment-personnel',
-      {
-        method: isEdit ? 'PATCH' : 'POST',
-        body: JSON.stringify(
-          isEdit
-            ? { startDate: form.startDate, endDate: form.endDate }
-            : { periodId, uid: form.uid, startDate: form.startDate, endDate: form.endDate }
-        ),
-      }
-    )
-    if (res.error) {
-      setMessage(res.error)
+    if (busy) return
+    setAssignError('')
+    if (selected.size === 0) {
+      setAssignError('Select at least one professor to assign.')
       return
     }
-    setMessage(isEdit ? 'Duty dates updated.' : 'Faculty assigned to enrollment duty.')
-    resetForm()
+    const problem = checkDates(dates)
+    if (problem) {
+      setAssignError(problem)
+      return
+    }
+
+    setBusy(true)
+    const res = await apiFetch('/api/enrollment-personnel', {
+      method: 'POST',
+      body: JSON.stringify({
+        periodId,
+        uids: [...selected],
+        startDate: dates.startDate,
+        endDate: dates.endDate,
+      }),
+    })
+    setBusy(false)
+    if (res.error) {
+      setAssignError(res.error)
+      load()
+      return
+    }
+    const n = selected.size
+    toast.success(n + (n === 1 ? ' professor' : ' professors') + ' assigned to enrollment duty.')
+    setSelected(new Set())
     load()
   }
 
   function startEdit(a) {
-    setEditing(a)
-    setForm({ uid: a.uid, startDate: a.startDate, endDate: a.endDate })
-    setMessage('')
+    const initial = { startDate: a.startDate, endDate: a.endDate }
+    setEditDates(initial)
+    setEditError('')
+    setEditDrawer({ person: a, initial })
   }
 
-  async function handleRemove(a) {
-    const res = await apiFetch('/api/enrollment-personnel/' + periodId + '/' + a.uid, {
-      method: 'DELETE',
+  const closeEditDrawer = () => {
+    setEditDrawer(null)
+    setEditError('')
+  }
+
+  const editDirty =
+    editDrawer !== null &&
+    (editDates.startDate !== editDrawer.initial.startDate ||
+      editDates.endDate !== editDrawer.initial.endDate)
+
+  async function saveEdit(e) {
+    e.preventDefault()
+    if (busy || !editDrawer) return
+    setEditError('')
+    const problem = checkDates(editDates)
+    if (problem) {
+      setEditError(problem)
+      return
+    }
+    setBusy(true)
+    const res = await apiFetch('/api/enrollment-personnel/' + periodId + '/' + editDrawer.person.uid, {
+      method: 'PATCH',
+      body: JSON.stringify(editDates),
     })
-    setMessage(res.error || a.name + ' removed from enrollment duty.')
-    if (editing && editing.uid === a.uid) resetForm()
+    setBusy(false)
+    if (res.error) {
+      setEditError(res.error)
+      return
+    }
+    toast.success('Duty dates updated.')
+    closeEditDrawer()
     load()
   }
 
-  const input = 'rounded border p-2'
-  const label = 'flex flex-col gap-1 text-sm text-gray-600'
+  async function doRemove(a) {
+    setBusy(true)
+    const res = await apiFetch('/api/enrollment-personnel/' + periodId + '/' + a.uid, { method: 'DELETE' })
+    setBusy(false)
+    if (res.error) toast.error(res.error)
+    else toast.success(a.name + ' removed from enrollment duty.')
+    if (editDrawer && editDrawer.person.uid === a.uid) closeEditDrawer()
+    load()
+  }
+
+  const field =
+    'w-full rounded-xl bg-surface px-4 py-3 outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60'
+  const label = 'flex flex-col gap-1.5 text-sm font-medium'
+  const link = 'text-ios-blue hover:underline disabled:opacity-50'
   const onDutyCount = data.assigned.filter((a) => a.dutyStatus === 'on' && a.active).length
+  const noOneOnDuty = period && period.isCurrent && !data.locked && !loadingData && !loadError && onDutyCount === 0
 
   return (
     <div>
-      <h2 className="mt-8 text-xl font-semibold">Enrollment personnel</h2>
+      <div className="mt-8">
+        <h2 className="text-xl font-semibold">Enrollment personnel</h2>
+        <p className="mt-1 text-sm text-muted">
+          Assign faculty members to handle enrollment during a selected academic period.
+        </p>
+      </div>
 
-      {periods.length === 0 ? (
-        <p className="mt-3 text-sm text-gray-600">Add an academic period first.</p>
+      {loadingPeriods ? (
+        <p className="mt-4 text-sm text-muted">Loading...</p>
+      ) : periodsError ? (
+        <p className="mt-4 text-sm text-red-600">
+          {periodsError}{' '}
+          <button type="button" onClick={loadPeriods} className="font-medium text-ios-blue hover:underline">
+            Try again
+          </button>
+        </p>
+      ) : periods.length === 0 ? (
+        <p className="mt-4 text-sm text-muted">Add an academic period first.</p>
       ) : (
         <>
-          <label className={label + ' mt-4 max-w-sm'}>
+          <label className={label + ' mt-5 max-w-sm'}>
             Academic period
-            <select className={input} value={periodId} onChange={(e) => setPeriodId(e.target.value)}>
+            <select
+              className="w-full rounded-xl border border-line bg-white px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60"
+              value={periodId}
+              onChange={(e) => setPeriodId(e.target.value)}
+              disabled={busy}
+            >
               {periods.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.academicYear}, {semesterName[p.semester]}
+                  {periodName(p)}
                   {p.isCurrent ? ' (current)' : ''}
                 </option>
               ))}
             </select>
           </label>
 
-          <form onSubmit={handleSubmit} className="mt-4 grid gap-3 sm:grid-cols-2">
-            <label className={label + ' sm:col-span-2'}>
-              Professor
-              {editing ? (
-                <span className="rounded border bg-gray-100 p-2 text-gray-800">
-                  {editing.name} ({editing.email})
-                </span>
-              ) : (
-                <select className={input} value={form.uid} onChange={set('uid')} required>
-                  <option value="">Select an active faculty member</option>
-                  {data.unassigned.map((f) => (
-                    <option key={f.uid} value={f.uid}>
-                      {f.name} ({f.email})
-                    </option>
-                  ))}
-                </select>
-              )}
-            </label>
-            <label className={label}>
-              Duty starts
-              <input className={input} type="date" value={form.startDate} onChange={set('startDate')} required />
-            </label>
-            <label className={label}>
-              Duty ends
-              <input className={input} type="date" value={form.endDate} onChange={set('endDate')} required />
-            </label>
-            <button className="rounded bg-blue-700 py-2 font-semibold text-white hover:bg-blue-800">
-              {editing ? 'Save changes' : 'Assign to enrollment'}
-            </button>
-            {editing && (
-              <button type="button" onClick={resetForm} className="rounded border border-blue-700 py-2 text-blue-700 hover:bg-blue-100">
-                Cancel
-              </button>
-            )}
-          </form>
+          {data.locked && (
+            <p className="mt-4 rounded-xl border border-line bg-surface px-4 py-3 text-sm text-muted">
+              This academic year is over, so its personnel are kept as a record and cannot be changed.
+            </p>
+          )}
+          {noOneOnDuty && (
+            <p className="mt-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+              Nobody is on duty today for the current period. Assign professors below so enrollment has staff.
+            </p>
+          )}
 
-          {message && <p className="mt-3 text-sm text-gray-700">{message}</p>}
+          <div className="mt-8 flex items-center justify-between gap-2">
+            <h3 className="text-base font-semibold">
+              Assigned personnel <span className="text-sm font-normal text-muted">({onDutyCount} on duty now)</span>
+            </h3>
+          </div>
 
-          <h3 className="mt-8 font-semibold">
-            Assigned personnel <span className="text-sm font-normal text-gray-500">({onDutyCount} on duty now)</span>
-          </h3>
-          <div className="mt-2 overflow-x-auto">
+          <div className="mt-3 overflow-x-auto rounded-card border border-line bg-white">
             <table className="w-full text-left text-sm">
               <thead>
-                <tr className="border-b text-gray-600">
-                  <th className="py-2">Name</th>
-                  <th>Email</th>
-                  <th>Department</th>
-                  <th>Duty dates</th>
-                  <th>Status</th>
+                <tr className="border-b border-line text-muted">
+                  <th className="px-4 py-3 font-medium">Name</th>
+                  <th className="font-medium">Email</th>
+                  <th className="font-medium">Department</th>
+                  <th className="font-medium">Duty dates</th>
+                  <th className="font-medium">Status</th>
                   <th></th>
                 </tr>
               </thead>
               <tbody>
                 {data.assigned.map((a) => (
-                  <tr key={a.uid} className="border-b">
-                    <td className="py-2 font-semibold">{a.name}</td>
+                  <tr key={a.uid} className="border-b border-line last:border-0">
+                    <td className="px-4 py-3 font-semibold">{a.name}</td>
                     <td>{a.email}</td>
                     <td>{a.department || '-'}</td>
                     <td>
                       {a.startDate} to {a.endDate}
                     </td>
-                    <td className={a.active ? '' : 'text-red-600'}>
-                      {a.active ? dutyLabel[a.dutyStatus] : 'Inactive account'}
+                    <td>
+                      <span className={'rounded-full px-2.5 py-0.5 text-xs font-medium ' + dutyBadgeClass(a)}>
+                        {a.active ? dutyLabel[a.dutyStatus] : 'Inactive account'}
+                      </span>
                     </td>
-                    <td className="space-x-4 text-right">
-                      <button onClick={() => startEdit(a)} className="text-blue-700 hover:underline">
-                        Edit dates
-                      </button>
-                      <button onClick={() => setRemoveTarget(a)} className="text-red-600 hover:underline">
-                        Remove
-                      </button>
+                    <td className="space-x-4 whitespace-nowrap px-4 text-right">
+                      {!data.locked && (
+                        <>
+                          <button type="button" disabled={busy} onClick={() => startEdit(a)} className={link}>
+                            Edit dates
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => setRemoveTarget(a)}
+                            className="text-red-600 hover:underline disabled:opacity-50"
+                          >
+                            Remove
+                          </button>
+                        </>
+                      )}
                     </td>
                   </tr>
                 ))}
-                {data.assigned.length === 0 && (
+                {loadingData && (
                   <tr>
-                    <td colSpan="6" className="py-4 text-gray-500">No one is assigned to this period yet.</td>
+                    <td colSpan="6" className="px-4 py-6 text-muted">Loading...</td>
+                  </tr>
+                )}
+                {!loadingData && loadError && (
+                  <tr>
+                    <td colSpan="6" className="px-4 py-6 text-red-600">
+                      {loadError}{' '}
+                      <button type="button" onClick={() => load()} className="font-medium text-ios-blue hover:underline">
+                        Try again
+                      </button>
+                    </td>
+                  </tr>
+                )}
+                {!loadingData && !loadError && data.assigned.length === 0 && (
+                  <tr>
+                    <td colSpan="6" className="px-4 py-6 text-muted">No one is assigned to this period yet.</td>
                   </tr>
                 )}
               </tbody>
             </table>
           </div>
 
-          <h3 className="mt-8 font-semibold">Unassigned faculty</h3>
-          <div className="mt-2 overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b text-gray-600">
-                  <th className="py-2">Name</th>
-                  <th>Email</th>
-                  <th>Department</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.unassigned.map((f) => (
-                  <tr key={f.uid} className="border-b">
-                    <td className="py-2 font-semibold">{f.name}</td>
-                    <td>{f.email}</td>
-                    <td>{f.department || '-'}</td>
-                    <td className="text-right">
+          {!data.locked && (
+            <>
+              <h3 className="mt-8 text-base font-semibold">Assign faculty</h3>
+              {data.unassigned.length === 0 ? (
+                <p className="mt-2 text-sm text-muted">
+                  {loadingData
+                    ? 'Loading...'
+                    : 'Every active faculty member is already assigned to this period, or there are no active faculty yet.'}
+                </p>
+              ) : (
+                <form onSubmit={handleAssign} className="mt-3 rounded-card border border-line bg-white p-5">
+                  {assignError && (
+                    <p role="alert" className="mb-4 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
+                      {assignError}
+                    </p>
+                  )}
+
+                  <div className="overflow-x-auto rounded-xl border border-line">
+                    <table className="w-full text-left text-sm">
+                      <thead>
+                        <tr className="border-b border-line text-muted">
+                          <th className="w-10 px-4 py-3">
+                            <input type="checkbox" checked={allSelected} onChange={toggleAll} aria-label="Select all faculty" />
+                          </th>
+                          <th className="font-medium">Name</th>
+                          <th className="font-medium">Email</th>
+                          <th className="font-medium">Department</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {data.unassigned.map((f) => (
+                          <tr key={f.uid} className="border-b border-line last:border-0">
+                            <td className="px-4 py-3">
+                              <input
+                                type="checkbox"
+                                checked={selected.has(f.uid)}
+                                onChange={() => toggleOne(f.uid)}
+                                aria-label={'Select ' + f.name}
+                              />
+                            </td>
+                            <td className="font-semibold">{f.name}</td>
+                            <td>{f.email}</td>
+                            <td>{f.department || '-'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                    <label className={label}>
+                      Duty starts
+                      <input
+                        className={field}
+                        type="date"
+                        value={dates.startDate}
+                        onChange={(e) => setDates({ ...dates, startDate: e.target.value })}
+                        required
+                      />
+                    </label>
+                    <label className={label}>
+                      Duty ends
+                      <input
+                        className={field}
+                        type="date"
+                        min={today()}
+                        value={dates.endDate}
+                        onChange={(e) => setDates({ ...dates, endDate: e.target.value })}
+                        required
+                      />
+                    </label>
+                    <div className="sm:col-span-2">
                       <button
-                        onClick={() => {
-                          setEditing(null)
-                          setForm({ ...form, uid: f.uid })
-                        }}
-                        className="text-blue-700 hover:underline"
+                        type="submit"
+                        disabled={busy}
+                        className="rounded-full bg-ios-blue px-6 py-2.5 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
                       >
-                        Select
+                        {busy ? 'Saving...' : selected.size > 0 ? 'Assign ' + selected.size + ' selected' : 'Assign selected'}
                       </button>
-                    </td>
-                  </tr>
-                ))}
-                {data.unassigned.length === 0 && (
-                  <tr>
-                    <td colSpan="4" className="py-4 text-gray-500">No unassigned active faculty.</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+                    </div>
+                  </div>
+                </form>
+              )}
+            </>
+          )}
         </>
       )}
-        {removeTarget && (<ConfirmDialog
+
+      {editDrawer && (
+        <Drawer
+          title="Edit duty dates"
+          dirty={editDirty}
+          busy={busy}
+          onClose={closeEditDrawer}
+          footer={({ requestClose }) => (
+            <>
+              <button
+                type="button"
+                onClick={requestClose}
+                disabled={busy}
+                className="flex-1 rounded-full border border-line py-2.5 font-medium hover:bg-surface disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="edit-duty-form"
+                disabled={busy}
+                className="flex-1 rounded-full bg-ios-blue py-2.5 font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
+              >
+                {busy ? 'Saving...' : 'Save dates'}
+              </button>
+            </>
+          )}
+        >
+          <form id="edit-duty-form" onSubmit={saveEdit} className="space-y-4">
+            <p className="text-sm text-muted">
+              Updating duty schedule for <span className="font-semibold text-ink">{editDrawer.person.name}</span> ({editDrawer.person.email}).
+            </p>
+            {editError && (
+              <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
+                {editError}
+              </p>
+            )}
+            <label className={label}>
+              Duty starts
+              <input
+                className={field}
+                type="date"
+                value={editDates.startDate}
+                onChange={(e) => setEditDates({ ...editDates, startDate: e.target.value })}
+                required
+              />
+            </label>
+            <label className={label}>
+              Duty ends
+              <input
+                className={field}
+                type="date"
+                min={today()}
+                value={editDates.endDate}
+                onChange={(e) => setEditDates({ ...editDates, endDate: e.target.value })}
+                required
+              />
+            </label>
+          </form>
+        </Drawer>
+      )}
+
+      {removeTarget && (
+        <ConfirmDialog
           title={'Remove ' + removeTarget.name + '?'}
           message="They will be removed from enrollment duty for this period. Their faculty account is not affected."
           confirmLabel="Remove"
           danger
+          requireText={removeTarget.email}
           onConfirm={() => {
             const a = removeTarget
             setRemoveTarget(null)
-            handleRemove(a)
+            doRemove(a)
           }}
           onCancel={() => setRemoveTarget(null)}
         />
