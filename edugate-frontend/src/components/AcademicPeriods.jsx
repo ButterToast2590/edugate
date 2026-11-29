@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { apiFetch } from '../api'
 import ConfirmDialog from './ConfirmDialog'
+import { useToast } from './toastContext'
 
 const semesterName = { 1: '1st semester', 2: '2nd semester', 3: 'Summer' }
-const label = (p) => p.academicYear + ', ' + semesterName[p.semester]
+const periodLabel = (p) => p.academicYear + ', ' + semesterName[p.semester]
 const fmt = (iso) => new Date(iso).toLocaleString('en-PH', { dateStyle: 'medium', timeStyle: 'short' })
 
 // Once the academic year is over (January 1 after its second year), its dates are locked
@@ -21,29 +22,36 @@ function toLocalInput(iso) {
 
 const emptyForm = () => ({ semester: '1', enrollmentStart: '', enrollmentEnd: '' })
 
-function statusLabel(p) {
-  if (p.isCurrent) return 'Current'
+function statusBadge(p) {
+  if (p.isCurrent) return { text: 'Current', cls: 'bg-ios-blue/10 text-ios-blue' }
   const now = new Date()
-  if (new Date(p.enrollmentEnd) < now) return 'Past'
-  if (new Date(p.enrollmentStart) > now) return 'Upcoming'
-  return 'Not current'
+  if (new Date(p.enrollmentEnd) < now) return { text: 'Past', cls: 'bg-surface text-muted' }
+  if (new Date(p.enrollmentStart) > now) return { text: 'Upcoming', cls: 'bg-amber-50 text-amber-800' }
+  return { text: 'Not current', cls: 'bg-surface text-muted' }
 }
 
 export default function AcademicPeriods() {
+  const toast = useToast()
   const thisYear = new Date().getFullYear()
   const [periods, setPeriods] = useState([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   const [form, setForm] = useState(emptyForm)
   const [editing, setEditing] = useState(null)
-  const [notice, setNotice] = useState(null)
+  const [formError, setFormError] = useState('')
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState(null) // { kind, period }
   const formRef = useRef(null)
 
   async function load(silent = false) {
+    if (!silent) setLoading(true)
     const data = await apiFetch('/api/academic-periods')
-    if (Array.isArray(data)) setPeriods(data)
-    else if (!silent) setNotice({ type: 'error', text: data.error || 'Could not load academic periods' })
+    if (Array.isArray(data)) {
+      setPeriods(data)
+      setLoadError('')
+    } else if (!silent) {
+      setLoadError(data.error || 'Could not load academic periods')
+    }
     setLoading(false)
   }
 
@@ -59,6 +67,7 @@ export default function AcademicPeriods() {
   function resetForm() {
     setEditing(null)
     setForm(emptyForm())
+    setFormError('')
   }
 
   function startEdit(p) {
@@ -68,7 +77,7 @@ export default function AcademicPeriods() {
       enrollmentStart: toLocalInput(p.enrollmentStart),
       enrollmentEnd: toLocalInput(p.enrollmentEnd),
     })
-    setNotice(null)
+    setFormError('')
     formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 
@@ -98,10 +107,10 @@ export default function AcademicPeriods() {
     })
     setBusy(false)
     if (data.error) {
-      setNotice({ type: 'error', text: data.error })
+      setFormError(data.error)
       return
     }
-    setNotice({ type: 'ok', text: isEdit ? 'Enrollment dates updated.' : 'Academic period added.' })
+    toast.success(isEdit ? 'Enrollment dates updated.' : 'Academic period added.')
     resetForm()
     load()
   }
@@ -109,38 +118,44 @@ export default function AcademicPeriods() {
   function handleSubmit(e) {
     e.preventDefault()
     if (busy) return
-    setNotice(null)
+    setFormError('')
     const result = buildPayload()
     if (result.error) {
-      setNotice({ type: 'error', text: result.error })
+      setFormError(result.error)
       return
     }
     save(result.body)
   }
 
   async function run(path, options, okText) {
-    setNotice(null)
     setBusy(true)
     const data = await apiFetch(path, options)
     setBusy(false)
-    if (data.error) setNotice({ type: 'error', text: data.error })
-    else setNotice({ type: 'ok', text: okText })
+    if (data.error) {
+      toast.error(data.error)
+      return false
+    }
+    toast.success(okText)
     load()
-    return !data.error
+    return true
   }
 
   const setOverride = (p, mode, okText) =>
-    run('/api/academic-periods/' + p.id + '/override', {
-      method: 'PATCH',
-      body: JSON.stringify({ mode }),
-    }, okText)
+    run(
+      '/api/academic-periods/' + p.id + '/override',
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ mode }),
+      },
+      okText
+    )
 
   async function handleConfirm() {
     const c = confirm
     setConfirm(null)
     const p = c.period
     if (c.kind === 'current') {
-      await run('/api/academic-periods/' + p.id + '/current', { method: 'PATCH' }, label(p) + ' is now the current period.')
+      await run('/api/academic-periods/' + p.id + '/current', { method: 'PATCH' }, periodLabel(p) + ' is now the current period.')
     } else if (c.kind === 'open') {
       await setOverride(p, 'open', 'Enrollment manually opened.')
     } else if (c.kind === 'close') {
@@ -156,16 +171,17 @@ export default function AcademicPeriods() {
     switch (c.kind) {
       case 'current':
         return {
-          title: 'Make ' + label(c.period) + ' the current period?',
+          title: 'Make ' + periodLabel(c.period) + ' the current period?',
           message: current
-            ? 'Enrollment for ' + label(current) + ' will be closed and its manual setting cleared.'
+            ? 'Enrollment for ' + periodLabel(current) + ' will be closed and its manual setting cleared.'
             : 'Students will be able to enroll in it when its enrollment window opens.',
           confirmLabel: 'Set as current',
         }
       case 'open':
         return {
           title: 'Open enrollment now?',
-          message: 'Students can enroll right away, even if the scheduled window has not started. It stays open until you close it or switch back to the schedule.',
+          message:
+            'Students can enroll right away, even if the scheduled window has not started. It stays open until you close it or switch back to the schedule.',
           confirmLabel: 'Open now',
         }
       case 'close':
@@ -178,7 +194,8 @@ export default function AcademicPeriods() {
       default:
         return {
           title: 'Delete ' + c.period.id + '?',
-          message: 'This removes the period for good. Use it only to fix a mistake. If personnel are assigned to it, remove them first.',
+          message:
+            'This removes the period for good. Use it only to fix a mistake. If personnel are assigned to it, remove them first.',
           confirmLabel: 'Delete',
           danger: true,
           requireText: c.period.id,
@@ -186,46 +203,56 @@ export default function AcademicPeriods() {
     }
   }
 
-  const input = 'rounded border p-2'
-  const label2 = 'flex flex-col gap-1 text-sm text-gray-600'
-  const noCurrent = !loading && periods.length > 0 && !periods.some((p) => p.isCurrent)
+  const field =
+    'w-full rounded-xl bg-surface px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60'
+  const formLabel = 'flex flex-col gap-1.5 text-sm font-medium'
+  const link = 'text-ios-blue hover:underline disabled:opacity-50'
+  const noCurrent = !loading && !loadError && periods.length > 0 && !periods.some((p) => p.isCurrent)
 
   return (
     <div>
-      <h2 ref={formRef} className="mt-8 text-xl font-semibold">Academic periods</h2>
-      <p className="mt-1 text-sm text-gray-600">
-        Times use this computer's time zone. Only the current period can be open for enrollment.
-      </p>
+      <div ref={formRef} className="mt-8">
+        <h2 className="text-xl font-semibold">Academic periods</h2>
+        <p className="mt-1 text-sm text-muted">
+          Times use this computer&apos;s time zone. Only the current period can be open for enrollment.
+        </p>
+      </div>
 
       {noCurrent && (
-        <p className="mt-4 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+        <p className="mt-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
           No academic period is set as current, so enrollment is closed for everyone. Use
           Set as current on a period below.
         </p>
       )}
 
-      {editing && (
-        <p className="mt-4 text-sm text-gray-600">
-          Editing {label(editing)}. Only the enrollment dates can be changed.
-        </p>
-      )}
+      <form onSubmit={handleSubmit} className="mt-5 grid gap-4 rounded-card border border-line bg-white p-5 sm:grid-cols-2">
+        {editing && (
+          <p className="text-sm text-muted sm:col-span-2">
+            Editing <span className="font-semibold text-ink">{periodLabel(editing)}</span>. Only the enrollment dates can be changed.
+          </p>
+        )}
+        {formError && (
+          <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700 sm:col-span-2">
+            {formError}
+          </p>
+        )}
 
-      <form onSubmit={handleSubmit} className="mt-4 grid gap-3 sm:grid-cols-2">
-        <div className={label2}>
+        <div className={formLabel}>
           Academic year
-          <div className="rounded border bg-gray-100 p-2 text-gray-800">
+          <div className="rounded-xl bg-surface px-4 py-3 text-sm text-ink">
             {editing ? editing.academicYear : thisYear + '-' + (thisYear + 1)}
           </div>
-          <span className="text-xs text-gray-500">
+          <span className="text-xs font-normal text-muted">
             {editing
               ? 'Cannot be changed after saving.'
               : 'Set automatically from the current year. Only this year can be created.'}
           </span>
         </div>
-        <label className={label2}>
+
+        <label className={formLabel}>
           Semester
           <select
-            className={input + (editing ? ' bg-gray-100' : '')}
+            className={field + (editing ? ' bg-surface/70' : '')}
             value={form.semester}
             onChange={set('semester')}
             disabled={editing !== null}
@@ -235,14 +262,22 @@ export default function AcademicPeriods() {
             <option value="3">Summer</option>
           </select>
         </label>
-        <label className={label2}>
+
+        <label className={formLabel}>
           Enrollment opens
-          <input className={input} type="datetime-local" value={form.enrollmentStart} onChange={set('enrollmentStart')} required />
+          <input
+            className={field}
+            type="datetime-local"
+            value={form.enrollmentStart}
+            onChange={set('enrollmentStart')}
+            required
+          />
         </label>
-        <label className={label2}>
+
+        <label className={formLabel}>
           Enrollment closes
           <input
-            className={input}
+            className={field}
             type="datetime-local"
             min={toLocalInput(new Date().toISOString())}
             value={form.enrollmentEnd}
@@ -250,98 +285,142 @@ export default function AcademicPeriods() {
             required
           />
         </label>
-        <button
-          disabled={busy}
-          className="rounded bg-blue-700 py-2 font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
-        >
-          {busy ? 'Saving...' : editing ? 'Save dates' : 'Add academic period'}
-        </button>
-        {editing && (
-          <button type="button" onClick={resetForm} className="rounded border border-blue-700 py-2 text-blue-700 hover:bg-blue-100">
-            Cancel
+
+        <div className="flex flex-wrap gap-2 sm:col-span-2">
+          <button
+            disabled={busy}
+            className="rounded-full bg-ios-blue px-6 py-2.5 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
+          >
+            {busy ? 'Saving...' : editing ? 'Save dates' : 'Add academic period'}
           </button>
-        )}
+          {editing && (
+            <button
+              type="button"
+              onClick={resetForm}
+              className="rounded-full border border-line px-5 py-2.5 text-sm font-medium hover:bg-surface"
+            >
+              Cancel
+            </button>
+          )}
+        </div>
       </form>
 
-      {notice && (
-        <p className={'mt-3 text-sm ' + (notice.type === 'error' ? 'text-red-600' : 'text-green-700')}>
-          {notice.text}
-        </p>
-      )}
-
-      <div className="mt-6 overflow-x-auto">
+      <div className="mt-6 overflow-x-auto rounded-card border border-line bg-white">
         <table className="w-full text-left text-sm">
           <thead>
-            <tr className="border-b text-gray-600">
-              <th className="py-2">Period</th>
-              <th>Schedule</th>
-              <th>Status</th>
-              <th>Enrollment</th>
+            <tr className="border-b border-line text-muted">
+              <th className="px-4 py-3 font-medium">Period</th>
+              <th className="font-medium">Schedule</th>
+              <th className="font-medium">Status</th>
+              <th className="font-medium">Enrollment</th>
               <th></th>
             </tr>
           </thead>
           <tbody>
-            {periods.map((p) => (
-              <tr key={p.id} className="border-b align-top">
-                <td className="py-2 font-semibold">{label(p)}</td>
-                <td>
-                  {fmt(p.enrollmentStart)}
-                  <br />
-                  to {fmt(p.enrollmentEnd)}
-                </td>
-                <td>{statusLabel(p)}</td>
-                <td>
-                  {p.enrollmentOpen ? 'Open' : 'Closed'}
-                  {p.isCurrent && (
-                    <span className="block text-xs text-gray-500">
-                      {p.override ? 'manual' : 'by schedule'}
+            {periods.map((p) => {
+              const badge = statusBadge(p)
+              return (
+                <tr key={p.id} className="border-b border-line align-top last:border-0">
+                  <td className="px-4 py-3 font-semibold">{periodLabel(p)}</td>
+                  <td className="py-3">
+                    {fmt(p.enrollmentStart)}
+                    <br />
+                    to {fmt(p.enrollmentEnd)}
+                  </td>
+                  <td className="py-3">
+                    <span className={'rounded-full px-2.5 py-0.5 text-xs font-medium ' + badge.cls}>
+                      {badge.text}
                     </span>
-                  )}
-                </td>
-                <td className="space-x-4 text-right">
-                  {!p.isCurrent && (
-                    <button disabled={busy} onClick={() => setConfirm({ kind: 'current', period: p })} className="text-blue-700 hover:underline disabled:opacity-50">
-                      Set as current
-                    </button>
-                  )}
-                  {p.isCurrent && !p.enrollmentOpen && (
-                    <button disabled={busy} onClick={() => setConfirm({ kind: 'open', period: p })} className="text-blue-700 hover:underline disabled:opacity-50">
-                      Open now
-                    </button>
-                  )}
-                  {p.isCurrent && p.enrollmentOpen && (
-                    <button disabled={busy} onClick={() => setConfirm({ kind: 'close', period: p })} className="text-blue-700 hover:underline disabled:opacity-50">
-                      Close now
-                    </button>
-                  )}
-                  {p.isCurrent && p.override && (
-                    <button disabled={busy} onClick={() => setOverride(p, null, 'Enrollment now follows the schedule.')} className="text-blue-700 hover:underline disabled:opacity-50">
-                      Use schedule
-                    </button>
-                  )}
-                  {isLocked(p) ? (
-                    <span className="text-xs text-gray-400">Locked (academic year over)</span>
-                  ) : (
-                    <button disabled={busy} onClick={() => startEdit(p)} className="text-blue-700 hover:underline disabled:opacity-50">
-                      Edit dates
-                    </button>
-                  )}
-                  {!p.isCurrent && (
-                    <button disabled={busy} onClick={() => setConfirm({ kind: 'delete', period: p })} className="text-red-600 hover:underline disabled:opacity-50">
-                      Delete
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
+                  </td>
+                  <td className="py-3">
+                    {p.enrollmentOpen ? 'Open' : 'Closed'}
+                    {p.isCurrent && (
+                      <span className="block text-xs text-muted">
+                        {p.override ? 'manual' : 'by schedule'}
+                      </span>
+                    )}
+                  </td>
+                  <td className="space-x-4 whitespace-nowrap px-4 py-3 text-right">
+                    {!p.isCurrent && (
+                      <button
+                        disabled={busy}
+                        onClick={() => setConfirm({ kind: 'current', period: p })}
+                        className={link}
+                      >
+                        Set as current
+                      </button>
+                    )}
+                    {p.isCurrent && !p.enrollmentOpen && (
+                      <button
+                        disabled={busy}
+                        onClick={() => setConfirm({ kind: 'open', period: p })}
+                        className={link}
+                      >
+                        Open now
+                      </button>
+                    )}
+                    {p.isCurrent && p.enrollmentOpen && (
+                      <button
+                        disabled={busy}
+                        onClick={() => setConfirm({ kind: 'close', period: p })}
+                        className={link}
+                      >
+                        Close now
+                      </button>
+                    )}
+                    {p.isCurrent && p.override && (
+                      <button
+                        disabled={busy}
+                        onClick={() => setOverride(p, null, 'Enrollment now follows the schedule.')}
+                        className={link}
+                      >
+                        Use schedule
+                      </button>
+                    )}
+                    {isLocked(p) ? (
+                      <span className="text-xs text-muted">Locked (academic year over)</span>
+                    ) : (
+                      <button
+                        disabled={busy}
+                        onClick={() => startEdit(p)}
+                        className={link}
+                      >
+                        Edit dates
+                      </button>
+                    )}
+                    {!p.isCurrent && (
+                      <button
+                        disabled={busy}
+                        onClick={() => setConfirm({ kind: 'delete', period: p })}
+                        className="text-red-600 hover:underline disabled:opacity-50"
+                      >
+                        Delete
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              )
+            })}
             {loading && (
               <tr>
-                <td colSpan="5" className="py-4 text-gray-500">Loading...</td>
+                <td colSpan="5" className="px-4 py-6 text-muted">Loading...</td>
               </tr>
             )}
-            {!loading && periods.length === 0 && (
+            {!loading && loadError && (
               <tr>
-                <td colSpan="5" className="py-4 text-gray-500">No academic periods yet. Add your first one above.</td>
+                <td colSpan="5" className="px-4 py-6 text-red-600">
+                  {loadError}{' '}
+                  <button type="button" onClick={() => load()} className="font-medium text-ios-blue hover:underline">
+                    Try again
+                  </button>
+                </td>
+              </tr>
+            )}
+            {!loading && !loadError && periods.length === 0 && (
+              <tr>
+                <td colSpan="5" className="px-4 py-6 text-muted">
+                  No academic periods yet. Add your first one above.
+                </td>
               </tr>
             )}
           </tbody>
