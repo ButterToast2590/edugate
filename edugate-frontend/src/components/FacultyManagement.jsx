@@ -1,171 +1,493 @@
 import { useEffect, useState } from 'react'
 import { apiFetch } from '../api'
 import ConfirmDialog from './ConfirmDialog'
+import Drawer from './Drawer'
+import PasswordDialog from './PasswordDialog'
+import { useToast } from './toastContext'
 
-const emptyForm = {
-  firstName: '',
-  lastName: '',
-  email: '',
-  password: '',
-  department: '',
-  contactNumber: '',
-}
+// Must match EMAIL_DOMAIN in the backend (routes/faculty.js)
+const EMAIL_DOMAIN = 'apso.edu.ph'
+const SUFFIX = '@' + EMAIL_DOMAIN
 
+const NAME = /^\p{L}[\p{L}\p{M}' .-]*$/u
+const USERNAME = /^[a-z0-9]+([._-][a-z0-9]+)*$/
+const PH_NUMBER = /^(\+63|0)\d{9,10}$/
+
+const emptyForm = { firstName: '', lastName: '', username: '', department: '', contactNumber: '' }
+const squash = (v) => v.trim().replace(/\s+/g, ' ')
+const cleanUsername = (v) => v.toLowerCase().replace(/[^a-z0-9._-]/g, '')
 const fullName = (f) => [f.firstName, f.lastName].filter(Boolean).join(' ') || '(no name yet)'
+const periods = (n) => n + (n === 1 ? ' enrollment period' : ' enrollment periods')
 
 export default function FacultyManagement() {
+  const toast = useToast()
   const [faculty, setFaculty] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [drawer, setDrawer] = useState(null) // { editing: faculty or null, initial: form values }
   const [form, setForm] = useState(emptyForm)
-  const [editing, setEditing] = useState(null)
-  const [message, setMessage] = useState('')
-  const [confirmTarget, setConfirmTarget] = useState(null)
+  const [formError, setFormError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [confirm, setConfirm] = useState(null) // { kind: 'deactivate' | 'email' | 'reset', faculty?, body? }
+  const [secret, setSecret] = useState(null) // { name, email, password }
+  const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState('ALL')
 
   async function load() {
+    setLoading(true)
     const data = await apiFetch('/api/faculty')
-    if (Array.isArray(data)) setFaculty(data)
-    else setMessage(data.error || 'Could not load faculty')
+    if (Array.isArray(data)) {
+      setFaculty(data)
+      setLoadError('')
+    } else {
+      setLoadError(data.error || 'Could not load faculty')
+    }
+    setLoading(false)
   }
 
   useEffect(() => {
     load()
   }, [])
 
-  const set = (key) => (e) => setForm({ ...form, [key]: e.target.value })
-
-  function startEdit(f) {
-    setEditing(f)
-    setForm({
-      ...emptyForm,
-      firstName: f.firstName,
-      lastName: f.lastName,
-      department: f.department,
-      contactNumber: f.contactNumber,
-    })
-    setMessage('')
+  function openDrawer(f) {
+    const inDomain = f ? f.email.endsWith(SUFFIX) : false
+    const initial = f
+      ? {
+          firstName: f.firstName || '',
+          lastName: f.lastName || '',
+          username: inDomain ? f.email.slice(0, -SUFFIX.length) : '',
+          department: f.department || '',
+          contactNumber: f.contactNumber || '',
+        }
+      : emptyForm
+    setForm(initial)
+    setFormError('')
+    setDrawer({ editing: f, initial })
   }
 
-  function cancelEdit() {
-    setEditing(null)
-    setForm(emptyForm)
+  const closeDrawer = () => setDrawer(null)
+
+  const dirty =
+    drawer !== null &&
+    (form.firstName !== drawer.initial.firstName ||
+      form.lastName !== drawer.initial.lastName ||
+      form.username !== drawer.initial.username ||
+      form.department !== drawer.initial.department ||
+      form.contactNumber !== drawer.initial.contactNumber)
+
+  const set = (key) => (e) =>
+    setForm({ ...form, [key]: key === 'username' ? cleanUsername(e.target.value) : e.target.value })
+
+  function buildPayload() {
+    const editing = drawer?.editing || null
+    const firstName = squash(form.firstName)
+    const lastName = squash(form.lastName)
+    const department = squash(form.department)
+    const contactNumber = form.contactNumber.replace(/[\s()-]/g, '')
+
+    for (const [value, what] of [[firstName, 'First name'], [lastName, 'Last name']]) {
+      if (value.length < 2 || value.length > 50 || !NAME.test(value)) {
+        return {
+          error: what + ' must be 2 to 50 characters and use letters only (spaces, hyphens, apostrophes and periods are fine).',
+        }
+      }
+    }
+    if (department.length > 80) return { error: 'Department must be 80 characters or fewer.' }
+    if (contactNumber && !PH_NUMBER.test(contactNumber)) {
+      return { error: 'Enter a valid Philippine contact number, such as 09171234567.' }
+    }
+
+    const body = { firstName, lastName, department, contactNumber }
+    // New accounts need an email. When editing, a blank username keeps the current email.
+    if (!editing || form.username) {
+      const u = form.username
+      if (u.length < 3 || u.length > 40 || !USERNAME.test(u)) {
+        return {
+          error: 'The email name must be 3 to 40 characters: letters, numbers, and single dots, dashes or underscores between them.',
+        }
+      }
+      const email = u + SUFFIX
+      if (!editing || email !== editing.email) body.email = email
+    }
+    return { body }
   }
 
-  async function handleSubmit(e) {
-    e.preventDefault()
-    setMessage('')
+  async function save(body) {
+    const editing = drawer?.editing || null
+    setBusy(true)
     const isEdit = editing !== null
     const data = await apiFetch(isEdit ? '/api/faculty/' + editing.uid : '/api/faculty', {
       method: isEdit ? 'PATCH' : 'POST',
-      body: JSON.stringify(form),
+      body: JSON.stringify(body),
     })
+    setBusy(false)
     if (data.error) {
-      setMessage(data.error)
+      setFormError(data.error)
       return
     }
-    setMessage(isEdit ? 'Faculty information updated.' : 'Faculty account created.')
-    cancelEdit()
+    if (isEdit) {
+      toast.success(
+        body.email
+          ? 'Faculty information and email updated. They must log in again with the new email.'
+          : 'Faculty information updated.'
+      )
+    } else {
+      setSecret({
+        name: body.firstName + ' ' + body.lastName,
+        email: body.email,
+        password: data.temporaryPassword,
+      })
+    }
+    closeDrawer()
     load()
   }
 
+  function handleSubmit(e) {
+    e.preventDefault()
+    if (busy) return
+    setFormError('')
+    const result = buildPayload()
+    if (result.error) {
+      setFormError(result.error)
+      return
+    }
+    if (drawer?.editing && result.body.email) {
+      setConfirm({ kind: 'email', body: result.body })
+    } else {
+      save(result.body)
+    }
+  }
+
   async function changeStatus(f, activate) {
+    setBusy(true)
     const data = await apiFetch('/api/faculty/' + f.uid + '/status', {
       method: 'PATCH',
       body: JSON.stringify({ active: activate }),
     })
-    setMessage(data.error || (activate ? 'Account activated.' : 'Account deactivated.'))
+    setBusy(false)
+    if (data.error) toast.error(data.error)
+    else toast.success(fullName(f) + (activate ? ' activated.' : ' deactivated.'))
     load()
   }
 
   function toggleStatus(f) {
+    if (busy) return
     if (f.status === 'INACTIVE') changeStatus(f, true)
-    else setConfirmTarget(f)
+    else setConfirm({ kind: 'deactivate', faculty: f })
   }
 
-  const input = 'rounded border p-2'
+  async function resetPassword(f) {
+    setBusy(true)
+    const data = await apiFetch('/api/faculty/' + f.uid + '/reset-password', { method: 'POST' })
+    setBusy(false)
+    if (data.error) {
+      toast.error(data.error)
+      return
+    }
+    setSecret({ name: fullName(f), email: f.email, password: data.temporaryPassword })
+  }
+
+  function askReset(f) {
+    if (busy) return
+    setConfirm({ kind: 'reset', faculty: f })
+  }
+
+  async function handleConfirm() {
+    const c = confirm
+    setConfirm(null)
+    if (c.kind === 'deactivate') await changeStatus(c.faculty, false)
+    else if (c.kind === 'email') await save(c.body)
+    else await resetPassword(c.faculty)
+  }
+
+  function dialogFor(c) {
+    if (c.kind === 'deactivate') {
+      const n = c.faculty.assignmentCount
+      return {
+        title: 'Deactivate ' + fullName(c.faculty) + '?',
+        message:
+          'They will not be able to log in until you activate the account again. Their records are kept.' +
+          (n > 0 ? ' They are assigned to ' + periods(n) + '. Those assignments stay, but show as inactive.' : ''),
+        confirmLabel: 'Deactivate',
+        danger: true,
+      }
+    }
+    if (c.kind === 'email') {
+      return {
+        title: 'Change the login email?',
+        message:
+          'The email changes from ' +
+          drawer.editing.email +
+          ' to ' +
+          c.body.email +
+          '. They will be signed out and must log in with the new email.',
+        confirmLabel: 'Change email',
+      }
+    }
+    return {
+      title: 'Reset password for ' + fullName(c.faculty) + '?',
+      message:
+        'A new temporary password is created and shown once. The old password stops working right away and they are signed out.',
+      confirmLabel: 'Reset password',
+      danger: true,
+    }
+  }
+
+  const q = search.trim().toLowerCase()
+  const visible = faculty.filter(
+    (f) =>
+      (statusFilter === 'ALL' || f.status === statusFilter) &&
+      (!q ||
+        fullName(f).toLowerCase().includes(q) ||
+        f.email.toLowerCase().includes(q) ||
+        (f.department || '').toLowerCase().includes(q))
+  )
+
+  const field =
+    'w-full rounded-xl bg-surface px-4 py-3 outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60'
+  const label = 'flex flex-col gap-1.5 text-sm font-medium'
+  const link = 'text-ios-blue hover:underline disabled:opacity-50'
+  const outsideDomain = drawer?.editing && !drawer.editing.email.endsWith(SUFFIX)
 
   return (
     <div>
-      <h2 className="mt-8 text-xl font-semibold">Faculty management</h2>
-
-      {editing && (
-        <p className="mt-2 text-sm text-gray-600">
-          Editing {editing.email}. The email cannot be changed here.
-        </p>
-      )}
-
-      <form onSubmit={handleSubmit} className="mt-4 grid gap-3 sm:grid-cols-2">
-        <input className={input} placeholder="First name" value={form.firstName} onChange={set('firstName')} required />
-        <input className={input} placeholder="Last name" value={form.lastName} onChange={set('lastName')} required />
-        {!editing && (
-          <>
-            <input className={input} type="email" placeholder="Faculty email (e.g. jdelacruz@apso.edu.ph)" value={form.email} onChange={set('email')} required />
-            <input className={input} placeholder="Temporary password (min 8 characters)" value={form.password} onChange={set('password')} required />
-          </>
-        )}
-        <input className={input} placeholder="Department (optional)" value={form.department} onChange={set('department')} />
-        <input className={input} placeholder="Contact number (optional)" value={form.contactNumber} onChange={set('contactNumber')} />
-        <button className="rounded bg-blue-700 py-2 font-semibold text-white hover:bg-blue-800">
-          {editing ? 'Save changes' : 'Add faculty'}
+      <div className="mt-8 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-semibold">Faculty management</h2>
+          <p className="mt-1 text-sm text-muted">
+            Manage faculty accounts, login details, and account status.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => openDrawer(null)}
+          className="rounded-full bg-ios-blue px-5 py-2 text-sm font-semibold text-white hover:bg-ios-blue-dark"
+        >
+          Add faculty
         </button>
-        {editing && (
-          <button type="button" onClick={cancelEdit} className="rounded border border-blue-700 py-2 text-blue-700 hover:bg-blue-100">
-            Cancel
-          </button>
-        )}
-      </form>
+      </div>
 
-      {message && <p className="mt-3 text-sm text-gray-700">{message}</p>}
+      <div className="mt-6 flex flex-wrap items-center gap-3">
+        <input
+          className="min-w-0 flex-1 rounded-xl border border-line bg-white px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-ios-blue"
+          placeholder="Search by name, email or department"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        <select
+          className="rounded-xl border border-line bg-white px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-ios-blue"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+        >
+          <option value="ALL">All</option>
+          <option value="ACTIVE">Active only</option>
+          <option value="INACTIVE">Inactive only</option>
+        </select>
+      </div>
+      <p className="mt-2 text-sm text-muted">
+        Showing {visible.length} of {faculty.length} faculty
+      </p>
 
-      <div className="mt-6 overflow-x-auto">
+      <div className="mt-3 overflow-x-auto rounded-card border border-line bg-white">
         <table className="w-full text-left text-sm">
           <thead>
-            <tr className="border-b text-gray-600">
-              <th className="py-2">Name</th>
-              <th>Email</th>
-              <th>Department</th>
-              <th>Contact</th>
-              <th>Status</th>
+            <tr className="border-b border-line text-muted">
+              <th className="px-4 py-3 font-medium">Name</th>
+              <th className="font-medium">Email</th>
+              <th className="font-medium">Department</th>
+              <th className="font-medium">Contact</th>
+              <th className="font-medium">Enrollment duty</th>
+              <th className="font-medium">Status</th>
               <th></th>
             </tr>
           </thead>
           <tbody>
-            {faculty.map((f) => (
-              <tr key={f.uid} className="border-b">
-                <td className="py-2 font-semibold">{fullName(f)}</td>
-                <td>{f.email}</td>
-                <td>{f.department || '-'}</td>
-                <td>{f.contactNumber || '-'}</td>
-                <td className={f.status === 'INACTIVE' ? 'text-red-600' : ''}>
-                  {f.status === 'INACTIVE' ? 'Inactive' : 'Active'}
-                </td>
-                <td className="space-x-4 text-right">
-                  <button onClick={() => startEdit(f)} className="text-blue-700 hover:underline">
-                    Edit
-                  </button>
-                  <button onClick={() => toggleStatus(f)} className="text-blue-700 hover:underline">
-                    {f.status === 'INACTIVE' ? 'Activate' : 'Deactivate'}
+            {visible.map((f) => {
+              const inactive = f.status === 'INACTIVE'
+              return (
+                <tr
+                  key={f.uid}
+                  className={'border-b border-line last:border-0 ' + (inactive ? 'text-muted' : '')}
+                >
+                  <td className="px-4 py-3 font-semibold">{fullName(f)}</td>
+                  <td>{f.email}</td>
+                  <td>{f.department || '-'}</td>
+                  <td>{f.contactNumber || '-'}</td>
+                  <td>{f.assignmentCount > 0 ? periods(f.assignmentCount) : '-'}</td>
+                  <td>
+                    <span
+                      className={
+                        'rounded-full px-2.5 py-0.5 text-xs font-medium ' +
+                        (inactive ? 'bg-surface text-muted' : 'bg-ios-blue/10 text-ios-blue')
+                      }
+                    >
+                      {inactive ? 'Inactive' : 'Active'}
+                    </span>
+                  </td>
+                  <td className="space-x-4 whitespace-nowrap px-4 text-right">
+                    <button type="button" disabled={busy} onClick={() => openDrawer(f)} className={link}>
+                      Edit
+                    </button>
+                    {!inactive && (
+                      <button type="button" disabled={busy} onClick={() => askReset(f)} className={link}>
+                        Reset password
+                      </button>
+                    )}
+                    <button type="button" disabled={busy} onClick={() => toggleStatus(f)} className={link}>
+                      {inactive ? 'Activate' : 'Deactivate'}
+                    </button>
+                  </td>
+                </tr>
+              )
+            })}
+            {loading && (
+              <tr>
+                <td colSpan="7" className="px-4 py-6 text-muted">Loading...</td>
+              </tr>
+            )}
+            {!loading && loadError && (
+              <tr>
+                <td colSpan="7" className="px-4 py-6 text-red-600">
+                  {loadError}{' '}
+                  <button type="button" onClick={load} className="font-medium text-ios-blue hover:underline">
+                    Try again
                   </button>
                 </td>
               </tr>
-            ))}
-            {faculty.length === 0 && (
+            )}
+            {!loading && !loadError && faculty.length === 0 && (
               <tr>
-                <td colSpan="6" className="py-4 text-gray-500">No faculty accounts yet.</td>
+                <td colSpan="7" className="px-4 py-6 text-muted">
+                  No faculty accounts yet. Click Add faculty to create the first one.
+                </td>
+              </tr>
+            )}
+            {!loading && !loadError && faculty.length > 0 && visible.length === 0 && (
+              <tr>
+                <td colSpan="7" className="px-4 py-6 text-muted">
+                  No faculty match your search or filter.
+                </td>
               </tr>
             )}
           </tbody>
         </table>
       </div>
-          {confirmTarget && (<ConfirmDialog
-          title={'Deactivate ' + fullName(confirmTarget) + '?'}
-          message="They will not be able to log in until you activate the account again. Their records are kept."
-          confirmLabel="Deactivate"
-          danger
-          onConfirm={() => {
-            const f = confirmTarget
-            setConfirmTarget(null)
-            changeStatus(f, false)
-          }}
-          onCancel={() => setConfirmTarget(null)}
+
+      {drawer && (
+        <Drawer
+          title={drawer.editing ? 'Edit faculty' : 'Add faculty'}
+          dirty={dirty}
+          busy={busy}
+          onClose={closeDrawer}
+          footer={({ requestClose }) => (
+            <>
+              <button
+                type="button"
+                onClick={requestClose}
+                disabled={busy}
+                className="flex-1 rounded-full border border-line py-2.5 font-medium hover:bg-surface disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="faculty-form"
+                disabled={busy}
+                className="flex-1 rounded-full bg-ios-blue py-2.5 font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
+              >
+                {busy ? 'Saving...' : drawer.editing ? 'Save changes' : 'Add faculty'}
+              </button>
+            </>
+          )}
+        >
+          <form id="faculty-form" onSubmit={handleSubmit} className="space-y-4">
+            {formError && (
+              <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
+                {formError}
+              </p>
+            )}
+            <label className={label}>
+              First name
+              <input
+                className={field}
+                value={form.firstName}
+                onChange={set('firstName')}
+                maxLength={50}
+                required
+              />
+            </label>
+            <label className={label}>
+              Last name
+              <input
+                className={field}
+                value={form.lastName}
+                onChange={set('lastName')}
+                maxLength={50}
+                required
+              />
+            </label>
+
+            <div className={label}>
+              <label htmlFor="faculty-username">Email</label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="faculty-username"
+                  className={field + ' min-w-0 flex-1'}
+                  placeholder="e.g. jdelacruz"
+                  value={form.username}
+                  onChange={set('username')}
+                  maxLength={40}
+                  required={!drawer.editing}
+                />
+                <span className="text-sm text-muted">{SUFFIX}</span>
+              </div>
+              <span className="text-xs font-normal text-muted">
+                {drawer.editing
+                  ? outsideDomain
+                    ? 'This account uses a different email. Leave it blank to keep it, or type a name to move it to ' + SUFFIX + '.'
+                    : 'Changing the email signs them out.'
+                  : 'A temporary password is created for you and shown once after saving.'}
+              </span>
+            </div>
+
+            <label className={label}>
+              Department (optional)
+              <input
+                className={field}
+                value={form.department}
+                onChange={set('department')}
+                maxLength={80}
+              />
+            </label>
+            <label className={label}>
+              Contact number (optional)
+              <input
+                className={field}
+                type="tel"
+                placeholder="e.g. 09171234567"
+                value={form.contactNumber}
+                onChange={set('contactNumber')}
+                maxLength={20}
+              />
+            </label>
+          </form>
+        </Drawer>
+      )}
+
+      {confirm && (
+        <ConfirmDialog
+          {...dialogFor(confirm)}
+          onConfirm={handleConfirm}
+          onCancel={() => setConfirm(null)}
+        />
+      )}
+
+      {secret && (
+        <PasswordDialog
+          name={secret.name}
+          email={secret.email}
+          password={secret.password}
+          onDone={() => setSecret(null)}
         />
       )}
     </div>
