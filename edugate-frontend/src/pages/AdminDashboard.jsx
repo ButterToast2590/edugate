@@ -5,6 +5,7 @@ import { auth } from '../firebase'
 import AcademicPeriods from '../components/AcademicPeriods'
 import ProgramsManager from '../components/ProgramsManager'
 import SubjectsManager from '../components/SubjectsManager'
+import CurriculumManager from '../components/CurriculumManager'
 import FacultyManagement from '../components/FacultyManagement'
 import EnrollmentPersonnel from '../components/EnrollmentPersonnel'
 
@@ -12,6 +13,7 @@ const tabs = [
   { id: 'periods', label: 'Academic periods' },
   { id: 'courses', label: 'Courses' },
   { id: 'subjects', label: 'Subjects' },
+  { id: 'curriculum', label: 'Curriculum' },
   { id: 'faculty', label: 'Faculty' },
   { id: 'personnel', label: 'Enrollment personnel' },
 ]
@@ -62,6 +64,7 @@ export default function AdminDashboard() {
       {tab === 'periods' && <AcademicPeriods />}
       {tab === 'courses' && <ProgramsManager />}
       {tab === 'subjects' && <SubjectsManager />}
+      {tab === 'curriculum' && <CurriculumManager />}
       {tab === 'faculty' && <FacultyManagement />}
       {tab === 'personnel' && <EnrollmentPersonnel />}
     </div>

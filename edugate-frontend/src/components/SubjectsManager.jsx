@@ -23,7 +23,7 @@ export default function SubjectsManager() {
   const [busy, setBusy] = useState(false)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('ACTIVE')
-  const [confirm, setConfirm] = useState(null) // { kind: 'delete' | 'deactivate', item }
+  const [confirm, setConfirm] = useState(null) // { kind: 'delete' | 'deactivate' | 'duplicateTitle', item?, match? }
   const errorRef = useRef(null)
 
   async function load() {
@@ -50,7 +50,7 @@ export default function SubjectsManager() {
     }
     init()
   }, [])
-  
+
   // Keep a red message in view if the panel is scrolled
   useEffect(() => {
     if (formError) errorRef.current?.scrollIntoView({ block: 'nearest' })
@@ -119,22 +119,17 @@ export default function SubjectsManager() {
     setFormError('')
   }
 
-  async function handleSubmit(e) {
-    e.preventDefault()
-    if (busy) return
-    setFormError('')
+  const normalizedTitle = form.title.trim().replace(/\s+/g, ' ').toLowerCase()
+  const duplicateTitleMatch =
+    normalizedTitle.length >= 3
+      ? subjects.find(
+          (s) =>
+            s.code !== (drawer?.editing?.code || form.code) &&
+            s.title.trim().replace(/\s+/g, ' ').toLowerCase() === normalizedTitle
+        )
+      : null
 
-    if (pick.code) {
-      setFormError(
-        pick.code + ' is chosen but not added yet. Click Add prerequisite to include it, or clear the choice.'
-      )
-      return
-    }
-    if (form.prerequisites.some((p) => p.code === form.code)) {
-      setFormError('A subject cannot be its own prerequisite.')
-      return
-    }
-
+  async function saveSubject() {
     setBusy(true)
     const editing = drawer.editing
     const data = await apiFetch(editing ? '/api/subjects/' + editing.code : '/api/subjects', {
@@ -154,6 +149,30 @@ export default function SubjectsManager() {
     toast.success(form.code + (editing ? ' updated.' : ' added.'))
     closeDrawer()
     load()
+  }
+
+  async function handleSubmit(e) {
+    e.preventDefault()
+    if (busy) return
+    setFormError('')
+
+    if (pick.code) {
+      setFormError(
+        pick.code + ' is chosen but not added yet. Click Add prerequisite to include it, or clear the choice.'
+      )
+      return
+    }
+    if (form.prerequisites.some((p) => p.code === form.code)) {
+      setFormError('A subject cannot be its own prerequisite.')
+      return
+    }
+
+    if (duplicateTitleMatch) {
+      setConfirm({ kind: 'duplicateTitle', match: duplicateTitleMatch })
+      return
+    }
+
+    await saveSubject()
   }
 
   async function changeStatus(s, activate) {
@@ -187,7 +206,8 @@ export default function SubjectsManager() {
     const { kind, item } = confirm
     setConfirm(null)
     if (kind === 'delete') await deleteSubject(item)
-    else await changeStatus(item, false)
+    else if (kind === 'deactivate') await changeStatus(item, false)
+    else if (kind === 'duplicateTitle') await saveSubject()
   }
 
   const q = search.trim().toLowerCase()
@@ -405,6 +425,11 @@ export default function SubjectsManager() {
                 autoFocus={drawer.editing !== null}
                 required
               />
+              {duplicateTitleMatch && (
+                <span className="text-xs font-normal text-amber-700">
+                  {duplicateTitleMatch.code} already uses this title ({duplicateTitleMatch.units} units).
+                </span>
+              )}
             </label>
 
             <div>
@@ -473,14 +498,31 @@ export default function SubjectsManager() {
 
       {confirm && (
         <ConfirmDialog
-          title={(confirm.kind === 'delete' ? 'Delete ' : 'Deactivate ') + confirm.item.code + '?'}
-          message={
-            confirm.kind === 'delete'
-              ? 'This permanently deletes the subject and cannot be undone. Use it only to remove a mistake. If the subject is used anywhere, deactivate it instead.'
-              : 'It can no longer be added as a prerequisite or offered. Existing records are kept, and you can activate it again later.'
+          title={
+            confirm.kind === 'duplicateTitle'
+              ? 'Save subject with matching title?'
+              : (confirm.kind === 'delete' ? 'Delete ' : 'Deactivate ') + confirm.item.code + '?'
           }
-          confirmLabel={confirm.kind === 'delete' ? 'Delete permanently' : 'Deactivate'}
-          danger
+          message={
+            confirm.kind === 'duplicateTitle'
+              ? confirm.match.code +
+                ' already uses the title "' +
+                confirm.match.title +
+                '" (' +
+                confirm.match.units +
+                ' units). Continue only if this is a separate subject code that intentionally shares the same title.'
+              : confirm.kind === 'delete'
+                ? 'This permanently deletes the subject and cannot be undone. Use it only to remove a mistake. If the subject is used anywhere, deactivate it instead.'
+                : 'It can no longer be added as a prerequisite or offered. Existing records are kept, and you can activate it again later.'
+          }
+          confirmLabel={
+            confirm.kind === 'duplicateTitle'
+              ? 'Continue and save'
+              : confirm.kind === 'delete'
+                ? 'Delete permanently'
+                : 'Deactivate'
+          }
+          danger={confirm.kind !== 'duplicateTitle'}
           requireText={confirm.kind === 'delete' ? confirm.item.code : ''}
           onConfirm={handleConfirm}
           onCancel={() => setConfirm(null)}
