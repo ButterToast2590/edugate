@@ -26,27 +26,32 @@ export default function AdminDashboard() {
   }
 
   return (
-    <div className="mx-auto max-w-5xl p-8">
-      <div className="flex items-center justify-between">
-        <h1 className="text-3xl font-bold text-blue-800">Administrator Portal</h1>
+    <div className="mx-auto max-w-5xl px-6 py-8">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted">APSO University</p>
+          <h1 className="text-3xl font-bold text-ink">Administrator Portal</h1>
+        </div>
         <button
+          type="button"
           onClick={handleSignOut}
-          className="rounded border border-blue-700 px-4 py-2 text-blue-700 hover:bg-blue-100"
+          className="rounded-full border border-line bg-white px-5 py-2 text-sm font-medium text-ink hover:bg-surface"
         >
           Sign out
         </button>
       </div>
 
-      <nav className="mt-6 flex gap-6 overflow-x-auto whitespace-nowrap border-b">
+      <nav className="mt-6 flex gap-6 overflow-x-auto whitespace-nowrap border-b border-line">
         {tabs.map((t) => (
           <button
             key={t.id}
+            type="button"
             onClick={() => setTab(t.id)}
             className={
-              'pb-2 font-medium ' +
+              'pb-2.5 text-sm font-medium transition-colors ' +
               (tab === t.id
-                ? 'border-b-2 border-blue-700 text-blue-700'
-                : 'text-gray-500 hover:text-gray-800')
+                ? 'border-b-2 border-ios-blue text-ios-blue'
+                : 'text-muted hover:text-ink')
             }
           >
             {t.label}
