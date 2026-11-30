@@ -1,6 +1,7 @@
 const express = require('express')
 const { getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
+const { isYearOver } = require('../lib/dates')
 
 const router = express.Router()
 
@@ -13,10 +14,17 @@ class HttpError extends Error {
 
 const CODE = /^[A-Z0-9-]{2,15}$/
 const SECTION = /^[A-Z0-9-]{1,20}$/
+const PERIOD_ID = /^\d{4}-\d{4}-S[123]$/
+const semesterName = { 1: '1st semester', 2: '2nd semester', 3: 'Summer' }
 const squash = (v) => String(v ?? '').trim().replace(/\s+/g, ' ')
 const validCode = (raw) => {
   const code = squash(raw).toUpperCase()
   return CODE.test(code) ? code : null
+}
+const validId = (raw) => {
+  const id = squash(raw)
+  if (!id || id.includes('/')) throw new HttpError(404, 'Offering not found')
+  return id
 }
 
 function sendError(res, err, fallback) {
@@ -25,12 +33,31 @@ function sendError(res, err, fallback) {
   res.status(500).json({ error: fallback })
 }
 
+// Reads a period inside a transaction. Returns null when it does not exist.
+async function readPeriod(t, db, periodKey) {
+  if (!PERIOD_ID.test(String(periodKey))) return null
+  const snap = await t.get(db.collection('academicPeriods').doc(periodKey))
+  return snap.exists ? snap.data() : null
+}
+
+// Offerings stay editable until the period's academic year is over
+function assertEditable(period) {
+  if (period && isYearOver(Number(period.academicYear.slice(0, 4)))) {
+    throw new HttpError(
+      400,
+      'The academic year ' + period.academicYear + ' is over, so its offerings are locked as a record.'
+    )
+  }
+}
+
+const labelOf = (p) => p.academicYear + ', ' + (semesterName[p.semester] || 'semester ' + p.semester)
+
 function readOfferingPayload(body, { requireSubjectAndSection = true } = {}) {
   const out = {}
 
   if (requireSubjectAndSection) {
     const periodKey = squash(body.periodKey)
-    if (!periodKey || periodKey.length > 40) {
+    if (!PERIOD_ID.test(periodKey)) {
       throw new HttpError(400, 'Select a valid academic period')
     }
     const subjectCode = validCode(body.subjectCode)
@@ -42,7 +69,6 @@ function readOfferingPayload(body, { requireSubjectAndSection = true } = {}) {
       throw new HttpError(400, 'Section must be 1 to 20 characters (letters, numbers, and dashes)')
     }
     out.periodKey = periodKey
-    out.periodLabel = squash(body.periodLabel).slice(0, 80)
     out.subjectCode = subjectCode
     out.section = section
   }
@@ -129,7 +155,14 @@ router.post('/', requireRole('admin'), async (req, res) => {
       const subjRef = db.collection('subjects').doc(payload.subjectCode)
       const offRef = db.collection('offerings').doc(docId)
 
-      const [subjSnap, offSnap] = await Promise.all([t.get(subjRef), t.get(offRef)])
+      const [period, subjSnap, offSnap] = await Promise.all([
+        readPeriod(t, db, payload.periodKey),
+        t.get(subjRef),
+        t.get(offRef),
+      ])
+
+      if (!period) throw new HttpError(404, 'Academic period not found')
+      assertEditable(period)
       if (!subjSnap.exists) {
         throw new HttpError(404, 'Subject ' + payload.subjectCode + ' not found')
       }
@@ -146,6 +179,7 @@ router.post('/', requireRole('admin'), async (req, res) => {
       const now = new Date()
       t.create(offRef, {
         ...payload,
+        periodLabel: labelOf(period),
         enrolledCount: 0,
         status: 'OPEN',
         createdAt: now,
@@ -161,8 +195,7 @@ router.post('/', requireRole('admin'), async (req, res) => {
 
 router.patch('/:id', requireRole('admin'), async (req, res) => {
   try {
-    const id = squash(req.params.id)
-    if (!id) throw new HttpError(404, 'Offering not found')
+    const id = validId(req.params.id)
     const payload = readOfferingPayload(req.body, { requireSubjectAndSection: false })
 
     const db = getFirestore()
@@ -172,6 +205,8 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
       if (!snap.exists) throw new HttpError(404, 'Offering not found')
 
       const current = snap.data()
+      assertEditable(await readPeriod(t, db, current.periodKey))
+
       const enrolled = current.enrolledCount ?? 0
       if (payload.maxSlots < enrolled) {
         throw new HttpError(
@@ -180,10 +215,7 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
         )
       }
 
-      t.update(ref, {
-        ...payload,
-        updatedAt: new Date(),
-      })
+      t.update(ref, { ...payload, updatedAt: new Date() })
     })
 
     res.json({ ok: true })
@@ -194,20 +226,19 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
 
 router.patch('/:id/status', requireRole('admin'), async (req, res) => {
   try {
-    const id = squash(req.params.id)
-    if (!id) throw new HttpError(404, 'Offering not found')
+    const id = validId(req.params.id)
     if (typeof req.body.open !== 'boolean') {
       throw new HttpError(400, 'open must be true or false')
     }
 
     const db = getFirestore()
-    const ref = db.collection('offerings').doc(id)
-    const snap = await ref.get()
-    if (!snap.exists) throw new HttpError(404, 'Offering not found')
+    await db.runTransaction(async (t) => {
+      const ref = db.collection('offerings').doc(id)
+      const snap = await t.get(ref)
+      if (!snap.exists) throw new HttpError(404, 'Offering not found')
+      assertEditable(await readPeriod(t, db, snap.data().periodKey))
 
-    await ref.update({
-      status: req.body.open ? 'OPEN' : 'CLOSED',
-      updatedAt: new Date(),
+      t.update(ref, { status: req.body.open ? 'OPEN' : 'CLOSED', updatedAt: new Date() })
     })
 
     res.json({ ok: true })
@@ -218,14 +249,14 @@ router.patch('/:id/status', requireRole('admin'), async (req, res) => {
 
 router.delete('/:id', requireRole('admin'), async (req, res) => {
   try {
-    const id = squash(req.params.id)
-    if (!id) throw new HttpError(404, 'Offering not found')
+    const id = validId(req.params.id)
 
     const db = getFirestore()
     await db.runTransaction(async (t) => {
       const ref = db.collection('offerings').doc(id)
       const snap = await t.get(ref)
       if (!snap.exists) throw new HttpError(404, 'Offering not found')
+      assertEditable(await readPeriod(t, db, snap.data().periodKey))
 
       const enrolled = snap.data().enrolledCount ?? 0
       if (enrolled > 0) {

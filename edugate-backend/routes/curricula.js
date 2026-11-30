@@ -36,6 +36,41 @@ function readSlot(body, maxYears) {
   return { year, semester }
 }
 
+const termIndex = (year, semester) => (year - 1) * 3 + semester
+
+const prereqCodesOf = (subjectMap, code) =>
+  (subjectMap.get(code)?.prerequisites || []).map((p) => p.code)
+
+function checkPlacement(subjectCode, year, semester, items, subjectMap) {
+  const term = termIndex(year, semester)
+  const others = items.filter((x) => x.subjectCode !== subjectCode)
+  const slot = new Map(others.map((x) => [x.subjectCode, termIndex(x.year, x.semester)]))
+
+  for (const need of prereqCodesOf(subjectMap, subjectCode)) {
+    if (!slot.has(need)) {
+      throw new HttpError(
+        400,
+        `${subjectCode} requires ${need}, which is not in this curriculum yet. Add ${need} first, in an earlier term.`
+      )
+    }
+    if (slot.get(need) >= term) {
+      throw new HttpError(400, `${subjectCode} requires ${need}, so ${need} must be in an earlier term.`)
+    }
+  }
+
+  for (const other of others) {
+    if (
+      prereqCodesOf(subjectMap, other.subjectCode).includes(subjectCode) &&
+      termIndex(other.year, other.semester) <= term
+    ) {
+      throw new HttpError(
+        400,
+        `${other.subjectCode} requires ${subjectCode}, so ${subjectCode} must be in an earlier term.`
+      )
+    }
+  }
+}
+
 function buildCurriculumView(program, rawItems, subjectMap) {
   const enriched = (rawItems || [])
     .map((item) => {
@@ -186,19 +221,22 @@ router.post('/:courseCode/items', requireRole('admin'), async (req, res) => {
     const db = getFirestore()
     await db.runTransaction(async (t) => {
       const progRef = db.collection('programs').doc(courseCode)
-      const subjRef = db.collection('subjects').doc(subjectCode)
       const currRef = db.collection('curricula').doc(courseCode)
 
-      const [progSnap, subjSnap, currSnap] = await Promise.all([
+      const [progSnap, currSnap, subjectsSnap] = await Promise.all([
         t.get(progRef),
-        t.get(subjRef),
         t.get(currRef),
+        t.get(db.collection('subjects')),
       ])
 
       if (!progSnap.exists) throw new HttpError(404, 'Course not found')
-      if (!subjSnap.exists) throw new HttpError(404, 'Subject not found')
+      if ((progSnap.data().status || 'ACTIVE') === 'INACTIVE') {
+        throw new HttpError(400, courseCode + ' is inactive, so subjects cannot be added to its curriculum')
+      }
 
-      const subj = subjSnap.data()
+      const subjectMap = new Map(subjectsSnap.docs.map((d) => [d.id, d.data()]))
+      const subj = subjectMap.get(subjectCode)
+      if (!subj) throw new HttpError(404, 'Subject not found')
       if ((subj.status || 'ACTIVE') === 'INACTIVE') {
         throw new HttpError(400, subjectCode + ' is inactive and cannot be added to a curriculum')
       }
@@ -209,13 +247,13 @@ router.post('/:courseCode/items', requireRole('admin'), async (req, res) => {
       if (currentItems.some((x) => x.subjectCode === subjectCode)) {
         throw new HttpError(409, subjectCode + ' is already in ' + courseCode + "'s curriculum")
       }
+      checkPlacement(subjectCode, year, semester, currentItems, subjectMap)
 
-      const nextItems = [...currentItems, { subjectCode, year, semester }]
       t.set(
         currRef,
         {
           courseCode,
-          items: nextItems,
+          items: [...currentItems, { subjectCode, year, semester }],
           updatedAt: new Date(),
         },
         { merge: true }
@@ -238,7 +276,11 @@ router.patch('/:courseCode/items/:subjectCode', requireRole('admin'), async (req
     await db.runTransaction(async (t) => {
       const progRef = db.collection('programs').doc(courseCode)
       const currRef = db.collection('curricula').doc(courseCode)
-      const [progSnap, currSnap] = await Promise.all([t.get(progRef), t.get(currRef)])
+      const [progSnap, currSnap, subjectsSnap] = await Promise.all([
+        t.get(progRef),
+        t.get(currRef),
+        t.get(db.collection('subjects')),
+      ])
 
       if (!progSnap.exists || !currSnap.exists) throw new HttpError(404, 'Curriculum not found')
 
@@ -247,9 +289,10 @@ router.patch('/:courseCode/items/:subjectCode', requireRole('admin'), async (req
       const idx = items.findIndex((x) => x.subjectCode === subjectCode)
       if (idx === -1) throw new HttpError(404, subjectCode + ' is not in this curriculum')
 
-      const nextItems = items.map((item, i) =>
-        i === idx ? { ...item, year, semester } : item
-      )
+      const subjectMap = new Map(subjectsSnap.docs.map((d) => [d.id, d.data()]))
+      checkPlacement(subjectCode, year, semester, items, subjectMap)
+
+      const nextItems = items.map((item, i) => (i === idx ? { ...item, year, semester } : item))
       t.update(currRef, { items: nextItems, updatedAt: new Date() })
     })
 
@@ -268,13 +311,29 @@ router.delete('/:courseCode/items/:subjectCode', requireRole('admin'), async (re
     const db = getFirestore()
     await db.runTransaction(async (t) => {
       const currRef = db.collection('curricula').doc(courseCode)
-      const currSnap = await t.get(currRef)
+      const [currSnap, subjectsSnap] = await Promise.all([
+        t.get(currRef),
+        t.get(db.collection('subjects')),
+      ])
       if (!currSnap.exists) throw new HttpError(404, 'Curriculum not found')
 
       const items = currSnap.data().items || []
       const nextItems = items.filter((x) => x.subjectCode !== subjectCode)
       if (nextItems.length === items.length) {
         throw new HttpError(404, subjectCode + ' is not in this curriculum')
+      }
+
+      const subjectMap = new Map(subjectsSnap.docs.map((d) => [d.id, d.data()]))
+      const dependents = nextItems
+        .filter((x) => prereqCodesOf(subjectMap, x.subjectCode).includes(subjectCode))
+        .map((x) => x.subjectCode)
+      if (dependents.length) {
+        throw new HttpError(
+          400,
+          `Cannot remove ${subjectCode}: ${dependents.join(', ')} in this curriculum ${
+            dependents.length === 1 ? 'requires it' : 'require it'
+          }. Remove ${dependents.length === 1 ? 'that subject' : 'those subjects'} first.`
+        )
       }
 
       t.update(currRef, { items: nextItems, updatedAt: new Date() })
