@@ -49,3 +49,23 @@
 .dialog-pop {
   animation: dialog-pop 0.15s ease-out;
 }
+
+@keyframes drawer-in {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: none;
+  }
+}
+
+.drawer-in {
+  animation: drawer-in 0.2s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drawer-in,
+  .dialog-pop {
+    animation: none;
+  }
+}

@@ -25,12 +25,7 @@ const validId = (raw) => {
   return PERIOD_ID.test(id) ? id : null
 }
 
-// The current calendar year in the Philippines, from the server's clock
-const currentYear = () =>
-  Number(new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' }).slice(0, 4))
-
-// An academic year is over once the calendar reaches January 1 after its second year
-const isYearOver = (firstYear) => currentYear() >= firstYear + 2
+const { currentYear, isYearOver } = require('../lib/dates')
 
 // Is enrollment open right now for this period?
 function isEnrollmentOpen(p, now = new Date()) {

@@ -1,24 +1,31 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { apiFetch } from '../api'
 import ConfirmDialog from './ConfirmDialog'
+import Drawer from './Drawer'
+import { useToast } from './toastContext'
 
 const emptyForm = { code: '', name: '', years: '4' }
 const cleanCode = (v) => v.toUpperCase().replace(/[^A-Z0-9-]/g, '')
 
 export default function ProgramsManager() {
+  const toast = useToast()
   const [programs, setPrograms] = useState([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [drawer, setDrawer] = useState(null) // { editing: program or null, initial: form values }
   const [form, setForm] = useState(emptyForm)
-  const [editing, setEditing] = useState(null)
-  const [notice, setNotice] = useState(null)
+  const [formError, setFormError] = useState('')
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState(null) // { kind: 'delete' | 'deactivate', item }
-  const formRef = useRef(null)
 
   async function load() {
     const data = await apiFetch('/api/programs')
-    if (Array.isArray(data)) setPrograms(data)
-    else setNotice({ type: 'error', text: data.error || 'Could not load courses' })
+    if (Array.isArray(data)) {
+      setPrograms(data)
+      setLoadError('')
+    } else {
+      setLoadError(data.error || 'Could not load courses')
+    }
     setLoading(false)
   }
 
@@ -26,51 +33,57 @@ export default function ProgramsManager() {
     load()
   }, [])
 
-  const set = (key) => (e) =>
-    setForm({ ...form, [key]: key === 'code' ? cleanCode(e.target.value) : e.target.value })
-
-  function resetForm() {
-    setEditing(null)
-    setForm(emptyForm)
+  function openDrawer(program) {
+    const initial = program
+      ? { code: program.code, name: program.name, years: String(program.years) }
+      : emptyForm
+    setForm(initial)
+    setFormError('')
+    setDrawer({ editing: program, initial })
   }
 
-  function startEdit(p) {
-    setEditing(p)
-    setForm({ code: p.code, name: p.name, years: String(p.years) })
-    setNotice(null)
-    formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  const closeDrawer = () => setDrawer(null)
+
+  const dirty =
+    drawer !== null &&
+    (form.code !== drawer.initial.code ||
+      form.name !== drawer.initial.name ||
+      form.years !== drawer.initial.years)
+
+  const set = (key) => (e) => {
+    const value = key === 'code' ? cleanCode(e.target.value) : e.target.value
+    setForm({ ...form, [key]: value })
   }
 
   async function handleSubmit(e) {
     e.preventDefault()
     if (busy) return
-    setNotice(null)
+    setFormError('')
     setBusy(true)
-    const isEdit = editing !== null
-    const data = await apiFetch(isEdit ? '/api/programs/' + editing.code : '/api/programs', {
-      method: isEdit ? 'PATCH' : 'POST',
+    const editing = drawer.editing
+    const data = await apiFetch(editing ? '/api/programs/' + editing.code : '/api/programs', {
+      method: editing ? 'PATCH' : 'POST',
       body: JSON.stringify({ code: form.code, name: form.name, years: Number(form.years) }),
     })
     setBusy(false)
     if (data.error) {
-      setNotice({ type: 'error', text: data.error })
+      setFormError(data.error)
       return
     }
-    setNotice({ type: 'ok', text: isEdit ? 'Course updated.' : 'Course added.' })
-    resetForm()
+    toast.success(form.code + (editing ? ' updated.' : ' added.'))
+    closeDrawer()
     load()
   }
 
   async function changeStatus(p, activate) {
-    setNotice(null)
     setBusy(true)
     const data = await apiFetch('/api/programs/' + p.code + '/status', {
       method: 'PATCH',
       body: JSON.stringify({ active: activate }),
     })
     setBusy(false)
-    if (data.error) setNotice({ type: 'error', text: data.error })
-    else setNotice({ type: 'ok', text: p.code + (activate ? ' activated.' : ' deactivated.') })
+    if (data.error) toast.error(data.error)
+    else toast.success(p.code + (activate ? ' activated.' : ' deactivated.'))
     load()
   }
 
@@ -81,16 +94,11 @@ export default function ProgramsManager() {
   }
 
   async function deleteProgram(p) {
-    setNotice(null)
     setBusy(true)
     const data = await apiFetch('/api/programs/' + p.code, { method: 'DELETE' })
     setBusy(false)
-    if (data.error) {
-      setNotice({ type: 'error', text: data.error })
-    } else {
-      setNotice({ type: 'ok', text: p.code + ' deleted.' })
-      if (editing && editing.code === p.code) resetForm()
-    }
+    if (data.error) toast.error(data.error)
+    else toast.success(p.code + ' deleted.')
     load()
   }
 
@@ -101,114 +109,178 @@ export default function ProgramsManager() {
     else await changeStatus(item, false)
   }
 
-  const input = 'rounded border p-2'
-  const label = 'flex flex-col gap-1 text-sm text-gray-600'
+  const field =
+    'w-full rounded-xl bg-surface px-4 py-3 outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60'
+  const label = 'flex flex-col gap-1.5 text-sm font-medium'
+  const link = 'text-ios-blue hover:underline disabled:opacity-50'
 
   return (
     <div>
-      <h2 ref={formRef} className="mt-8 text-xl font-semibold">Courses</h2>
-      <p className="mt-1 text-sm text-gray-600">
-        Degree programs such as BSIT. Subjects are managed in the Subjects tab.
-      </p>
-
-      <form onSubmit={handleSubmit} className="mt-4 grid gap-3 sm:grid-cols-2">
-        <label className={label}>
-          Course code
-          <input
-            className={input + (editing ? ' bg-gray-100' : '')}
-            placeholder="e.g. BSIT"
-            value={form.code}
-            onChange={set('code')}
-            maxLength={12}
-            minLength={2}
-            disabled={editing !== null}
-            required
-          />
-          {!editing && (
-            <span className="text-xs text-gray-500">Cannot be changed after saving, so double-check it.</span>
-          )}
-        </label>
-        <label className={label}>
-          Years to complete
-          <select className={input} value={form.years} onChange={set('years')}>
-            {[1, 2, 3, 4, 5, 6].map((y) => (
-              <option key={y} value={y}>{y} {y === 1 ? 'year' : 'years'}</option>
-            ))}
-          </select>
-        </label>
-        <label className={label + ' sm:col-span-2'}>
-          Course name
-          <input
-            className={input}
-            placeholder="e.g. Bachelor of Science in Information Technology"
-            value={form.name}
-            onChange={set('name')}
-            maxLength={100}
-            minLength={3}
-            required
-          />
-        </label>
+      <div className="mt-8 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-semibold">Courses</h2>
+          <p className="mt-1 text-sm text-muted">
+            Degree programs such as BSIT. Subjects are managed in the Subjects tab.
+          </p>
+        </div>
         <button
-          disabled={busy}
-          className="rounded bg-blue-700 py-2 font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+          onClick={() => openDrawer(null)}
+          className="rounded-full bg-ios-blue px-5 py-2 text-sm font-semibold text-white hover:bg-ios-blue-dark"
         >
-          {busy ? 'Saving...' : editing ? 'Save changes' : 'Add course'}
+          Add course
         </button>
-        {editing && (
-          <button type="button" onClick={resetForm} className="rounded border border-blue-700 py-2 text-blue-700 hover:bg-blue-100">
-            Cancel
-          </button>
-        )}
-      </form>
+      </div>
 
-      {notice && (
-        <p className={'mt-3 text-sm ' + (notice.type === 'error' ? 'text-red-600' : 'text-green-700')}>
-          {notice.text}
-        </p>
-      )}
-
-      <div className="mt-6 overflow-x-auto">
+      <div className="mt-6 overflow-x-auto rounded-card border border-line bg-white">
         <table className="w-full text-left text-sm">
           <thead>
-            <tr className="border-b text-gray-600">
-              <th className="py-2">Code</th>
-              <th>Name</th>
-              <th>Years</th>
-              <th>Status</th>
+            <tr className="border-b border-line text-muted">
+              <th className="px-4 py-3 font-medium">Code</th>
+              <th className="font-medium">Name</th>
+              <th className="font-medium">Years</th>
+              <th className="font-medium">Status</th>
               <th></th>
             </tr>
           </thead>
           <tbody>
-            {programs.map((p) => (
-              <tr key={p.code} className={'border-b ' + (p.status === 'INACTIVE' ? 'text-gray-400' : '')}>
-                <td className="py-2 font-semibold">{p.code}</td>
-                <td>{p.name}</td>
-                <td>{p.years}</td>
-                <td>{p.status === 'INACTIVE' ? 'Inactive' : 'Active'}</td>
-                <td className="space-x-4 text-right">
-                  <button onClick={() => startEdit(p)} className="text-blue-700 hover:underline">Edit</button>
-                  <button onClick={() => toggleStatus(p)} disabled={busy} className="text-blue-700 hover:underline disabled:opacity-50">
-                    {p.status === 'INACTIVE' ? 'Activate' : 'Deactivate'}
-                  </button>
-                  <button onClick={() => !busy && setConfirm({ kind: 'delete', item: p })} disabled={busy} className="text-red-600 hover:underline disabled:opacity-50">
-                    Delete
+            {programs.map((p) => {
+              const inactive = p.status === 'INACTIVE'
+              return (
+                <tr key={p.code} className={'border-b border-line last:border-0 ' + (inactive ? 'text-muted' : '')}>
+                  <td className="px-4 py-3 font-semibold">{p.code}</td>
+                  <td>{p.name}</td>
+                  <td>{p.years}</td>
+                  <td>
+                    <span
+                      className={
+                        'rounded-full px-2.5 py-0.5 text-xs font-medium ' +
+                        (inactive ? 'bg-surface text-muted' : 'bg-ios-blue/10 text-ios-blue')
+                      }
+                    >
+                      {inactive ? 'Inactive' : 'Active'}
+                    </span>
+                  </td>
+                  <td className="space-x-4 whitespace-nowrap px-4 text-right">
+                    <button onClick={() => openDrawer(p)} disabled={busy} className={link}>
+                      Edit
+                    </button>
+                    <button onClick={() => toggleStatus(p)} disabled={busy} className={link}>
+                      {inactive ? 'Activate' : 'Deactivate'}
+                    </button>
+                    <button
+                      onClick={() => setConfirm({ kind: 'delete', item: p })}
+                      disabled={busy}
+                      className="text-red-600 hover:underline disabled:opacity-50"
+                    >
+                      Delete
+                    </button>
+                  </td>
+                </tr>
+              )
+            })}
+            {loading && (
+              <tr>
+                <td colSpan="5" className="px-4 py-6 text-muted">Loading...</td>
+              </tr>
+            )}
+            {!loading && loadError && (
+              <tr>
+                <td colSpan="5" className="px-4 py-6 text-red-600">
+                  {loadError}{' '}
+                  <button onClick={load} className="font-medium text-ios-blue hover:underline">
+                    Try again
                   </button>
                 </td>
               </tr>
-            ))}
-            {!loading && programs.length === 0 && (
-              <tr>
-                <td colSpan="5" className="py-4 text-gray-500">No courses yet. Add your first one above.</td>
-              </tr>
             )}
-            {loading && (
+            {!loading && !loadError && programs.length === 0 && (
               <tr>
-                <td colSpan="5" className="py-4 text-gray-500">Loading...</td>
+                <td colSpan="5" className="px-4 py-6 text-muted">
+                  No courses yet. Click Add course to create the first one.
+                </td>
               </tr>
             )}
           </tbody>
         </table>
       </div>
+
+      {drawer && (
+        <Drawer
+          title={drawer.editing ? 'Edit course' : 'Add course'}
+          dirty={dirty}
+          busy={busy}
+          onClose={closeDrawer}
+          footer={({ requestClose }) => (
+            <>
+              <button
+                type="button"
+                onClick={requestClose}
+                disabled={busy}
+                className="flex-1 rounded-full border border-line py-2.5 font-medium hover:bg-surface disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="program-form"
+                disabled={busy}
+                className="flex-1 rounded-full bg-ios-blue py-2.5 font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
+              >
+                {busy ? 'Saving...' : drawer.editing ? 'Save changes' : 'Add course'}
+              </button>
+            </>
+          )}
+        >
+          <form id="program-form" onSubmit={handleSubmit} className="space-y-4">
+            {formError && (
+              <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
+                {formError}
+              </p>
+            )}
+            <label className={label}>
+              Course code
+              <input
+                className={field}
+                placeholder="e.g. BSIT"
+                value={form.code}
+                onChange={set('code')}
+                maxLength={12}
+                minLength={2}
+                disabled={drawer.editing !== null}
+                required
+              />
+              {!drawer.editing && (
+                <span className="text-xs font-normal text-muted">
+                  Cannot be changed after saving, so double-check it.
+                </span>
+              )}
+            </label>
+            <label className={label}>
+              Course name
+              <input
+                className={field}
+                placeholder="e.g. Bachelor of Science in Information Technology"
+                value={form.name}
+                onChange={set('name')}
+                maxLength={100}
+                minLength={3}
+                autoFocus={drawer.editing !== null}
+                required
+              />
+            </label>
+            <label className={label}>
+              Years to complete
+              <select className={field} value={form.years} onChange={set('years')}>
+                {[1, 2, 3, 4, 5, 6].map((y) => (
+                  <option key={y} value={y}>
+                    {y} {y === 1 ? 'year' : 'years'}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </form>
+        </Drawer>
+      )}
 
       {confirm && (
         <ConfirmDialog

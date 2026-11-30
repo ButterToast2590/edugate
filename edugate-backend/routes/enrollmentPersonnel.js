@@ -1,8 +1,26 @@
 const express = require('express')
 const { getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
+const { toPHDate, todayPH, isYearOver } = require('../lib/dates')
 
 const router = express.Router()
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message)
+    this.status = status
+  }
+}
+
+function sendError(res, err, fallback) {
+  if (err instanceof HttpError) return res.status(err.status).json({ error: err.message })
+  console.error(err)
+  res.status(500).json({ error: fallback })
+}
+
+const PERIOD_ID = /^\d{4}-\d{4}-S[123]$/
+const MAX_DUTY_DAYS = 366
+const MAX_BATCH = 50
 
 function isDate(s) {
   if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false
@@ -10,18 +28,74 @@ function isDate(s) {
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s
 }
 
-// Today's date in the Philippines, as YYYY-MM-DD
-const todayPH = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' })
-
+const daysBetween = (a, b) => (Date.parse(b) - Date.parse(a)) / 86400000
 const nameOf = (u) => [u.firstName, u.lastName].filter(Boolean).join(' ') || u.email || '(unknown)'
+
+function validPeriodId(raw) {
+  const id = String(raw || '')
+  if (!PERIOD_ID.test(id)) throw new HttpError(404, 'Academic period not found')
+  return id
+}
+
+function validUid(raw) {
+  const uid = String(raw || '')
+  if (!uid || uid.includes('/')) throw new HttpError(404, 'Faculty member not found')
+  return uid
+}
+
+const isLocked = (period) => isYearOver(Number(period.academicYear.slice(0, 4)))
+
+function assertEditable(period) {
+  if (isLocked(period)) {
+    throw new HttpError(
+      400,
+      'The academic year ' + period.academicYear + ' is over, so its enrollment personnel are locked as a record.'
+    )
+  }
+}
+
+// Checks the duty dates against today and against the period's enrollment window
+function readDuty(body, period) {
+  const { startDate, endDate } = body
+  if (!isDate(startDate) || !isDate(endDate)) {
+    throw new HttpError(400, 'Start and end dates are required')
+  }
+  if (endDate < startDate) throw new HttpError(400, 'End date cannot be before the start date')
+  if (endDate < todayPH()) throw new HttpError(400, 'The end date must be today or later')
+  if (daysBetween(startDate, endDate) > MAX_DUTY_DAYS) {
+    throw new HttpError(400, 'Duty cannot last more than a year')
+  }
+
+  const enrollFrom = toPHDate(period.enrollmentStart)
+  const enrollTo = toPHDate(period.enrollmentEnd)
+  if (startDate > enrollTo || endDate < enrollFrom) {
+    throw new HttpError(
+      400,
+      'The duty dates must overlap the enrollment window (' + enrollFrom + ' to ' + enrollTo + ')'
+    )
+  }
+  return { startDate, endDate }
+}
+
+function readUids(raw) {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new HttpError(400, 'Select at least one professor')
+  }
+  if (raw.length > MAX_BATCH) {
+    throw new HttpError(400, 'You can assign at most ' + MAX_BATCH + ' professors at once')
+  }
+  return [...new Set(raw.map(validUid))]
+}
 
 // Assigned and unassigned faculty for one academic period
 router.get('/', requireRole('admin'), async (req, res) => {
-  const periodId = String(req.query.periodId || '')
-  if (!periodId) return res.status(400).json({ error: 'periodId is required' })
-
   try {
+    const periodId = validPeriodId(req.query.periodId)
     const db = getFirestore()
+
+    const periodSnap = await db.collection('academicPeriods').doc(periodId).get()
+    if (!periodSnap.exists) throw new HttpError(404, 'Academic period not found')
+
     const [assignSnap, facultySnap] = await Promise.all([
       db.collection('enrollmentAssignments').where('periodId', '==', periodId).get(),
       db.collection('users').where('role', '==', 'faculty').get(),
@@ -54,89 +128,92 @@ router.get('/', requireRole('admin'), async (req, res) => {
 
     assigned.sort((a, b) => a.name.localeCompare(b.name))
     unassigned.sort((a, b) => a.name.localeCompare(b.name))
-    res.json({ assigned, unassigned })
+    res.json({ assigned, unassigned, locked: isLocked(periodSnap.data()) })
   } catch (err) {
-    console.error(err)
-    res.status(500).json({ error: 'Could not load enrollment personnel' })
+    sendError(res, err, 'Could not load enrollment personnel')
   }
 })
 
+// Assign one or more professors in a single all-or-nothing step
 router.post('/', requireRole('admin'), async (req, res) => {
-  const periodId = String(req.body.periodId || '')
-  const uid = String(req.body.uid || '')
-  const { startDate, endDate } = req.body
-
-  if (!periodId || !uid || periodId.includes('/') || uid.includes('/')) {
-    return res.status(400).json({ error: 'Choose an academic period and a faculty member' })
-  }
-  if (!isDate(startDate) || !isDate(endDate)) {
-    return res.status(400).json({ error: 'Start and end dates are required' })
-  }
-  if (endDate < startDate) {
-    return res.status(400).json({ error: 'End date cannot be before the start date' })
-  }
-
   try {
+    const periodId = validPeriodId(req.body.periodId)
+    const uids = readUids(req.body.uids)
+
     const db = getFirestore()
-    const period = await db.collection('academicPeriods').doc(periodId).get()
-    if (!period.exists) return res.status(404).json({ error: 'Academic period not found' })
+    await db.runTransaction(async (t) => {
+      const periodSnap = await t.get(db.collection('academicPeriods').doc(periodId))
+      if (!periodSnap.exists) throw new HttpError(404, 'Academic period not found')
+      const period = periodSnap.data()
+      assertEditable(period)
+      const duty = readDuty(req.body, period)
 
-    const user = await db.collection('users').doc(uid).get()
-    if (!user.exists || user.data().role !== 'faculty') {
-      return res.status(404).json({ error: 'Faculty member not found' })
-    }
-    if ((user.data().status || 'ACTIVE') !== 'ACTIVE') {
-      return res.status(400).json({ error: 'Inactive faculty cannot be assigned' })
-    }
+      const refs = uids.map((uid) => db.collection('enrollmentAssignments').doc(periodId + '_' + uid))
+      const [userSnaps, assignSnaps] = await Promise.all([
+        Promise.all(uids.map((uid) => t.get(db.collection('users').doc(uid)))),
+        Promise.all(refs.map((ref) => t.get(ref))),
+      ])
 
-    const ref = db.collection('enrollmentAssignments').doc(periodId + '_' + uid)
-    if ((await ref.get()).exists) {
-      return res.status(409).json({ error: 'This faculty member is already assigned to this period' })
-    }
+      userSnaps.forEach((snap, i) => {
+        if (!snap.exists || snap.data().role !== 'faculty') {
+          throw new HttpError(404, 'One of the selected faculty members was not found')
+        }
+        const u = snap.data()
+        if ((u.status || 'ACTIVE') !== 'ACTIVE') {
+          throw new HttpError(400, nameOf(u) + ' is inactive and cannot be assigned')
+        }
+        if (assignSnaps[i].exists) {
+          throw new HttpError(409, nameOf(u) + ' is already assigned to this period')
+        }
+      })
 
-    await ref.set({ id: ref.id, periodId, uid, startDate, endDate, createdAt: new Date() })
+      refs.forEach((ref, i) => {
+        t.create(ref, { id: ref.id, periodId, uid: uids[i], ...duty, createdAt: new Date() })
+      })
+    })
     res.status(201).json({ ok: true })
   } catch (err) {
-    console.error(err)
-    res.status(500).json({ error: 'Could not save the assignment' })
+    sendError(res, err, 'Could not save the assignments')
   }
 })
 
 // Change the duty dates
 router.patch('/:periodId/:uid', requireRole('admin'), async (req, res) => {
-  const { startDate, endDate } = req.body
-  if (!isDate(startDate) || !isDate(endDate)) {
-    return res.status(400).json({ error: 'Start and end dates are required' })
-  }
-  if (endDate < startDate) {
-    return res.status(400).json({ error: 'End date cannot be before the start date' })
-  }
-
   try {
-    const ref = getFirestore()
-      .collection('enrollmentAssignments')
-      .doc(req.params.periodId + '_' + req.params.uid)
-    if (!(await ref.get()).exists) return res.status(404).json({ error: 'Assignment not found' })
-    await ref.update({ startDate, endDate })
+    const periodId = validPeriodId(req.params.periodId)
+    const uid = validUid(req.params.uid)
+
+    const db = getFirestore()
+    const periodSnap = await db.collection('academicPeriods').doc(periodId).get()
+    if (!periodSnap.exists) throw new HttpError(404, 'Academic period not found')
+    assertEditable(periodSnap.data())
+    const duty = readDuty(req.body, periodSnap.data())
+
+    const ref = db.collection('enrollmentAssignments').doc(periodId + '_' + uid)
+    if (!(await ref.get()).exists) throw new HttpError(404, 'Assignment not found')
+    await ref.update({ ...duty, updatedAt: new Date() })
     res.json({ ok: true })
   } catch (err) {
-    console.error(err)
-    res.status(500).json({ error: 'Could not update the assignment' })
+    sendError(res, err, 'Could not update the assignment')
   }
 })
 
 // Remove from enrollment duty (the faculty account is not touched)
 router.delete('/:periodId/:uid', requireRole('admin'), async (req, res) => {
   try {
-    const ref = getFirestore()
-      .collection('enrollmentAssignments')
-      .doc(req.params.periodId + '_' + req.params.uid)
-    if (!(await ref.get()).exists) return res.status(404).json({ error: 'Assignment not found' })
+    const periodId = validPeriodId(req.params.periodId)
+    const uid = validUid(req.params.uid)
+
+    const db = getFirestore()
+    const periodSnap = await db.collection('academicPeriods').doc(periodId).get()
+    if (periodSnap.exists) assertEditable(periodSnap.data())
+
+    const ref = db.collection('enrollmentAssignments').doc(periodId + '_' + uid)
+    if (!(await ref.get()).exists) throw new HttpError(404, 'Assignment not found')
     await ref.delete()
     res.json({ ok: true })
   } catch (err) {
-    console.error(err)
-    res.status(500).json({ error: 'Could not remove the assignment' })
+    sendError(res, err, 'Could not remove the assignment')
   }
 })
 
