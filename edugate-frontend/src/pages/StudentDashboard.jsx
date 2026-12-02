@@ -1,581 +1,548 @@
-import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { sendEmailVerification, signOut } from 'firebase/auth'
-import { auth } from '../firebase'
+import { useEffect, useMemo, useState } from 'react'
 import { apiFetch } from '../api'
 import ConfirmDialog from '../components/ConfirmDialog'
+import FreshmanPhaseOne from '../components/FreshmanPhaseOne'
 import { useToast } from '../components/toastContext'
 
-const semesterText = { 1: '1st semester', 2: '2nd semester', 3: 'Summer' }
+export const QUICK_SCORES = [95, 90, 85, 80, 75]
 
-const tabs = [
-  { id: 'enroll', label: 'Enroll in classes' },
-  { id: 'current', label: 'My enrollment' },
-  { id: 'curriculum', label: 'Curriculum checklist' },
-]
+export function previewGradeFromRaw(rawText) {
+  const trimmed = String(rawText ?? '').trim()
+  if (!trimmed) {
+    return { valid: false, empty: true, gradePoint: null, error: null }
+  }
+  if (trimmed.includes(',') || /^-0(\.0+)?$/.test(trimmed)) {
+    return { valid: false, empty: false, gradePoint: null, error: 'Enter 0 to 100 only' }
+  }
+  const pct = Number(trimmed)
+  if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+    return { valid: false, empty: false, gradePoint: null, error: 'Enter 0 to 100 only' }
+  }
 
-function formatDeadline(iso) {
-  if (!iso) return 'End of day (11:59 PM)'
+  let gp = 5
+  if (pct >= 97.5) gp = 1
+  else if (pct >= 94.5) gp = 1.25
+  else if (pct >= 91.5) gp = 1.5
+  else if (pct >= 88.5) gp = 1.75
+  else if (pct >= 85.5) gp = 2
+  else if (pct >= 81.5) gp = 2.25
+  else if (pct >= 77.5) gp = 2.5
+  else if (pct >= 75.5) gp = 2.75
+  else if (pct >= 74.5) gp = 3
+
+  return { valid: true, empty: false, gradePoint: gp, error: null }
+}
+
+export function formatDeadlinePH(iso) {
+  if (!iso) return 'End of today (11:59 PM PHT)'
   const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return 'End of day (11:59 PM)'
-  return d.toLocaleString('en-PH', {
-    timeZone: 'Asia/Manila',
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  })
+  if (Number.isNaN(d.getTime())) return iso
+  return (
+    d.toLocaleString('en-PH', {
+      timeZone: 'Asia/Manila',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    }) + ' PHT'
+  )
 }
 
 export default function StudentDashboard() {
-  const navigate = useNavigate()
-  const toast = useToast()
-  const [tab, setTab] = useState('enroll')
+  const toastCtx = useToast()
+  const showToast = (message, type = 'info') => {
+    if (typeof toastCtx === 'function') return toastCtx(message, type)
+    if (typeof toastCtx?.showToast === 'function') return toastCtx.showToast(message, type)
+    if (typeof toastCtx?.toast === 'function') return toastCtx.toast(message, type)
+    if (typeof toastCtx?.notify === 'function') return toastCtx.notify(message, type)
+  }
+
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [tab, setTab] = useState('enroll')
+  const [offeringScope, setOfferingScope] = useState('curriculum')
   const [selectedIds, setSelectedIds] = useState([])
-  const [scopeFilter, setScopeFilter] = useState('CURRICULUM')
-  const [search, setSearch] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [dropTarget, setDropTarget] = useState(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [droppingId, setDroppingId] = useState('')
+  const [confirmDrop, setConfirmDrop] = useState(null)
 
-  async function load() {
+  const [rawInputs, setRawInputs] = useState({})
+  const [savedRawMap, setSavedRawMap] = useState({})
+  const [checklistFilter, setChecklistFilter] = useState('all')
+  const [savingCode, setSavingCode] = useState('')
+  const [savingBatch, setSavingBatch] = useState(false)
+  const [deletingCode, setDeletingCode] = useState('')
+
+  async function loadPortal() {
     setLoading(true)
-    const res = await apiFetch('/api/students/me')
-    if (res.profile) {
+    setError('')
+    try {
+      const res = await apiFetch('/api/students/me')
       setData(res)
-      setError('')
-      setSelectedIds([])
-      if (res.profile.studentType === 'IRREGULAR') {
-        setScopeFilter('ALL')
+
+      const nextRaw = {}
+      const nextSaved = {}
+      for (const item of res.curriculum || []) {
+        if (item.gradeSource === 'STUDENT_SELF_INPUT' && item.rawGrade !== null && item.rawGrade !== undefined) {
+          const strVal = String(item.rawGrade)
+          nextRaw[item.subjectCode] = strVal
+          nextSaved[item.subjectCode] = strVal
+        }
       }
-    } else {
-      setError(res.error || 'Could not load student portal')
+      setRawInputs(nextRaw)
+      setSavedRawMap(nextSaved)
+    } catch (err) {
+      setError(err.message || 'Could not load student portal')
+    } finally {
+      setLoading(false)
     }
-    setLoading(false)
   }
 
   useEffect(() => {
-    load()
+    loadPortal()
   }, [])
 
-  async function handleSignOut() {
-    await signOut(auth)
-    navigate('/login')
-  }
-
-  async function handleResendVerification() {
-    if (!auth.currentUser) return
-    setBusy(true)
-    try {
-      await sendEmailVerification(auth.currentUser)
-      toast.success('Verification email sent. Check your inbox or spam folder.')
-    } catch {
-      toast.error('Could not send verification email right now. Try again shortly.')
-    } finally {
-      setBusy(false)
+  const visibleOfferings = useMemo(() => {
+    const list = data?.offerings || []
+    if (offeringScope === 'curriculum') {
+      return list.filter((o) => o.inCurriculum)
     }
-  }
+    return list
+  }, [data, offeringScope])
 
-  async function handleSyncVerification() {
-    setBusy(true)
-    try {
-      if (auth.currentUser) {
-        await auth.currentUser.reload()
+  const dirtyCodes = useMemo(() => {
+    const list = []
+    for (const item of data?.curriculum || []) {
+      if (item.verificationStatus === 'VERIFIED') continue
+      const currentDraft = String(rawInputs[item.subjectCode] ?? '').trim()
+      const baseline = String(savedRawMap[item.subjectCode] ?? '').trim()
+      if (currentDraft !== '' && currentDraft !== baseline) {
+        list.push(item.subjectCode)
       }
-      const res = await apiFetch('/api/students/me/verify-email-sync', { method: 'POST' })
-      if (res.error) {
-        toast.error(res.error)
-      } else if (res.emailVerified) {
-        toast.success('Email verified.')
-      } else {
-        toast.info('Email is not marked verified yet.')
-      }
-      await load()
-    } finally {
-      setBusy(false)
     }
-  }
+    return list
+  }, [data, rawInputs, savedRawMap])
 
-  function toggleSelect(offering) {
-    if (offering.eligibility !== 'ELIGIBLE') return
-    setSelectedIds((prev) => {
-      if (prev.includes(offering.id)) {
-        return prev.filter((id) => id !== offering.id)
-      }
-      const sameSubjectIds = (data?.offerings || [])
-        .filter((o) => o.subjectCode === offering.subjectCode)
-        .map((o) => o.id)
-      return [...prev.filter((id) => !sameSubjectIds.includes(id)), offering.id]
+  const groupedCurriculum = useMemo(() => {
+    const dirtySet = new Set(dirtyCodes)
+    const filtered = (data?.curriculum || []).filter((item) => {
+      if (checklistFilter === 'pending') return item.status === 'PENDING'
+      if (checklistFilter === 'passed') return item.status === 'PASSED'
+      if (checklistFilter === 'unsaved') return dirtySet.has(item.subjectCode)
+      return true
     })
-  }
 
-  async function handleEnroll() {
-    if (busy || selectedIds.length === 0) return
-    setBusy(true)
-    const res = await apiFetch('/api/students/me/enroll', {
-      method: 'POST',
-      body: JSON.stringify({ offeringIds: selectedIds }),
-    })
-    setBusy(false)
-
-    if (res.error) {
-      toast.error(res.error)
-      return
+    const map = new Map()
+    for (const item of filtered) {
+      const key = `Year ${item.year} • Term ${item.semester}`
+      if (!map.has(key)) map.set(key, [])
+      map.get(key).push(item)
     }
-    toast.success('Submitted for final faculty check.')
-    await load()
-    setTab('current')
-  }
+    return Array.from(map.entries())
+  }, [data, checklistFilter, dirtyCodes])
 
-  async function handleDrop(item) {
-    setBusy(true)
-    const res = await apiFetch('/api/students/me/drop', {
-      method: 'POST',
-      body: JSON.stringify({ enrollmentId: item.id }),
-    })
-    setBusy(false)
-
-    if (res.error) {
-      toast.error(res.error)
-      return
-    }
-    toast.success(`${item.subjectCode} (${item.section}) dropped.`)
-    load()
-  }
-
-  const profile = data?.profile
-  const currentPeriod = data?.currentPeriod
-  const offerings = data?.offerings || []
-  const currentEnrollments = data?.currentEnrollments || []
-  const curriculum = data?.curriculum || []
-
-  const selectedOfferings = offerings.filter((o) => selectedIds.includes(o.id))
-  const selectedUnits = selectedOfferings.reduce((sum, o) => sum + Number(o.units || 0), 0)
-  const activeEnrollments = currentEnrollments.filter((e) => e.status !== 'DROPPED')
-  const enrolledUnits = activeEnrollments.reduce((sum, e) => sum + Number(e.units || 0), 0)
-
-  const q = search.trim().toLowerCase()
-  const visibleOfferings = offerings.filter(
-    (o) =>
-      (scopeFilter === 'ALL' || o.inCurriculum) &&
-      (!q ||
-        o.subjectCode.toLowerCase().includes(q) ||
-        o.subjectTitle.toLowerCase().includes(q) ||
-        o.section.toLowerCase().includes(q) ||
-        o.instructor.toLowerCase().includes(q))
+  const activeEnrollments = useMemo(
+    () => (data?.currentEnrollments || []).filter((e) => e.status !== 'DROPPED'),
+    [data]
   )
 
-  const groupedCurriculum = []
-  const groupMap = new Map()
-  for (const item of curriculum) {
-    const key = `${item.year}-${item.semester}`
-    if (!groupMap.has(key)) {
-      const group = {
-        key,
-        title: `Year ${item.year} — ${semesterText[item.semester] || item.semester}`,
-        items: [],
-      }
-      groupMap.set(key, group)
-      groupedCurriculum.push(group)
-    }
-    groupMap.get(key).items.push(item)
+  const totalUnits = useMemo(
+    () => activeEnrollments.reduce((sum, e) => sum + Number(e.units || 0), 0),
+    [activeEnrollments]
+  )
+
+  function toggleOffering(id) {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    )
   }
 
-  const pageInput =
-    'rounded-xl border border-line bg-white px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-ios-blue'
+  async function handleEnrollSubmit(e) {
+    e.preventDefault()
+    if (selectedIds.length === 0) {
+      showToast('Select at least one class offering first', 'error')
+      return
+    }
+    setSubmitting(true)
+    try {
+      await apiFetch('/api/students/me/enroll', {
+        method: 'POST',
+        body: JSON.stringify({ offeringIds: selectedIds }),
+      })
+      showToast('Submitted subjects for final faculty check', 'success')
+      setSelectedIds([])
+      await loadPortal()
+      setTab('enrollment')
+    } catch (err) {
+      showToast(err.message || 'Could not submit enrollment', 'error')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  async function handleConfirmDrop() {
+    if (!confirmDrop) return
+    const target = confirmDrop
+    setConfirmDrop(null)
+    setDroppingId(target.id)
+    try {
+      await apiFetch('/api/students/me/drop', {
+        method: 'POST',
+        body: JSON.stringify({ enrollmentId: target.id }),
+      })
+      showToast(`Dropped ${target.subjectCode}`, 'success')
+      await loadPortal()
+    } catch (err) {
+      showToast(err.message || 'Could not drop subject', 'error')
+    } finally {
+      setDroppingId('')
+    }
+  }
+
+  function onRawChange(subjectCode, value) {
+    setRawInputs((prev) => ({ ...prev, [subjectCode]: value }))
+  }
+
+  async function handleSaveSingleGrade(subjectCode) {
+    const rawVal = String(rawInputs[subjectCode] ?? '').trim()
+    const preview = previewGradeFromRaw(rawVal)
+    if (!preview.valid) {
+      showToast(preview.error || `Enter a valid 0–100 grade for ${subjectCode}`, 'error')
+      return
+    }
+
+    setSavingCode(subjectCode)
+    try {
+      await apiFetch('/api/students/me/grades', {
+        method: 'POST',
+        body: JSON.stringify({ subjectCode, rawGrade: rawVal }),
+      })
+      showToast(`Saved ${subjectCode} (${preview.gradePoint.toFixed(2)}) — pending faculty check`, 'success')
+      await loadPortal()
+    } catch (err) {
+      showToast(err.message || `Could not save grade for ${subjectCode}`, 'error')
+    } finally {
+      setSavingCode('')
+    }
+  }
+
+  async function handleSaveBatchGrades() {
+    if (dirtyCodes.length === 0) {
+      showToast('Type a 0–100 grade on at least one subject first', 'info')
+      return
+    }
+    if (dirtyCodes.length > 15) {
+      showToast('Save 15 subjects or fewer at a time', 'error')
+      return
+    }
+
+    const payload = []
+    for (const code of dirtyCodes) {
+      const rawVal = String(rawInputs[code] ?? '').trim()
+      const preview = previewGradeFromRaw(rawVal)
+      if (!preview.valid) {
+        showToast(`${code}: ${preview.error || 'Invalid 0–100 score'}`, 'error')
+        return
+      }
+      payload.push({ subjectCode: code, rawGrade: rawVal })
+    }
+
+    setSavingBatch(true)
+    try {
+      await apiFetch('/api/students/me/grades', {
+        method: 'POST',
+        body: JSON.stringify({ grades: payload }),
+      })
+      showToast(`Saved ${payload.length} subject grade(s) — pending faculty check`, 'success')
+      await loadPortal()
+    } catch (err) {
+      showToast(err.message || 'Could not save grades', 'error')
+    } finally {
+      setSavingBatch(false)
+    }
+  }
+
+  async function handleRemoveGrade(subjectCode) {
+    setDeletingCode(subjectCode)
+    try {
+      await apiFetch(`/api/students/me/grades/${encodeURIComponent(subjectCode)}`, {
+        method: 'DELETE',
+      })
+      showToast(`Cleared grade for ${subjectCode}`, 'success')
+      setRawInputs((prev) => {
+        const next = { ...prev }
+        delete next[subjectCode]
+        return next
+      })
+      setSavedRawMap((prev) => {
+        const next = { ...prev }
+        delete next[subjectCode]
+        return next
+      })
+      await loadPortal()
+    } catch (err) {
+      showToast(err.message || `Could not clear grade for ${subjectCode}`, 'error')
+    } finally {
+      setDeletingCode('')
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-slate-100 via-sky-50/70 to-indigo-50/60 p-6 text-sm text-slate-600">
+        Loading student portal...
+      </div>
+    )
+  }
+  if (error) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-slate-100 via-sky-50/70 to-indigo-50/60 p-6">
+        <div className="mx-auto max-w-6xl rounded-3xl border border-white/80 bg-white/75 p-4 text-sm text-slate-800 shadow-sm backdrop-blur-xl">
+          {error}
+        </div>
+      </div>
+    )
+  }
+
+  const { profile, currentPeriod } = data
+
+  const isInitialFreshman =
+    String(profile.applicantType || '').toUpperCase() === 'FRESHMAN' &&
+    Number(profile.yearLevel || 1) === 1 &&
+    profile.lifecycleStatus !== 'CONVERTED_TO_STUDENT' &&
+    activeEnrollments.length === 0
 
   return (
-    <div className="mx-auto max-w-5xl px-6 py-8">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted">APSO University</p>
-          <h1 className="text-3xl font-bold text-ink">Student Portal</h1>
-          {profile && (
-            <p className="mt-1 text-sm text-muted">
-              {profile.firstName} {profile.lastName} ·{' '}
-              <span className="font-medium text-ink">
-                {profile.studentNumber || profile.enrollmentNumber}
-              </span>{' '}
-              · {profile.programCode} (Year {profile.yearLevel} ·{' '}
-              {profile.studentType === 'IRREGULAR' ? 'Irregular' : 'Regular'})
-            </p>
-          )}
-        </div>
-        <button
-          type="button"
-          onClick={handleSignOut}
-          className="rounded-full border border-line bg-white px-5 py-2 text-sm font-medium text-ink hover:bg-surface"
-        >
-          Sign out
-        </button>
-      </div>
-
-      {profile && (
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-4 rounded-card border border-line bg-white px-5 py-4 text-sm">
-          <div className="space-y-1">
+    <div className="min-h-screen bg-gradient-to-br from-slate-100 via-sky-50/70 to-indigo-50/60">
+      <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
+        <div className="rounded-[28px] border border-white/85 bg-white/75 p-5 shadow-[0_10px_34px_rgba(15,23,42,0.06)] ring-1 ring-slate-900/5 backdrop-blur-2xl sm:p-6">
+          <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <span className="text-muted">Enrollment No.: </span>
-              <span className="font-semibold text-ink">{profile.enrollmentNumber || '-'}</span>
-              <span className="ml-3 text-muted">Deadline: </span>
-              <span className="font-medium text-ink">{formatDeadline(profile.enrollmentDeadline)}</span>
+              <h1 className="text-xl font-semibold tracking-tight text-slate-900">
+                {profile.firstName} {profile.lastName}
+              </h1>
+              <p className="mt-0.5 text-sm text-slate-600">
+                {profile.programCode} • Year {profile.yearLevel} • {profile.studentType} ({profile.applicantType})
+              </p>
+              <p className="mt-1.5 text-xs text-slate-500">
+                Enrollment No. <span className="font-mono font-semibold text-slate-800">{profile.enrollmentNumber || 'Pending'}</span> • Deadline{' '}
+                <span className="font-medium text-slate-800">{formatDeadlinePH(profile.enrollmentDeadline)}</span>
+              </p>
             </div>
-            <div className="text-xs text-muted">
-              Email:{' '}
-              <span className="font-medium text-ink">
-                {profile.lifecycleStatus === 'CONVERTED_TO_STUDENT' && profile.institutionalEmail
-                  ? profile.institutionalEmail
-                  : profile.personalEmail}
-              </span>{' '}
-              ·{' '}
-              {profile.emailVerified ? (
-                <span className="font-medium text-green-700">Verified</span>
-              ) : (
-                <span className="font-medium text-amber-800">Unverified</span>
-              )}
-              {profile.lifecycleStatus === 'CONVERTED_TO_STUDENT' && (
-                <span className="ml-2 rounded-full bg-green-50 px-2 py-0.5 text-green-700">
-                  Converted to student account
-                </span>
-              )}
-            </div>
+
+            {profile.email && (
+              <div className="rounded-2xl border border-white/80 bg-white/60 px-3.5 py-2 text-xs text-slate-600 backdrop-blur-md">
+                {profile.email}
+              </div>
+            )}
           </div>
 
-          {!profile.emailVerified && profile.lifecycleStatus !== 'CONVERTED_TO_STUDENT' && (
+          <div className="mt-4 rounded-2xl border border-white/80 bg-white/55 px-4 py-2.5 text-xs text-slate-700 backdrop-blur-md">
+            {currentPeriod ? (
+              <>
+                Active Period: <strong className="text-slate-900">{currentPeriod.label}</strong> •{' '}
+                {currentPeriod.enrollmentOpen ? (
+                  <span className="font-medium text-[#007AFF]">Enrollment open</span>
+                ) : (
+                  <span className="font-medium text-slate-500">Enrollment closed</span>
+                )}
+              </>
+            ) : (
+              <span className="text-slate-500">No active academic period set</span>
+            )}
+          </div>
+        </div>
+
+        {isInitialFreshman ? (
+          <FreshmanPhaseOne profile={profile} showToast={showToast} onBooked={loadPortal} />
+        ) : (
+          <>
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                disabled={busy}
-                onClick={handleResendVerification}
-                className="rounded-full border border-line bg-white px-4 py-1.5 text-xs font-medium text-ink hover:bg-surface disabled:opacity-50"
-              >
-                Resend link
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleSyncVerification}
-                className="rounded-full bg-ios-blue px-4 py-1.5 text-xs font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
-              >
-                I verified my email
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
-      <nav className="mt-6 flex gap-6 overflow-x-auto whitespace-nowrap border-b border-line">
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setTab(t.id)}
-            className={
-              'pb-2.5 text-sm font-medium transition-colors ' +
-              (tab === t.id
-                ? 'border-b-2 border-ios-blue text-ios-blue'
-                : 'text-muted hover:text-ink')
-            }
-          >
-            {t.label}
-            {t.id === 'current' && activeEnrollments.length > 0
-              ? ` (${activeEnrollments.length})`
-              : ''}
-          </button>
-        ))}
-      </nav>
-
-      {loading && <p className="mt-8 text-sm text-muted">Loading student portal...</p>}
-
-      {!loading && error && (
-        <div className="mt-8 rounded-card border border-line bg-white p-6 text-sm text-red-600">
-          {error}{' '}
-          <button type="button" onClick={load} className="font-medium text-ios-blue hover:underline">
-            Try again
-          </button>
-        </div>
-      )}
-
-      {!loading && !error && data && tab === 'enroll' && (
-        <div>
-          <div className="mt-8 flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="text-xl font-semibold">Open subject offerings</h2>
-              <p className="mt-1 text-sm text-muted">
-                {currentPeriod
-                  ? `${currentPeriod.label} · ${
-                      currentPeriod.enrollmentOpen
-                        ? 'Enrollment is open. Selections go to final faculty check.'
-                        : 'Enrollment is currently closed.'
-                    }`
-                  : 'No current academic period is set yet.'}
-              </p>
-            </div>
-
-            {selectedIds.length > 0 && currentPeriod?.enrollmentOpen && (
-              <button
-                type="button"
-                onClick={handleEnroll}
-                disabled={busy}
-                className="rounded-full bg-ios-blue px-5 py-2.5 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
-              >
-                {busy
-                  ? 'Submitting...'
-                  : `Submit ${selectedIds.length} subject${selectedIds.length > 1 ? 's' : ''} (${selectedUnits} units) for faculty check`}
-              </button>
-            )}
-          </div>
-
-          <div className="mt-6 flex flex-wrap items-center gap-3">
-            <select
-              className={pageInput}
-              value={scopeFilter}
-              onChange={(e) => setScopeFilter(e.target.value)}
-              aria-label="Offering filter"
-            >
-              <option value="CURRICULUM">{profile.programCode} curriculum subjects</option>
-              <option value="ALL">All open offerings (irregular / cross-course)</option>
-            </select>
-
-            <input
-              className={pageInput + ' min-w-0 flex-1'}
-              placeholder="Search by subject code, title, section, or instructor"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
-
-          <p className="mt-2 text-sm text-muted">
-            Showing {visibleOfferings.length} of {offerings.length} offerings
-          </p>
-
-          <div className="mt-3 overflow-x-auto rounded-card border border-line bg-white">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-line text-muted">
-                  <th className="px-4 py-3 font-medium">Pick</th>
-                  <th className="font-medium">Subject</th>
-                  <th className="font-medium">Section</th>
-                  <th className="font-medium">Schedule</th>
-                  <th className="font-medium">Instructor</th>
-                  <th className="font-medium">Slots</th>
-                  <th className="px-4 font-medium">Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleOfferings.map((o) => {
-                  const eligible = o.eligibility === 'ELIGIBLE'
-                  const checked = selectedIds.includes(o.id)
-                  return (
-                    <tr
-                      key={o.id}
-                      onClick={() => toggleSelect(o)}
-                      className={
-                        'border-b border-line last:border-0 ' +
-                        (eligible
-                          ? 'cursor-pointer hover:bg-surface/60 ' + (checked ? 'bg-ios-blue/5' : '')
-                          : 'text-muted')
-                      }
-                    >
-                      <td className="px-4 py-3">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          disabled={!eligible}
-                          onChange={() => toggleSelect(o)}
-                          onClick={(e) => e.stopPropagation()}
-                          aria-label={`Select ${o.subjectCode} section ${o.section}`}
-                        />
-                      </td>
-                      <td>
-                        <span className="font-semibold">{o.subjectCode}</span> — {o.subjectTitle}{' '}
-                        <span className="text-xs text-muted">({o.units}u)</span>
-                      </td>
-                      <td className="font-medium">{o.section}</td>
-                      <td className="text-xs">
-                        {o.schedule || '-'}
-                        {o.room ? <span className="block text-muted">Room: {o.room}</span> : null}
-                      </td>
-                      <td>{o.instructor || '-'}</td>
-                      <td>
-                        {o.enrolledCount}/{o.maxSlots}
-                      </td>
-                      <td className="px-4">
-                        {eligible ? (
-                          <span className="rounded-full bg-ios-blue/10 px-2.5 py-0.5 text-xs font-medium text-ios-blue">
-                            Eligible
-                          </span>
-                        ) : (
-                          <span className="rounded-full bg-surface px-2.5 py-0.5 text-xs font-medium text-muted">
-                            {o.blockReason}
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  )
-                })}
-                {visibleOfferings.length === 0 && (
-                  <tr>
-                    <td colSpan="7" className="px-4 py-6 text-muted">
-                      {offerings.length === 0
-                        ? 'No subject offerings have been posted for the current academic period yet.'
-                        : 'No offerings match your current filter.'}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {!loading && !error && data && tab === 'current' && (
-        <div>
-          <div className="mt-8 flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="text-xl font-semibold">My enrollment</h2>
-              <p className="mt-1 text-sm text-muted">
-                {currentPeriod ? currentPeriod.label : 'Current period'} · Total load:{' '}
-                <span className="font-medium text-ink">
-                  {activeEnrollments.length} subject{activeEnrollments.length === 1 ? '' : 's'} ({enrolledUnits} units)
-                </span>
-              </p>
-            </div>
-            {currentPeriod?.enrollmentOpen && (
-              <button
-                type="button"
                 onClick={() => setTab('enroll')}
-                className="rounded-full border border-line bg-white px-4 py-2 text-sm font-medium text-ink hover:bg-surface"
+                className={`rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
+                  tab === 'enroll'
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
+                }`}
               >
-                Add more subjects
+                Enroll in classes
               </button>
-            )}
-          </div>
-
-          <div className="mt-4 overflow-x-auto rounded-card border border-line bg-white">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-line text-muted">
-                  <th className="px-4 py-3 font-medium">Subject</th>
-                  <th className="font-medium">Section</th>
-                  <th className="font-medium">Schedule</th>
-                  <th className="font-medium">Instructor</th>
-                  <th className="font-medium">Status</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {activeEnrollments.map((e) => (
-                  <tr key={e.id} className="border-b border-line last:border-0">
-                    <td className="px-4 py-3">
-                      <span className="font-semibold">{e.subjectCode}</span> — {e.subjectTitle}{' '}
-                      <span className="text-xs text-muted">({e.units}u)</span>
-                    </td>
-                    <td className="font-medium">{e.section}</td>
-                    <td className="text-xs">
-                      {e.schedule || '-'}
-                      {e.room ? <span className="block text-muted">Room: {e.room}</span> : null}
-                    </td>
-                    <td>{e.instructor || '-'}</td>
-                    <td>
-                      <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800">
-                        {e.status === 'PENDING_FACULTY_CHECK'
-                          ? 'Pending final faculty check'
-                          : e.status}
-                      </span>
-                    </td>
-                    <td className="px-4 text-right">
-                      {e.status === 'PENDING_FACULTY_CHECK' && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => setDropTarget(e)}
-                          className="text-red-600 hover:underline disabled:opacity-50"
-                        >
-                          Drop
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-                {activeEnrollments.length === 0 && (
-                  <tr>
-                    <td colSpan="6" className="px-4 py-6 text-muted">
-                      No subjects submitted for this period yet.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {!loading && !error && data && tab === 'curriculum' && (
-        <div>
-          <div className="mt-8">
-            <h2 className="text-xl font-semibold">{profile.programCode} Curriculum checklist</h2>
-            <p className="mt-1 text-sm text-muted">
-              Track completed subjects (1.00–3.00 passing), current load, and remaining requirements.
-            </p>
-          </div>
-
-          {groupedCurriculum.length === 0 ? (
-            <div className="mt-4 rounded-card border border-line bg-white p-6 text-sm text-muted">
-              No curriculum has been set up for {profile.programCode} yet.
+              <button
+                type="button"
+                onClick={() => setTab('enrollment')}
+                className={`rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
+                  tab === 'enrollment'
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
+                }`}
+              >
+                My enrollment ({activeEnrollments.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('checklist')}
+                className={`rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
+                  tab === 'checklist'
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
+                }`}
+              >
+                Curriculum checklist
+              </button>
             </div>
-          ) : (
-            <div className="mt-4 space-y-5">
-              {groupedCurriculum.map((group) => {
-                const totalUnits = group.items.reduce((sum, i) => sum + Number(i.units || 0), 0)
-                return (
-                  <div key={group.key} className="overflow-x-auto rounded-card border border-line bg-white">
-                    <div className="flex items-center justify-between border-b border-line bg-surface/50 px-4 py-3">
-                      <h3 className="text-sm font-semibold">{group.title}</h3>
-                      <span className="text-xs text-muted">
-                        {group.items.length} subjects · {totalUnits} units
-                      </span>
-                    </div>
+
+            {tab === 'enroll' && (
+              <form onSubmit={handleEnrollSubmit} className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="inline-flex rounded-full border border-white/80 bg-white/65 p-1 backdrop-blur-xl">
+                    <button
+                      type="button"
+                      onClick={() => setOfferingScope('curriculum')}
+                      className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
+                        offeringScope === 'curriculum'
+                          ? 'bg-[#007AFF] text-white shadow-sm'
+                          : 'text-slate-700 hover:text-slate-900'
+                      }`}
+                    >
+                      My curriculum
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOfferingScope('all')}
+                      className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
+                        offeringScope === 'all'
+                          ? 'bg-[#007AFF] text-white shadow-sm'
+                          : 'text-slate-700 hover:text-slate-900'
+                      }`}
+                    >
+                      All open offerings
+                    </button>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={submitting || !currentPeriod?.enrollmentOpen || selectedIds.length === 0}
+                    className="rounded-full bg-[#007AFF] px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-600 disabled:opacity-45 sm:text-sm"
+                  >
+                    {submitting ? 'Submitting...' : `Submit ${selectedIds.length} for faculty check`}
+                  </button>
+                </div>
+
+                <div className="overflow-x-auto rounded-[24px] border border-white/85 bg-white/75 shadow-[0_10px_30px_rgba(15,23,42,0.05)] backdrop-blur-2xl">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-slate-200/70 bg-white/50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      <tr>
+                        <th className="p-3.5">Pick</th>
+                        <th className="p-3.5">Subject</th>
+                        <th className="p-3.5">Section</th>
+                        <th className="p-3.5">Units</th>
+                        <th className="p-3.5">Slots</th>
+                        <th className="p-3.5">Status / Notes</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200/60">
+                      {visibleOfferings.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="p-5 text-center text-slate-500">
+                            No class offerings found for this filter.
+                          </td>
+                        </tr>
+                      ) : (
+                        visibleOfferings.map((o) => {
+                          const eligible = o.eligibility === 'ELIGIBLE'
+                          const checked = selectedIds.includes(o.id)
+                          return (
+                            <tr key={o.id} className={!eligible ? 'bg-white/35 text-slate-400' : 'hover:bg-white/45'}>
+                              <td className="p-3.5">
+                                <input
+                                  type="checkbox"
+                                  disabled={!eligible}
+                                  checked={checked}
+                                  onChange={() => toggleOffering(o.id)}
+                                  className="h-4 w-4 rounded accent-[#007AFF]"
+                                />
+                              </td>
+                              <td className="p-3.5">
+                                <div className="font-semibold text-slate-900">{o.subjectCode}</div>
+                                <div className="text-xs text-slate-600">{o.subjectTitle}</div>
+                              </td>
+                              <td className="p-3.5 text-slate-800">{o.section}</td>
+                              <td className="p-3.5 text-slate-800">{o.units}</td>
+                              <td className="p-3.5 text-slate-700">
+                                {o.enrolledCount}/{o.maxSlots}
+                              </td>
+                              <td className="p-3.5 text-xs">
+                                {eligible ? (
+                                  <span className="font-medium text-slate-800">
+                                    Eligible{o.usesUnverifiedPrereq ? ' • unverified prior grade' : ''}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-500">{o.blockReason}</span>
+                                )}
+                              </td>
+                            </tr>
+                          )
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </form>
+            )}
+
+            {tab === 'enrollment' && (
+              <div className="rounded-[24px] border border-white/85 bg-white/75 p-5 shadow-[0_10px_30px_rgba(15,23,42,0.05)] backdrop-blur-2xl">
+                <div className="mb-3 flex items-center justify-between">
+                  <h2 className="text-base font-semibold text-slate-900">
+                    Current Load ({currentPeriod?.label || 'Active Period'})
+                  </h2>
+                  <span className="rounded-full border border-white/80 bg-white/70 px-3 py-1 text-xs font-semibold text-slate-800">
+                    Total Units: {totalUnits}
+                  </span>
+                </div>
+
+                {activeEnrollments.length === 0 ? (
+                  <p className="text-sm text-slate-500">No subjects submitted yet for this period.</p>
+                ) : (
+                  <div className="overflow-x-auto">
                     <table className="w-full text-left text-sm">
-                      <thead>
-                        <tr className="border-b border-line text-muted">
-                          <th className="px-4 py-2.5 font-medium">Code</th>
-                          <th className="font-medium">Title</th>
-                          <th className="font-medium">Units</th>
-                          <th className="font-medium">Prerequisites</th>
-                          <th className="px-4 font-medium">Progress</th>
+                      <thead className="border-b border-slate-200/70 bg-white/50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                        <tr>
+                          <th className="p-3">Subject</th>
+                          <th className="p-3">Section</th>
+                          <th className="p-3">Units</th>
+                          <th className="p-3">Status</th>
+                          <th className="p-3">Action</th>
                         </tr>
                       </thead>
-                      <tbody>
-                        {group.items.map((item) => (
-                          <tr key={item.subjectCode} className="border-b border-line last:border-0">
-                            <td className="px-4 py-2.5 font-semibold">{item.subjectCode}</td>
-                            <td>{item.subjectTitle}</td>
-                            <td>{item.units}</td>
-                            <td className="text-xs text-muted">
-                              {item.prerequisites.length
-                                ? item.prerequisites
-                                    .map((p) => `${p.code} (${Number(p.minGrade).toFixed(2)})`)
-                                    .join(', ')
-                                : 'None'}
+                      <tbody className="divide-y divide-slate-200/60">
+                        {activeEnrollments.map((enr) => (
+                          <tr key={enr.id} className="hover:bg-white/45">
+                            <td className="p-3">
+                              <div className="font-semibold text-slate-900">{enr.subjectCode}</div>
+                              <div className="text-xs text-slate-600">{enr.subjectTitle}</div>
                             </td>
-                            <td className="px-4">
-                              {item.status === 'PASSED' && (
-                                <span className="rounded-full bg-green-50 px-2.5 py-0.5 text-xs font-medium text-green-700">
-                                  Passed ({Number(item.grade).toFixed(2)})
-                                </span>
-                              )}
-                              {item.status === 'ENROLLED' && (
-                                <span className="rounded-full bg-ios-blue/10 px-2.5 py-0.5 text-xs font-medium text-ios-blue">
-                                  Enrolled
-                                </span>
-                              )}
-                              {item.status === 'PENDING' && (
-                                <span className="rounded-full bg-surface px-2.5 py-0.5 text-xs font-medium text-muted">
-                                  Not taken
-                                </span>
+                            <td className="p-3 text-slate-800">{enr.section}</td>
+                            <td className="p-3 text-slate-800">{enr.units}</td>
+                            <td className="p-3">
+                              <span className="rounded-full border border-slate-200/80 bg-white/70 px-2.5 py-0.5 text-xs font-medium text-slate-700">
+                                {enr.status}
+                              </span>
+                            </td>
+                            <td className="p-3">
+                              {enr.status === 'PENDING_FACULTY_CHECK' && (
+                                <button
+                                  type="button"
+                                  disabled={droppingId === enr.id}
+                                  onClick={() => setConfirmDrop(enr)}
+                                  className="rounded-full border border-slate-300/80 bg-white/75 px-3 py-1 text-xs font-medium text-slate-800 transition hover:bg-white disabled:opacity-50"
+                                >
+                                  {droppingId === enr.id ? 'Dropping...' : 'Drop'}
+                                </button>
                               )}
                             </td>
                           </tr>
@@ -583,27 +550,199 @@ export default function StudentDashboard() {
                       </tbody>
                     </table>
                   </div>
-                )
-              })}
-            </div>
-          )}
-        </div>
-      )}
+                )}
+              </div>
+            )}
 
-      {dropTarget && (
-        <ConfirmDialog
-          title={`Drop ${dropTarget.subjectCode} (${dropTarget.section})?`}
-          message="This removes the subject from your faculty-check queue and frees your slot."
-          confirmLabel="Drop subject"
-          danger
-          onConfirm={() => {
-            const target = dropTarget
-            setDropTarget(null)
-            handleDrop(target)
-          }}
-          onCancel={() => setDropTarget(null)}
-        />
-      )}
+            {tab === 'checklist' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-[22px] border border-white/85 bg-white/75 p-4 text-xs text-slate-700 backdrop-blur-2xl">
+                  <div>
+                    Enter a raw grade (<strong className="text-slate-900">0–100</strong>) to preview the{' '}
+                    <strong className="text-slate-900">1.00–5.00</strong> grade point. Self-inputted grades stay{' '}
+                    <strong className="text-slate-900">UNVERIFIED</strong> until faculty confirms them.
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingBatch || dirtyCodes.length === 0}
+                    onClick={handleSaveBatchGrades}
+                    className="rounded-full bg-[#007AFF] px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-600 disabled:opacity-40"
+                  >
+                    {savingBatch ? 'Saving all...' : `Save all changes (${dirtyCodes.length})`}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    ['all', 'All subjects'],
+                    ['pending', 'Pending'],
+                    ['passed', 'Passed'],
+                    ['unsaved', `Unsaved edits (${dirtyCodes.length})`],
+                  ].map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setChecklistFilter(key)}
+                      className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
+                        checklistFilter === key
+                          ? 'bg-slate-900 text-white'
+                          : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {groupedCurriculum.length === 0 ? (
+                  <div className="rounded-[24px] border border-white/85 bg-white/75 p-5 text-sm text-slate-500 backdrop-blur-2xl">
+                    No subjects match this filter.
+                  </div>
+                ) : (
+                  groupedCurriculum.map(([groupTitle, items]) => (
+                    <div
+                      key={groupTitle}
+                      className="rounded-[24px] border border-white/85 bg-white/75 p-4 shadow-[0_8px_26px_rgba(15,23,42,0.04)] backdrop-blur-2xl sm:p-5"
+                    >
+                      <h3 className="mb-3 text-sm font-semibold text-slate-900">{groupTitle}</h3>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-sm">
+                          <thead className="border-b border-slate-200/70 bg-white/50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                            <tr>
+                              <th className="p-2.5">Subject</th>
+                              <th className="p-2.5">Status</th>
+                              <th className="p-2.5">Raw (0–100)</th>
+                              <th className="p-2.5">Auto Grade</th>
+                              <th className="p-2.5">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200/60">
+                            {items.map((item) => {
+                              const code = item.subjectCode
+                              const isVerified = item.verificationStatus === 'VERIFIED'
+                              const isSelfInput = item.gradeSource === 'STUDENT_SELF_INPUT'
+                              const draftRaw = rawInputs[code] ?? ''
+                              const preview = previewGradeFromRaw(draftRaw)
+                              const isDirty =
+                                !isVerified &&
+                                String(draftRaw).trim() !== '' &&
+                                String(draftRaw).trim() !== String(savedRawMap[code] ?? '').trim()
+
+                              const displayGrade = preview.valid
+                                ? preview.gradePoint.toFixed(2)
+                                : item.grade !== null && item.grade !== undefined
+                                  ? Number(item.grade).toFixed(2)
+                                  : '—'
+
+                              return (
+                                <tr key={code} className={isDirty ? 'bg-white/70' : 'hover:bg-white/40'}>
+                                  <td className="p-2.5">
+                                    <div className="font-semibold text-slate-900">{code}</div>
+                                    <div className="text-xs text-slate-600">{item.subjectTitle}</div>
+                                  </td>
+                                  <td className="p-2.5 text-xs">
+                                    <span className="font-medium text-slate-800">{item.status}</span>
+                                    {item.verificationStatus === 'UNVERIFIED' && (
+                                      <span className="ml-1.5 rounded-full border border-slate-200 bg-white/80 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                                        UNVERIFIED
+                                      </span>
+                                    )}
+                                    {isVerified && (
+                                      <span className="ml-1.5 rounded-full bg-slate-900 px-2 py-0.5 text-[10px] font-medium text-white">
+                                        VERIFIED
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="p-2.5">
+                                    <input
+                                      type="text"
+                                      inputMode="decimal"
+                                      placeholder="0–100"
+                                      disabled={isVerified || savingCode === code || savingBatch}
+                                      value={draftRaw}
+                                      onChange={(e) => onRawChange(code, e.target.value)}
+                                      className="w-24 rounded-xl border border-slate-300/80 bg-white/80 px-2.5 py-1 text-xs text-slate-900 disabled:bg-slate-100/70"
+                                    />
+                                    {!isVerified && (
+                                      <div className="mt-1 flex flex-wrap gap-1">
+                                        {QUICK_SCORES.map((q) => (
+                                          <button
+                                            key={q}
+                                            type="button"
+                                            disabled={savingCode === code || savingBatch}
+                                            onClick={() => onRawChange(code, String(q))}
+                                            className="rounded-full border border-white/80 bg-white/70 px-2 py-0.5 text-[10px] text-slate-600 transition hover:bg-white disabled:opacity-40"
+                                          >
+                                            {q}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
+                                    {preview.error && (
+                                      <div className="mt-1 text-[11px] font-medium text-slate-800">
+                                        {preview.error}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="p-2.5 text-xs">
+                                    <span className="inline-block rounded-full border border-white/80 bg-white/75 px-2.5 py-1 font-semibold text-slate-900">
+                                      {displayGrade}
+                                    </span>
+                                    {isDirty && (
+                                      <div className="mt-1 text-[11px] font-medium text-[#007AFF]">
+                                        Unsaved
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="p-2.5">
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {!isVerified && (
+                                        <button
+                                          type="button"
+                                          disabled={savingCode === code || savingBatch || !preview.valid}
+                                          onClick={() => handleSaveSingleGrade(code)}
+                                          className="rounded-full bg-slate-900 px-3 py-1 text-xs font-medium text-white transition hover:bg-slate-800 disabled:opacity-40"
+                                        >
+                                          {savingCode === code ? 'Saving...' : 'Save'}
+                                        </button>
+                                      )}
+                                      {isSelfInput && !isVerified && (
+                                        <button
+                                          type="button"
+                                          disabled={deletingCode === code || savingBatch}
+                                          onClick={() => handleRemoveGrade(code)}
+                                          className="rounded-full border border-slate-300/80 bg-white/75 px-2.5 py-1 text-xs text-slate-700 transition hover:bg-white disabled:opacity-50"
+                                        >
+                                          {deletingCode === code ? 'Clearing...' : 'Clear'}
+                                        </button>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                              )
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </>
+        )}
+
+        {confirmDrop && (
+          <ConfirmDialog
+            title="Drop subject"
+            message={`Remove ${confirmDrop.subjectCode} (${confirmDrop.section}) from your current enrollment submission?`}
+            confirmLabel="Drop subject"
+            danger
+            onConfirm={handleConfirmDrop}
+            onCancel={() => setConfirmDrop(null)}
+          />
+        )}
+      </div>
     </div>
   )
 }

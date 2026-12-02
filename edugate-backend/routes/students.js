@@ -3,9 +3,20 @@ const { getAuth } = require('firebase-admin/auth')
 const { getFirestore, FieldValue } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
 const { toPHDate } = require('../lib/dates')
+const {
+  STUDENT_GRADE_OPTIONS,
+  isValidStudentGrade,
+  percentageToGradePoint,
+  parseStrictNumber,
+} = require('../lib/gradeScale')
 const { isEnrollmentOpen } = require('./academicPeriods')
+const freshmanAppointmentsRouter = require('./freshmanAppointments')
 
 const router = express.Router()
+const db = getFirestore()
+
+const MAX_GRADES_PER_REQUEST = 15
+const MAX_SELF_REPORTED_GRADES = 40
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -57,13 +68,12 @@ function periodLabelOf(doc) {
   return [yr, semLabel].filter(Boolean).join(', ') || doc.id
 }
 
-// End of the current day in Philippine time (Asia/Manila, UTC+08:00)
 function endOfDayPHIso(now = new Date()) {
   const phDateStr = toPHDate(now)
   return new Date(`${phDateStr}T23:59:59.999+08:00`).toISOString()
 }
 
-async function nextSequence(db, counterDocId) {
+async function nextSequence(counterDocId) {
   const counterRef = db.collection('counters').doc(counterDocId)
   return db.runTransaction(async (t) => {
     const snap = await t.get(counterRef)
@@ -73,10 +83,105 @@ async function nextSequence(db, counterDocId) {
   })
 }
 
+function normalizePriorGradeInput(item = {}) {
+  const subjectCode = squash(item.subjectCode).toUpperCase()
+  if (!CODE.test(subjectCode)) {
+    throw new HttpError(400, 'Each grade entry must have a valid subject code')
+  }
+
+  const hasRaw =
+    item.rawGrade !== undefined && item.rawGrade !== null && String(item.rawGrade).trim() !== ''
+  const hasPoint =
+    item.gradePoint !== undefined && item.gradePoint !== null && String(item.gradePoint).trim() !== ''
+
+  let rawGrade = null
+  let convertedGrade = null
+
+  if (hasRaw) {
+    const rawStr = String(item.rawGrade).trim()
+    if (rawStr.includes(',')) {
+      throw new HttpError(400, `Enter only one raw grade value for ${subjectCode}`)
+    }
+    const pct = parseStrictNumber(rawStr)
+    if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+      throw new HttpError(
+        400,
+        `Raw grade for ${subjectCode} must be between 0 and 100 (no negative numbers or values above 100)`
+      )
+    }
+    rawGrade = Math.round(pct * 100) / 100
+    convertedGrade = percentageToGradePoint(rawGrade)
+  }
+
+  if (hasPoint) {
+    const gp = parseStrictNumber(item.gradePoint)
+    if (!isValidStudentGrade(gp)) {
+      throw new HttpError(
+        400,
+        `Grade point for ${subjectCode} must be one of: ${STUDENT_GRADE_OPTIONS.map((n) => n.toFixed(2)).join(', ')}`
+      )
+    }
+    if (convertedGrade !== null && gp !== convertedGrade) {
+      throw new HttpError(
+        400,
+        `Grade point ${gp.toFixed(2)} does not match converted raw grade ${rawGrade} (${convertedGrade.toFixed(2)}) for ${subjectCode}`
+      )
+    }
+    convertedGrade = gp
+  }
+
+  if (convertedGrade === null || !isValidStudentGrade(convertedGrade)) {
+    throw new HttpError(
+      400,
+      `Provide a valid raw grade (0–100) or grade point (${STUDENT_GRADE_OPTIONS.map((n) => n.toFixed(2)).join(', ')}) for ${subjectCode}`
+    )
+  }
+
+  return {
+    subjectCode,
+    rawGrade,
+    grade: convertedGrade,
+    passed: convertedGrade >= 1.0 && convertedGrade <= 3.0,
+  }
+}
+
+function buildEffectiveGrades(enrollments, priorGradeDocs) {
+  const gradeMap = new Map()
+
+  for (const doc of priorGradeDocs) {
+    const pg = doc.data()
+    if (!pg?.subjectCode || pg.status === 'REJECTED') continue
+    const g = Number(pg.grade)
+    if (!Number.isFinite(g)) continue
+    gradeMap.set(pg.subjectCode, {
+      grade: g,
+      rawGrade: pg.rawGrade ?? null,
+      source: pg.source || 'STUDENT_SELF_INPUT',
+      verificationStatus: pg.status || 'UNVERIFIED',
+    })
+  }
+
+  // Official enrollment grades take precedence over unverified self-input
+  for (const enr of enrollments) {
+    const g = Number(enr.grade)
+    if (!Number.isFinite(g) || g < 1.0 || g > 5.0) continue
+    const prev = gradeMap.get(enr.subjectCode)
+    if (!prev || prev.verificationStatus === 'UNVERIFIED' || g < prev.grade) {
+      gradeMap.set(enr.subjectCode, {
+        grade: g,
+        rawGrade: enr.rawGrade ?? null,
+        source: 'ENROLLMENT',
+        verificationStatus: enr.facultyCheckStatus === 'APPROVED' ? 'VERIFIED' : 'UNVERIFIED',
+      })
+    }
+  }
+
+  return gradeMap
+}
+
 // Public active courses list for /register
 router.get('/programs', async (req, res) => {
   try {
-    const db = getFirestore()
     const snap = await db.collection('programs').get()
     const list = snap.docs
       .map((d) => ({ code: d.id, ...d.data() }))
@@ -122,7 +227,6 @@ router.post('/register', async (req, res) => {
       throw new HttpError(400, 'Enter a valid Philippine contact number, such as 09171234567')
     }
 
-    const db = getFirestore()
     const progSnap = await db.collection('programs').doc(programCode).get()
     if (!progSnap.exists || (progSnap.data().status || 'ACTIVE') === 'INACTIVE') {
       throw new HttpError(400, 'Selected course is not available for enrollment')
@@ -138,7 +242,7 @@ router.post('/register', async (req, res) => {
     await auth.setCustomUserClaims(createdUser.uid, { role: 'student' })
 
     const year = Number(toPHDate().slice(0, 4))
-    const seq = await nextSequence(db, `enrollments_${year}`)
+    const seq = await nextSequence(`enrollments_${year}`)
     const enrollmentNumber = `ENR-${year}-${String(seq).padStart(4, '0')}`
     const enrollmentDeadline = endOfDayPHIso()
     const now = new Date()
@@ -185,7 +289,6 @@ router.post('/register', async (req, res) => {
 router.post('/me/verify-email-sync', requireRole('student'), async (req, res) => {
   try {
     const authUser = await getAuth().getUser(req.user.uid)
-    const db = getFirestore()
     const ref = db.collection('users').doc(req.user.uid)
     const snap = await ref.get()
     if (!snap.exists) throw new HttpError(404, 'Student record not found')
@@ -211,20 +314,121 @@ router.post('/me/verify-email-sync', requireRole('student'), async (req, res) =>
   }
 })
 
-// Load student profile, current period (isCurrent === true), enrollment window status, and offerings
+// Save self-inputted prior grades (raw percentage -> 1.00-5.00, UNVERIFIED until faculty check)
+router.post('/me/grades', requireRole('student'), async (req, res) => {
+  try {
+    const rawList = Array.isArray(req.body.grades) ? req.body.grades : [req.body]
+    if (rawList.length === 0) {
+      throw new HttpError(400, 'Enter at least one grade before saving')
+    }
+    if (rawList.length > MAX_GRADES_PER_REQUEST) {
+      throw new HttpError(
+        400,
+        `You can save up to ${MAX_GRADES_PER_REQUEST} subject grades at a time to prevent accidental bulk entries`
+      )
+    }
+
+    const parsed = rawList.map(normalizePriorGradeInput)
+    const uniqueByCode = new Map()
+    for (const entry of parsed) {
+      uniqueByCode.set(entry.subjectCode, entry)
+    }
+
+    const uid = req.user.uid
+    const existingSnap = await db.collection('studentGrades').where('studentUid', '==', uid).get()
+    const existingByCode = new Map()
+    existingSnap.forEach((doc) => {
+      existingByCode.set(doc.data().subjectCode, doc.data())
+    })
+
+    let totalAfterSave = existingByCode.size
+    for (const code of uniqueByCode.keys()) {
+      const prev = existingByCode.get(code)
+      if (prev?.status === 'VERIFIED') {
+        throw new HttpError(
+          409,
+          `${code} is already verified by faculty and cannot be changed by a student`
+        )
+      }
+      if (!prev) totalAfterSave += 1
+    }
+
+    if (totalAfterSave > MAX_SELF_REPORTED_GRADES) {
+      throw new HttpError(
+        400,
+        `You can keep at most ${MAX_SELF_REPORTED_GRADES} self-reported subject grades on your record`
+      )
+    }
+
+    const now = new Date()
+    const batch = db.batch()
+    const saved = []
+
+    for (const entry of uniqueByCode.values()) {
+      const prev = existingByCode.get(entry.subjectCode)
+      const docRef = db.collection('studentGrades').doc(`${uid}__${entry.subjectCode}`)
+      const record = {
+        studentUid: uid,
+        subjectCode: entry.subjectCode,
+        rawGrade: entry.rawGrade,
+        grade: entry.grade,
+        passed: entry.passed,
+        status: 'UNVERIFIED',
+        source: 'STUDENT_SELF_INPUT',
+        createdAt: prev?.createdAt || now,
+        updatedAt: now,
+      }
+      batch.set(docRef, record, { merge: true })
+      saved.push(record)
+    }
+
+    await batch.commit()
+    res.json({ ok: true, count: saved.length, grades: saved })
+  } catch (err) {
+    sendError(res, err, 'Could not save prior grade')
+  }
+})
+
+// Remove an UNVERIFIED self-inputted grade
+router.delete('/me/grades/:subjectCode', requireRole('student'), async (req, res) => {
+  try {
+    const subjectCode = squash(req.params.subjectCode).toUpperCase()
+    if (!CODE.test(subjectCode)) {
+      throw new HttpError(400, 'Invalid subject code')
+    }
+
+    const uid = req.user.uid
+    const docRef = db.collection('studentGrades').doc(`${uid}__${subjectCode}`)
+    const snap = await docRef.get()
+    if (!snap.exists || snap.data().studentUid !== uid) {
+      throw new HttpError(404, 'Self-reported grade not found')
+    }
+    if (snap.data().status === 'VERIFIED') {
+      throw new HttpError(409, 'Verified grades cannot be removed by a student')
+    }
+
+    await docRef.delete()
+    res.json({ ok: true, subjectCode })
+  } catch (err) {
+    sendError(res, err, 'Could not remove prior grade')
+  }
+})
+
+// Load student profile, current period, prior grades, curriculum, and offerings
 router.get('/me', requireRole('student'), async (req, res) => {
   try {
-    const db = getFirestore()
     const uid = req.user.uid
     const now = new Date()
 
-    const [userSnap, periodsSnap, subjectsSnap, enrollmentsSnap, authUser] = await Promise.all([
-      db.collection('users').doc(uid).get(),
-      db.collection('academicPeriods').where('isCurrent', '==', true).get(),
-      db.collection('subjects').get(),
-      db.collection('enrollments').where('studentUid', '==', uid).get(),
-      getAuth().getUser(uid),
-    ])
+    const [userSnap, periodsSnap, subjectsSnap, enrollmentsSnap, priorGradesSnap, authUser] =
+      await Promise.all([
+        db.collection('users').doc(uid).get(),
+        db.collection('academicPeriods').where('isCurrent', '==', true).get(),
+        db.collection('subjects').get(),
+        db.collection('enrollments').where('studentUid', '==', uid).get(),
+        db.collection('studentGrades').where('studentUid', '==', uid).get(),
+        getAuth().getUser(uid),
+      ])
 
     if (!userSnap.exists || userSnap.data().role !== 'student') {
       throw new HttpError(404, 'Student profile not found')
@@ -259,14 +463,7 @@ router.get('/me', requireRole('student'), async (req, res) => {
     ])
 
     const allEnrollments = enrollmentsSnap.docs.map((d) => ({ id: d.id, ...d.data() }))
-    const passedGrades = new Map()
-    for (const enr of allEnrollments) {
-      const g = Number(enr.grade)
-      if (Number.isFinite(g) && g >= 1.0 && g <= 3.0) {
-        const prev = passedGrades.get(enr.subjectCode)
-        if (prev === undefined || g < prev) passedGrades.set(enr.subjectCode, g)
-      }
-    }
+    const effectiveGrades = buildEffectiveGrades(allEnrollments, priorGradesSnap.docs)
 
     const currentEnrollments = currentPeriod
       ? allEnrollments.filter((e) => e.periodKey === currentPeriod.periodKey)
@@ -283,7 +480,8 @@ router.get('/me', requireRole('student'), async (req, res) => {
     const curriculum = rawCurrItems
       .map((item) => {
         const subj = subjectMap.get(item.subjectCode)
-        const passedGrade = passedGrades.get(item.subjectCode)
+        const rec = effectiveGrades.get(item.subjectCode)
+        const isPassed = rec !== undefined && rec.grade >= 1.0 && rec.grade <= 3.0
         const isCurrent = activeSubjectCodes.has(item.subjectCode)
         return {
           subjectCode: item.subjectCode,
@@ -292,8 +490,11 @@ router.get('/me', requireRole('student'), async (req, res) => {
           year: Number(item.year) || 1,
           semester: Number(item.semester) || 1,
           prerequisites: subj?.prerequisites || [],
-          status: passedGrade !== undefined ? 'PASSED' : isCurrent ? 'ENROLLED' : 'PENDING',
-          grade: passedGrade !== undefined ? passedGrade : null,
+          status: isPassed ? 'PASSED' : isCurrent ? 'ENROLLED' : 'PENDING',
+          grade: rec ? rec.grade : null,
+          rawGrade: rec ? rec.rawGrade : null,
+          gradeSource: rec ? rec.source : null,
+          verificationStatus: rec ? rec.verificationStatus : null,
         }
       })
       .sort(
@@ -311,16 +512,20 @@ router.get('/me', requireRole('student'), async (req, res) => {
         const subj = subjectMap.get(o.subjectCode)
         const prereqs = subj?.prerequisites || []
         const missingPrereqs = []
+        let usesUnverifiedPrereq = false
 
         for (const p of prereqs) {
-          const earned = passedGrades.get(p.code)
+          const rec = effectiveGrades.get(p.code)
           const required = Number(p.minGrade ?? 3.0)
-          if (earned === undefined || earned > required) {
+          if (!rec || rec.grade < 1.0 || rec.grade > required) {
             missingPrereqs.push(`${p.code} (${required.toFixed(2)} or better)`)
+          } else if (rec.verificationStatus === 'UNVERIFIED') {
+            usesUnverifiedPrereq = true
           }
         }
 
-        const alreadyPassed = passedGrades.has(o.subjectCode)
+        const selfRec = effectiveGrades.get(o.subjectCode)
+        const alreadyPassed = Boolean(selfRec && selfRec.grade >= 1.0 && selfRec.grade <= 3.0)
         const alreadyEnrolled = activeSubjectCodes.has(o.subjectCode)
         const isFull = (o.enrolledCount ?? 0) >= (o.maxSlots ?? 40)
         const isClosed = (o.status || 'OPEN') === 'CLOSED'
@@ -363,12 +568,17 @@ router.get('/me', requireRole('student'), async (req, res) => {
           inCurriculum: curriculumCodes.has(o.subjectCode),
           eligibility,
           blockReason,
+          usesUnverifiedPrereq,
         }
       })
       .sort(
         (a, b) =>
           a.subjectCode.localeCompare(b.subjectCode) || a.section.localeCompare(b.section)
       )
+
+    const priorGrades = priorGradesSnap.docs
+      .map((doc) => ({ id: doc.id, ...doc.data() }))
+      .sort((a, b) => String(a.subjectCode || '').localeCompare(String(b.subjectCode || '')))
 
     res.json({
       profile: {
@@ -397,6 +607,7 @@ router.get('/me', requireRole('student'), async (req, res) => {
         contactNumber: rawProfile.contactNumber || '',
       },
       currentPeriod,
+      priorGrades,
       curriculum,
       currentEnrollments,
       offerings,
@@ -420,7 +631,6 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
       throw new HttpError(400, 'You can enroll in at most 15 subjects at once')
     }
 
-    const db = getFirestore()
     const uid = req.user.uid
     const now = new Date()
 
@@ -457,9 +667,10 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
         throw new HttpError(400, 'You cannot pick two sections of the same subject')
       }
 
-      const [subjectSnaps, existingEnrSnap] = await Promise.all([
+      const [subjectSnaps, existingEnrSnap, priorGradesSnap] = await Promise.all([
         Promise.all(subjectCodes.map((code) => t.get(db.collection('subjects').doc(code)))),
         t.get(db.collection('enrollments').where('studentUid', '==', uid)),
+        t.get(db.collection('studentGrades').where('studentUid', '==', uid)),
       ])
 
       const subjectMap = new Map()
@@ -468,15 +679,11 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
         subjectMap.set(subjectCodes[i], snap.data())
       })
 
-      const passedGrades = new Map()
+      const allEnrollments = existingEnrSnap.docs.map((d) => ({ id: d.id, ...d.data() }))
+      const effectiveGrades = buildEffectiveGrades(allEnrollments, priorGradesSnap.docs)
+
       const activeInPeriod = new Set()
-      for (const d of existingEnrSnap.docs) {
-        const enr = d.data()
-        const g = Number(enr.grade)
-        if (Number.isFinite(g) && g >= 1.0 && g <= 3.0) {
-          const prev = passedGrades.get(enr.subjectCode)
-          if (prev === undefined || g < prev) passedGrades.set(enr.subjectCode, g)
-        }
+      for (const enr of allEnrollments) {
         if (enr.periodKey === currentPeriodId && enr.status !== 'DROPPED') {
           activeInPeriod.add(enr.subjectCode)
         }
@@ -495,7 +702,9 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
         if ((o.enrolledCount ?? 0) >= (o.maxSlots ?? 40)) {
           throw new HttpError(400, `${o.subjectCode} (${o.section}) has no slots left`)
         }
-        if (passedGrades.has(o.subjectCode)) {
+
+        const selfRec = effectiveGrades.get(o.subjectCode)
+        if (selfRec && selfRec.grade >= 1.0 && selfRec.grade <= 3.0) {
           throw new HttpError(400, `You have already passed ${o.subjectCode}`)
         }
         if (activeInPeriod.has(o.subjectCode)) {
@@ -503,9 +712,9 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
         }
 
         for (const p of subj.prerequisites || []) {
-          const earned = passedGrades.get(p.code)
+          const rec = effectiveGrades.get(p.code)
           const required = Number(p.minGrade ?? 3.0)
-          if (earned === undefined || earned > required) {
+          if (!rec || rec.grade < 1.0 || rec.grade > required) {
             throw new HttpError(
               400,
               `${o.subjectCode} requires ${p.code} with a grade of ${required.toFixed(2)} or better`
@@ -558,7 +767,6 @@ router.post('/me/drop', requireRole('student'), async (req, res) => {
     const enrollmentId = squash(req.body.enrollmentId)
     if (!enrollmentId) throw new HttpError(400, 'Select an enrolled subject to drop')
 
-    const db = getFirestore()
     const uid = req.user.uid
 
     await db.runTransaction(async (t) => {
@@ -594,5 +802,7 @@ router.post('/me/drop', requireRole('student'), async (req, res) => {
     sendError(res, err, 'Could not drop subject')
   }
 })
+
+router.use('/', freshmanAppointmentsRouter)
 
 module.exports = router
