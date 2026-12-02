@@ -12,24 +12,24 @@ const DEFAULT_DOCS = [
 const AUDIT_META = {
   VERIFIED: {
     badge: 'Phase 2 Verified',
-    badgeCls: 'bg-emerald-100 text-emerald-800',
-    boxCls: 'border-emerald-200 bg-emerald-50/70',
+    badgeCls: 'border-slate-900/15 bg-slate-900 text-white',
+    boxCls: 'border-white/85 bg-white/75',
     title: 'Physical Requirements Verified',
     summary:
       'Faculty has verified your Phase 2 physical requirements. You do not need to book another freshman queue slot—proceed with your next enrollment step.',
   },
   PARTIAL_HOLD: {
     badge: 'Partial Docs / On Hold',
-    badgeCls: 'bg-amber-100 text-amber-900',
-    boxCls: 'border-amber-200 bg-amber-50/80',
+    badgeCls: 'border-slate-300/80 bg-white/85 text-slate-900',
+    boxCls: 'border-white/85 bg-white/70',
     title: 'Partial Requirements Recorded (On Hold)',
     summary:
       'Faculty recorded a partial document check. Do not re-book or repeat the queue pass flow—follow your updated deadline and faculty instructions.',
   },
   REJECTED: {
     badge: 'Requirements Not Accepted',
-    badgeCls: 'bg-red-100 text-red-800',
-    boxCls: 'border-red-200 bg-red-50/80',
+    badgeCls: 'border-slate-900/20 bg-slate-800 text-white',
+    boxCls: 'border-white/85 bg-white/70',
     title: 'Phase 2 Audit Marked Incomplete / Rejected',
     summary:
       'Faculty flagged missing or invalid requirements during Phase 2 check-in. Do not repeat the slot booking flow—coordinate directly with faculty or enrollment staff.',
@@ -84,14 +84,14 @@ function getShiftTimerStatus(appointment, nowMs) {
     return {
       label: 'Shift status',
       text: `Scheduled for ${appointment.date} (timer starts on visit date)`,
-      tone: 'text-blue-700',
+      tone: 'text-[#007AFF]',
     }
   }
   if (appointment.date < todayManila) {
     return {
       label: 'Shift status',
       text: 'Scheduled date passed — contact faculty or reschedule',
-      tone: 'text-amber-700',
+      tone: 'text-slate-600',
     }
   }
 
@@ -111,14 +111,14 @@ function getShiftTimerStatus(appointment, nowMs) {
     return {
       label: 'Active shift — ends in',
       text: formatDuration(endMs - nowMs),
-      tone: 'text-emerald-700',
+      tone: 'text-[#007AFF]',
     }
   }
 
   return {
     label: 'Shift status',
     text: 'Shift window ended for today',
-    tone: 'text-amber-700',
+    tone: 'text-slate-600',
   }
 }
 
@@ -137,7 +137,6 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
   const [cancelling, setCancelling] = useState(false)
   const [nowMs, setNowMs] = useState(Date.now())
 
-  // Tick every second so the live shift timer stays current
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 1000)
     return () => clearInterval(timer)
@@ -278,42 +277,44 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
   return (
     <div className="space-y-6">
       {!isPhase2Locked && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950">
-          <div className="font-semibold">Freshman Pre-Enrollment Consultation Required</div>
+        <div className="rounded-[24px] border border-white/85 bg-white/70 p-4 text-xs text-slate-700 shadow-[0_8px_26px_rgba(15,23,42,0.04)] ring-1 ring-slate-900/5 backdrop-blur-2xl sm:p-5">
+          <div className="font-semibold text-slate-900">Freshman Pre-Enrollment Consultation Required</div>
           <p className="mt-1">
-            Welcome, <strong>{profile?.firstName || 'Freshman'}</strong>. Confirm your physical admission requirements
-            below, pick a fixed time slot, and bring your queue pass for faculty verification before official section
-            encoding.
+            Welcome, <strong className="text-slate-900">{profile?.firstName || 'Freshman'}</strong>. Confirm your
+            physical admission requirements below, pick a fixed time slot, and bring your queue pass for faculty
+            verification before official section encoding.
           </p>
-          <p className="mt-1.5 text-amber-900/90">
-            <strong>Schedule Note:</strong> {holidayNote}
+          <p className="mt-1.5 text-slate-500">
+            <strong className="text-slate-700">Schedule Note:</strong> {holidayNote}
           </p>
         </div>
       )}
 
       {isPhase2Locked && auditMeta && (
-        <div className={`rounded-xl border p-5 shadow-sm ${auditMeta.boxCls}`}>
+        <div
+          className={`rounded-[28px] border p-5 shadow-[0_10px_34px_rgba(15,23,42,0.06)] ring-1 ring-slate-900/5 backdrop-blur-2xl sm:p-6 ${auditMeta.boxCls}`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className={`inline-block rounded-full px-3 py-0.5 text-xs font-semibold ${auditMeta.badgeCls}`}>
+            <span className={`inline-block rounded-full border px-3 py-0.5 text-xs font-semibold ${auditMeta.badgeCls}`}>
               {auditMeta.badge}
             </span>
             {auditTimestamp && (
-              <span className="text-xs text-slate-600">
-                Audited: <strong>{formatDateTimePH(auditTimestamp)}</strong>
+              <span className="text-xs text-slate-500">
+                Audited: <strong className="font-medium text-slate-800">{formatDateTimePH(auditTimestamp)}</strong>
               </span>
             )}
           </div>
 
-          <h2 className="mt-2 text-lg font-bold text-slate-900">{auditMeta.title}</h2>
-          <p className="mt-1 text-xs text-slate-700 sm:text-sm">{auditMeta.summary}</p>
+          <h2 className="mt-3 text-lg font-semibold tracking-tight text-slate-900">{auditMeta.title}</h2>
+          <p className="mt-1 text-xs text-slate-600 sm:text-sm">{auditMeta.summary}</p>
 
-          <div className="mt-4 grid gap-3 rounded-lg border border-white/80 bg-white/85 p-3.5 text-xs sm:grid-cols-2">
+          <div className="mt-4 grid gap-3 rounded-2xl border border-white/85 bg-white/65 p-4 text-xs shadow-[inset_0_1px_1px_rgba(255,255,255,0.85)] backdrop-blur-xl sm:grid-cols-2">
             <div>
-              <div className="font-semibold text-slate-800">Verified physical documents</div>
+              <div className="font-semibold text-slate-900">Verified physical documents</div>
               {verifiedDocIds.length === 0 ? (
                 <p className="mt-1 text-slate-500">None marked verified</p>
               ) : (
-                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-slate-700">
+                <ul className="mt-1.5 list-disc space-y-1 pl-4 text-slate-700">
                   {verifiedDocIds.map((id) => (
                     <li key={id}>{docLabelMap.get(id) || id}</li>
                   ))}
@@ -322,11 +323,11 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
             </div>
 
             <div>
-              <div className="font-semibold text-slate-800">Pending / missing documents</div>
+              <div className="font-semibold text-slate-900">Pending / missing documents</div>
               {missingDocIds.length === 0 ? (
-                <p className="mt-1 text-emerald-700">All required documents accounted for</p>
+                <p className="mt-1.5 font-medium text-[#007AFF]">All required documents accounted for</p>
               ) : (
-                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-slate-700">
+                <ul className="mt-1.5 list-disc space-y-1 pl-4 text-slate-700">
                   {missingDocIds.map((id) => (
                     <li key={id}>{docLabelMap.get(id) || id}</li>
                   ))}
@@ -336,29 +337,33 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
           </div>
 
           {auditNotes && (
-            <div className="mt-3 rounded-lg border border-white/80 bg-white/85 p-3 text-xs text-slate-800">
-              <span className="font-semibold">Faculty remarks:</span> {auditNotes}
+            <div className="mt-3 rounded-2xl border border-white/85 bg-white/65 p-3.5 text-xs text-slate-800 backdrop-blur-xl">
+              <span className="font-semibold text-slate-900">Faculty remarks:</span> {auditNotes}
             </div>
           )}
 
           {profile?.enrollmentDeadline && (
-            <p className="mt-3 text-xs text-slate-700">
-              Current requirements deadline: <strong>{formatDateTimePH(profile.enrollmentDeadline)}</strong>
+            <p className="mt-3 text-xs text-slate-600">
+              Current requirements deadline:{' '}
+              <strong className="font-semibold text-slate-900">{formatDateTimePH(profile.enrollmentDeadline)}</strong>
             </p>
           )}
         </div>
       )}
 
       {appointment && appointment.status === 'BOOKED' && !isPhase2Locked && (
-        <div className="rounded-xl border border-emerald-200 bg-white p-5 shadow-sm">
+        <div className="rounded-[28px] border border-white/85 bg-white/75 p-5 shadow-[0_10px_34px_rgba(15,23,42,0.06)] ring-1 ring-slate-900/5 backdrop-blur-2xl sm:p-6">
           <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
             <div className="space-y-1.5">
-              <span className="inline-block rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+              <span className="inline-block rounded-full border border-white/80 bg-white/80 px-3 py-0.5 text-xs font-semibold text-slate-900">
                 Digital Priority Pass Active
               </span>
-              <h2 className="text-lg font-bold text-slate-900">Queue No.: {appointment.queueNumber}</h2>
+              <h2 className="text-lg font-semibold tracking-tight text-slate-900">
+                Queue No.: {appointment.queueNumber}
+              </h2>
               <p className="text-sm text-slate-700">
-                Date: <strong>{appointment.date}</strong> • Window: <strong>{appointment.windowLabel}</strong>
+                Date: <strong className="text-slate-900">{appointment.date}</strong> • Window:{' '}
+                <strong className="text-slate-900">{appointment.windowLabel}</strong>
               </p>
               <p className="text-xs text-slate-600">
                 {shiftTimer.label}: <strong className={shiftTimer.tone}>{shiftTimer.text}</strong>
@@ -372,7 +377,7 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
                   type="button"
                   disabled={cancelling || booking}
                   onClick={handleCancelPass}
-                  className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                  className="rounded-full border border-white/85 bg-white/75 px-3.5 py-1.5 text-xs font-medium text-slate-800 shadow-sm transition hover:bg-white disabled:opacity-50"
                 >
                   {cancelling ? 'Releasing...' : 'Change / Cancel slot'}
                 </button>
@@ -392,9 +397,9 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
 
       {!isPhase2Locked && (
         <form onSubmit={handleBookPass} className="grid gap-6 md:grid-cols-2">
-          <div className="rounded-xl border border-slate-200 bg-white p-5">
-            <h3 className="text-sm font-bold text-slate-900">1. Admission Requirements Checklist</h3>
-            <p className="mt-1 text-xs text-slate-600">
+          <div className="rounded-[24px] border border-white/85 bg-white/75 p-5 shadow-[0_8px_28px_rgba(15,23,42,0.05)] backdrop-blur-2xl">
+            <h3 className="text-sm font-semibold text-slate-900">1. Admission Requirements Checklist</h3>
+            <p className="mt-1 text-xs text-slate-500">
               Tick every item you will bring physically for faculty verification:
             </p>
 
@@ -404,14 +409,14 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
                 return (
                   <label
                     key={doc.id}
-                    className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-slate-200 p-2.5 text-xs text-slate-800 hover:bg-slate-50"
+                    className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-white/80 bg-white/60 p-3 text-xs text-slate-800 transition hover:bg-white/85"
                   >
                     <input
                       type="checkbox"
                       checked={isChecked}
                       disabled={booking || cancelling}
                       onChange={() => toggleDoc(doc.id)}
-                      className="h-4 w-4 rounded border-slate-300"
+                      className="h-4 w-4 rounded accent-[#007AFF]"
                     />
                     <span>{doc.label}</span>
                   </label>
@@ -420,9 +425,9 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-5">
-            <h3 className="text-sm font-bold text-slate-900">2. Fixed Schedule Slot Selection</h3>
-            <p className="mt-1 text-xs text-slate-600">
+          <div className="rounded-[24px] border border-white/85 bg-white/75 p-5 shadow-[0_8px_28px_rgba(15,23,42,0.05)] backdrop-blur-2xl">
+            <h3 className="text-sm font-semibold text-slate-900">2. Fixed Schedule Slot Selection</h3>
+            <p className="mt-1 text-xs text-slate-500">
               Select a date and fixed time window ({holidayNote})
             </p>
 
@@ -434,7 +439,7 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
                 value={selectedDate}
                 disabled={booking || cancelling}
                 onChange={(e) => setSelectedDate(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 disabled:opacity-50"
+                className="mt-1 w-full rounded-2xl border border-white/85 bg-white/80 px-3.5 py-2 text-xs text-slate-900 disabled:opacity-50"
               />
             </div>
 
@@ -447,12 +452,12 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
                   return (
                     <label
                       key={slot.id}
-                      className={`flex cursor-pointer items-center justify-between rounded-lg border p-3 text-xs ${
+                      className={`flex cursor-pointer items-center justify-between rounded-2xl border p-3 text-xs transition ${
                         slot.isFull
-                          ? 'cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400'
+                          ? 'cursor-not-allowed border-white/60 bg-white/35 text-slate-400'
                           : picked
-                            ? 'border-blue-600 bg-blue-50/60 text-slate-900'
-                            : 'border-slate-200 hover:bg-slate-50'
+                            ? 'border-[#007AFF]/60 bg-white/90 text-slate-900 shadow-sm'
+                            : 'border-white/80 bg-white/60 hover:bg-white/85'
                       }`}
                     >
                       <div className="flex items-center gap-2.5">
@@ -462,6 +467,7 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
                           disabled={slot.isFull || booking || cancelling}
                           checked={picked}
                           onChange={() => setSelectedWindowId(slot.id)}
+                          className="accent-[#007AFF]"
                         />
                         <span className="font-medium">{slot.label}</span>
                       </div>
@@ -477,7 +483,7 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
             <button
               type="submit"
               disabled={booking || cancelling || !allDocsChecked || loadingSlots}
-              className="mt-5 w-full rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+              className="mt-5 w-full rounded-full bg-[#007AFF] px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-600 disabled:opacity-40"
             >
               {booking
                 ? 'Generating queue pass...'
