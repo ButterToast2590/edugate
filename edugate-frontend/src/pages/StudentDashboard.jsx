@@ -1,5 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useLocation } from 'react-router-dom'
+import { reload, sendEmailVerification } from 'firebase/auth'
 import { apiFetch } from '../api'
+import { auth } from '../firebase'
 import ConfirmDialog from '../components/ConfirmDialog'
 import FreshmanPhaseOne from '../components/FreshmanPhaseOne'
 import { useToast } from '../components/toastContext'
@@ -34,7 +37,7 @@ export function previewGradeFromRaw(rawText) {
 }
 
 export function formatDeadlinePH(iso) {
-  if (!iso) return 'End of today (11:59 PM PHT)'
+  if (!iso) return 'No deadline set'
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
   return (
@@ -50,21 +53,26 @@ export function formatDeadlinePH(iso) {
 }
 
 export default function StudentDashboard() {
+  const location = useLocation()
   const toastCtx = useToast()
-  const showToast = (message, type = 'info') => {
+  const showToast = useCallback((message, type = 'info') => {
     if (typeof toastCtx === 'function') return toastCtx(message, type)
     if (typeof toastCtx?.showToast === 'function') return toastCtx.showToast(message, type)
     if (typeof toastCtx?.toast === 'function') return toastCtx.toast(message, type)
     if (typeof toastCtx?.notify === 'function') return toastCtx.notify(message, type)
-  }
+  }, [toastCtx])
 
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [tab, setTab] = useState('enroll')
-  const [offeringScope, setOfferingScope] = useState('curriculum')
+  const [offeringScope, setOfferingScope] = useState('')
   const [selectedIds, setSelectedIds] = useState([])
   const [submitting, setSubmitting] = useState(false)
+  const [verificationBusy, setVerificationBusy] = useState(false)
+  const [verificationCooldown, setVerificationCooldown] = useState(0)
+  const [verificationCheckMessage, setVerificationCheckMessage] = useState('')
+  const verificationCheckInProgress = useRef(false)
   const [droppingId, setDroppingId] = useState('')
   const [confirmDrop, setConfirmDrop] = useState(null)
 
@@ -80,7 +88,9 @@ export default function StudentDashboard() {
     setError('')
     try {
       const res = await apiFetch('/api/students/me')
+      if (res.error) throw new Error(res.error)
       setData(res)
+      setVerificationCooldown(Number(res.profile?.verificationResendAfterSeconds || 0))
 
       const nextRaw = {}
       const nextSaved = {}
@@ -100,17 +110,112 @@ export default function StudentDashboard() {
     }
   }
 
+  async function handleResendVerification() {
+    const user = auth.currentUser
+    if (!user || verificationBusy || verificationCooldown > 0) return
+    setVerificationBusy(true)
+    try {
+      const request = await apiFetch('/api/students/me/verification-email-request', { method: 'POST' })
+      if (request.retryAfterSeconds) setVerificationCooldown(Number(request.retryAfterSeconds))
+      if (request.error) {
+        showToast(request.error, 'error')
+        return
+      }
+      setVerificationCooldown(Number(request.cooldownSeconds || 60))
+      await sendEmailVerification(user)
+      showToast('Verification link sent. Check your inbox and spam folder.', 'success')
+    } catch (err) {
+      showToast(
+        err.code === 'auth/too-many-requests'
+          ? 'Too many verification requests. Please wait before trying again.'
+          : 'Could not send the verification link. Please try again later.',
+        'error'
+      )
+    } finally {
+      setVerificationBusy(false)
+    }
+  }
+
+  const checkEmailVerification = useCallback(async () => {
+    const user = auth.currentUser
+    if (!user || verificationCheckInProgress.current) return
+    verificationCheckInProgress.current = true
+    try {
+      await reload(user)
+      if (!user.emailVerified) return
+
+      const result = await apiFetch('/api/students/me/verify-email-sync', { method: 'POST' })
+      if (result.error) throw new Error(result.error)
+      if (!result.emailVerified) return
+
+      setData((current) =>
+        current
+          ? {
+              ...current,
+              profile: {
+                ...current.profile,
+                emailVerified: true,
+                lifecycleStatus: result.lifecycleStatus,
+              },
+            }
+          : current
+      )
+      setVerificationCooldown(0)
+      setVerificationCheckMessage('')
+      showToast('Email verified. You can now enroll in classes.', 'success')
+    } catch (err) {
+      setVerificationCheckMessage(
+        err.message || 'We could not check your verification status just now. We will keep trying.'
+      )
+    } finally {
+      verificationCheckInProgress.current = false
+    }
+  }, [showToast])
+
+  const isProfileEmailVerified = data?.profile?.emailVerified
+
   useEffect(() => {
     loadPortal()
   }, [])
 
+  useEffect(() => {
+    if (isProfileEmailVerified !== false) return undefined
+
+    const checkWhenVisible = () => {
+      if (document.visibilityState === 'visible') checkEmailVerification()
+    }
+    checkWhenVisible()
+    const timer = window.setInterval(checkWhenVisible, 5000)
+    document.addEventListener('visibilitychange', checkWhenVisible)
+    window.addEventListener('focus', checkWhenVisible)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', checkWhenVisible)
+      window.removeEventListener('focus', checkWhenVisible)
+    }
+  }, [isProfileEmailVerified, checkEmailVerification])
+
+  useEffect(() => {
+    if (verificationCooldown <= 0) return undefined
+    const timer = window.setTimeout(() => {
+      setVerificationCooldown((remaining) => Math.max(0, remaining - 1))
+    }, 1000)
+    return () => window.clearTimeout(timer)
+  }, [verificationCooldown])
+
+  const activeOfferingScope =
+    offeringScope ||
+    (String(data?.profile?.studentType || '').toUpperCase() === 'IRREGULAR'
+      ? 'all'
+      : 'curriculum')
+
   const visibleOfferings = useMemo(() => {
     const list = data?.offerings || []
-    if (offeringScope === 'curriculum') {
+    if (activeOfferingScope === 'curriculum') {
       return list.filter((o) => o.inCurriculum)
     }
     return list
-  }, [data, offeringScope])
+  }, [data, activeOfferingScope])
 
   const dirtyCodes = useMemo(() => {
     const list = []
@@ -144,13 +249,25 @@ export default function StudentDashboard() {
   }, [data, checklistFilter, dirtyCodes])
 
   const activeEnrollments = useMemo(
-    () => (data?.currentEnrollments || []).filter((e) => e.status !== 'DROPPED'),
+    () => (data?.currentEnrollments || []).filter((e) => !['DROPPED', 'REJECTED'].includes(e.status)),
+    [data]
+  )
+  const finalizedEnrollments = useMemo(
+    () => activeEnrollments.filter((enrollment) => enrollment.status === 'APPROVED'),
+    [activeEnrollments]
+  )
+  const rejectedEnrollments = useMemo(
+    () => (data?.currentEnrollments || []).filter((enrollment) => enrollment.status === 'REJECTED'),
     [data]
   )
 
   const totalUnits = useMemo(
     () => activeEnrollments.reduce((sum, e) => sum + Number(e.units || 0), 0),
     [activeEnrollments]
+  )
+  const finalizedUnits = useMemo(
+    () => finalizedEnrollments.reduce((sum, e) => sum + Number(e.units || 0), 0),
+    [finalizedEnrollments]
   )
 
   function toggleOffering(id) {
@@ -167,10 +284,11 @@ export default function StudentDashboard() {
     }
     setSubmitting(true)
     try {
-      await apiFetch('/api/students/me/enroll', {
+      const result = await apiFetch('/api/students/me/enroll', {
         method: 'POST',
         body: JSON.stringify({ offeringIds: selectedIds }),
       })
+      if (result.error) throw new Error(result.error)
       showToast('Submitted subjects for final faculty check', 'success')
       setSelectedIds([])
       await loadPortal()
@@ -307,12 +425,13 @@ export default function StudentDashboard() {
   }
 
   const { profile, currentPeriod } = data
+  const classificationPending =
+    profile.classificationStatus !== 'ASSIGNED' ||
+    !['REGULAR', 'IRREGULAR'].includes(String(profile.studentType || '').toUpperCase())
 
-  const isInitialFreshman =
-    String(profile.applicantType || '').toUpperCase() === 'FRESHMAN' &&
-    Number(profile.yearLevel || 1) === 1 &&
-    profile.lifecycleStatus !== 'CONVERTED_TO_STUDENT' &&
-    activeEnrollments.length === 0
+  const isApplicantOnboarding =
+    profile.isNewApplicant &&
+    (profile.documentSubmissionStatus !== 'RECEIVED' || classificationPending)
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-100 via-sky-50/70 to-indigo-50/60">
@@ -321,15 +440,22 @@ export default function StudentDashboard() {
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
               <h1 className="text-xl font-semibold tracking-tight text-slate-900">
-                {profile.firstName} {profile.lastName}
+                {[profile.firstName, profile.middleName, profile.lastName].filter(Boolean).join(' ')}
               </h1>
               <p className="mt-0.5 text-sm text-slate-600">
-                {profile.programCode} • Year {profile.yearLevel} • {profile.studentType} ({profile.applicantType})
+                {profile.programCode} • Year {profile.yearLevel} •{' '}
+                {classificationPending ? 'Classification pending' : profile.studentType} ({profile.admitType || profile.applicantType})
               </p>
               <p className="mt-1.5 text-xs text-slate-500">
                 Enrollment No. <span className="font-mono font-semibold text-slate-800">{profile.enrollmentNumber || 'Pending'}</span> • Deadline{' '}
                 <span className="font-medium text-slate-800">{formatDeadlinePH(profile.enrollmentDeadline)}</span>
               </p>
+              {profile.followUpDeadlines?.FORM_137 && (
+                <p className="mt-1 text-xs text-amber-800">
+                  Form 137 To Follow deadline:{' '}
+                  <span className="font-semibold">{formatDeadlinePH(profile.followUpDeadlines.FORM_137)}</span>
+                </p>
+              )}
             </div>
 
             {profile.email && (
@@ -339,7 +465,53 @@ export default function StudentDashboard() {
             )}
           </div>
 
-          <div className="mt-4 rounded-2xl border border-white/80 bg-white/55 px-4 py-2.5 text-xs text-slate-700 backdrop-blur-md">
+          {!profile.emailVerified && (
+            <div role="status" className="mt-4 rounded-2xl border border-white/80 bg-white/60 p-4 text-sm text-slate-800 shadow-sm backdrop-blur-2xl ring-1 ring-slate-900/5">
+              <p className="font-semibold">
+                {location.state?.verificationSendFailed
+                  ? 'Your account was created, but the verification email could not be sent.'
+                  : 'Verify your email address to continue with enrollment.'}
+              </p>
+              <p className="mt-1 text-xs text-slate-600">
+                Check {profile.email} for the verification link. Enrollment and appointment requests stay locked until verification is complete.
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                Once you verify your email, this page will update automatically.
+              </p>
+              {verificationCheckMessage && (
+                <p role="status" className="mt-2 text-xs text-slate-600">
+                  {verificationCheckMessage}
+                </p>
+              )}
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={verificationBusy || verificationCooldown > 0}
+                  onClick={handleResendVerification}
+                  className="rounded-full bg-ios-blue px-4 py-2 text-xs font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
+                >
+                  {verificationBusy
+                    ? 'Please wait...'
+                    : verificationCooldown > 0
+                      ? `Resend available in ${verificationCooldown >= 60
+                          ? `${Math.floor(verificationCooldown / 60)}m ${verificationCooldown % 60}s`
+                          : `${verificationCooldown}s`}`
+                      : 'Resend verification link'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {profile.emailVerified && classificationPending && (
+            <div role="status" className="mt-4 rounded-2xl border border-white/80 bg-white/55 p-4 text-sm text-slate-800 shadow-sm backdrop-blur-xl ring-1 ring-slate-900/5">
+              <p className="font-semibold">Academic classification is pending faculty review.</p>
+              <p className="mt-1 text-xs text-slate-600">
+                Class enrollment will be available after your application or submitted credentials have been reviewed.
+              </p>
+            </div>
+          )}
+
+          {profile.emailVerified && <div className="mt-4 rounded-2xl border border-white/80 bg-white/55 px-4 py-2.5 text-xs text-slate-700 backdrop-blur-md">
             {currentPeriod ? (
               <>
                 Active Period: <strong className="text-slate-900">{currentPeriod.label}</strong> •{' '}
@@ -352,10 +524,10 @@ export default function StudentDashboard() {
             ) : (
               <span className="text-slate-500">No active academic period set</span>
             )}
-          </div>
+          </div>}
         </div>
 
-        {isInitialFreshman ? (
+        {profile.emailVerified && (isApplicantOnboarding ? (
           <FreshmanPhaseOne profile={profile} showToast={showToast} onBooked={loadPortal} />
         ) : (
           <>
@@ -393,6 +565,17 @@ export default function StudentDashboard() {
               >
                 Curriculum checklist
               </button>
+              <button
+                type="button"
+                onClick={() => setTab('schedule')}
+                className={`rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
+                  tab === 'schedule'
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
+                }`}
+              >
+                Schedule / RAF
+              </button>
             </div>
 
             {tab === 'enroll' && (
@@ -403,7 +586,7 @@ export default function StudentDashboard() {
                       type="button"
                       onClick={() => setOfferingScope('curriculum')}
                       className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
-                        offeringScope === 'curriculum'
+                        activeOfferingScope === 'curriculum'
                           ? 'bg-[#007AFF] text-white shadow-sm'
                           : 'text-slate-700 hover:text-slate-900'
                       }`}
@@ -414,7 +597,7 @@ export default function StudentDashboard() {
                       type="button"
                       onClick={() => setOfferingScope('all')}
                       className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
-                        offeringScope === 'all'
+                        activeOfferingScope === 'all'
                           ? 'bg-[#007AFF] text-white shadow-sm'
                           : 'text-slate-700 hover:text-slate-900'
                       }`}
@@ -425,7 +608,7 @@ export default function StudentDashboard() {
 
                   <button
                     type="submit"
-                    disabled={submitting || !currentPeriod?.enrollmentOpen || selectedIds.length === 0}
+                    disabled={submitting || classificationPending || !currentPeriod?.enrollmentOpen || selectedIds.length === 0}
                     className="rounded-full bg-[#007AFF] px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-600 disabled:opacity-45 sm:text-sm"
                   >
                     {submitting ? 'Submitting...' : `Submit ${selectedIds.length} for faculty check`}
@@ -460,7 +643,7 @@ export default function StudentDashboard() {
                               <td className="p-3.5">
                                 <input
                                   type="checkbox"
-                                  disabled={!eligible}
+                                  disabled={!eligible || classificationPending}
                                   checked={checked}
                                   onChange={() => toggleOffering(o.id)}
                                   className="h-4 w-4 rounded accent-[#007AFF]"
@@ -505,9 +688,9 @@ export default function StudentDashboard() {
                   </span>
                 </div>
 
-                {activeEnrollments.length === 0 ? (
+                {activeEnrollments.length === 0 && rejectedEnrollments.length === 0 ? (
                   <p className="text-sm text-slate-500">No subjects submitted yet for this period.</p>
-                ) : (
+                ) : activeEnrollments.length > 0 ? (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-sm">
                       <thead className="border-b border-slate-200/70 bg-white/50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
@@ -550,8 +733,87 @@ export default function StudentDashboard() {
                       </tbody>
                     </table>
                   </div>
+                ) : null}
+                {rejectedEnrollments.length > 0 && (
+                  <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50/75 p-4">
+                    <h3 className="text-sm font-semibold text-amber-900">Requests needing changes</h3>
+                    <ul className="mt-2 space-y-2 text-xs text-amber-900">
+                      {rejectedEnrollments.map((enrollment) => (
+                        <li key={enrollment.id}>
+                          <strong>{enrollment.subjectCode} · {enrollment.section}:</strong>{' '}
+                          {enrollment.facultyReviewNotes || 'Faculty requested a different offering.'}
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="mt-2 text-xs text-amber-800">
+                      Select a replacement offering from Enroll in Classes and submit it for review.
+                    </p>
+                  </div>
                 )}
               </div>
+            )}
+
+            {tab === 'schedule' && (
+              <section id="raf-print-area" className="rounded-[24px] border border-white/85 bg-white/75 p-5 shadow-[0_10px_30px_rgba(15,23,42,0.05)] backdrop-blur-2xl print:border-0 print:bg-white print:p-0 print:shadow-none">
+                <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">APSO University</p>
+                    <h2 className="text-lg font-semibold text-slate-900">Registration and Advising Form (RAF)</h2>
+                    <p className="mt-1 text-xs text-slate-600">
+                      {currentPeriod?.label || 'Active Period'} · {profile.programName || profile.programCode} ·
+                      {' '}Year {profile.yearLevel} · {classificationPending ? 'Classification pending' : profile.studentType}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-600">
+                      {profile.firstName} {profile.middleName} {profile.lastName} · Enrollment No. {profile.enrollmentNumber || 'Pending'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="rounded-full bg-[#007AFF] px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-600 print:hidden"
+                  >
+                    Print / Save as PDF
+                  </button>
+                </div>
+                <div className="mb-3 text-xs font-semibold text-slate-800">
+                  Approved load: {finalizedUnits} units
+                </div>
+                {finalizedEnrollments.length === 0 ? (
+                  <p className="rounded-2xl bg-white/70 p-4 text-sm text-slate-600">
+                    Your softcopy RAF will appear here after Faculty approves your submitted class load.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead className="border-b border-slate-200/70 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                        <tr>
+                          <th className="p-3">Subject</th>
+                          <th className="p-3">Section</th>
+                          <th className="p-3">Schedule</th>
+                          <th className="p-3">Room</th>
+                          <th className="p-3">Instructor</th>
+                          <th className="p-3">Units</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200/60">
+                        {finalizedEnrollments.map((enrollment) => (
+                          <tr key={enrollment.id}>
+                            <td className="p-3">
+                              <div className="font-semibold text-slate-900">{enrollment.subjectCode}</div>
+                              <div className="text-xs text-slate-600">{enrollment.subjectTitle}</div>
+                            </td>
+                            <td className="p-3">{enrollment.section}</td>
+                            <td className="p-3">{enrollment.schedule || 'To be announced'}</td>
+                            <td className="p-3">{enrollment.room || 'To be announced'}</td>
+                            <td className="p-3">{enrollment.instructor || 'To be announced'}</td>
+                            <td className="p-3">{enrollment.units}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
             )}
 
             {tab === 'checklist' && (
@@ -730,7 +992,7 @@ export default function StudentDashboard() {
               </div>
             )}
           </>
-        )}
+        ))}
 
         {confirmDrop && (
           <ConfirmDialog

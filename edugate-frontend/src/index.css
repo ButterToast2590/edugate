@@ -69,3 +69,23 @@
     animation: none;
   }
 }
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  #raf-print-area,
+  #raf-print-area * {
+    visibility: visible;
+  }
+
+  #raf-print-area {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    border: 0;
+    background: white;
+    box-shadow: none;
+  }
+}

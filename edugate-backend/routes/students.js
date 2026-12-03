@@ -11,53 +11,142 @@ const {
 } = require('../lib/gradeScale')
 const { isEnrollmentOpen } = require('./academicPeriods')
 const freshmanAppointmentsRouter = require('./freshmanAppointments')
+const { studentNameKey } = require('../lib/studentName')
 
 const router = express.Router()
 const db = getFirestore()
 
 const MAX_GRADES_PER_REQUEST = 15
 const MAX_SELF_REPORTED_GRADES = 40
+const VERIFICATION_EMAIL_COOLDOWN_MS = 60 * 1000
+const VERIFICATION_EMAIL_WINDOW_MS = 60 * 60 * 1000
+const MAX_VERIFICATION_EMAILS_PER_WINDOW = 5
 
 class HttpError extends Error {
-  constructor(status, message) {
+  constructor(status, message, field) {
     super(message)
     this.status = status
+    this.field = field
   }
 }
 
 const AUTH_ERRORS = {
   'auth/email-already-exists': [409, 'That email is already registered. Try logging in instead.'],
   'auth/invalid-email': [400, 'Enter a valid email address'],
-  'auth/weak-password': [400, 'Password must be at least 6 characters'],
+  'auth/weak-password': [400, 'Password must be 8 to 64 characters'],
 }
 
 const NAME = /^\p{L}[\p{L}\p{M}' .-]*$/u
 const CODE = /^[A-Z0-9-]{2,15}$/
-const APPLICANT_TYPE_MAP = {
-  FRESHMAN: 'REGULAR',
-  TRANSFEREE: 'IRREGULAR',
-  SHIFTEE: 'IRREGULAR',
+const EMAIL = /^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@(?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.)+(?:[A-Z]{2,63}|XN--[A-Z0-9-]{2,59})$/i
+const ADMIT_TYPE_MAP = {
+  NEW_ENROLLEE: 'FRESHMAN',
+  TRANSFEREE: 'TRANSFEREE',
+  SHIFTEE: 'SHIFTEE',
 }
 const semesterText = { 1: '1st semester', 2: '2nd semester', 3: 'Summer' }
 const squash = (v) => String(v ?? '').trim().replace(/\s+/g, ' ')
 
+function isValidEmail(value) {
+  const [localPart] = value.split('@')
+  return (
+    value.length <= 254 &&
+    localPart.length <= 64 &&
+    !localPart.startsWith('.') &&
+    !localPart.endsWith('.') &&
+    !localPart.includes('..') &&
+    EMAIL.test(value)
+  )
+}
+
+async function hasActiveNameReservation(ref, auth) {
+  const reservation = await ref.get()
+  if (!reservation.exists) return false
+
+  const current = reservation.data()
+  const uids = [...new Set(
+    Array.isArray(current.uids) ? current.uids : current.uid ? [current.uid] : []
+  )]
+  if (uids.length === 0) return true
+
+  const active = await Promise.all(
+    uids.map(async (uid) => {
+      const [profile, authUser] = await Promise.all([
+        db.collection('users').doc(uid).get(),
+        auth.getUser(uid).then(() => true).catch((err) => {
+          if (err.code === 'auth/user-not-found') return false
+          throw err
+        }),
+      ])
+      return profile.exists || authUser
+    })
+  )
+  if (active.some(Boolean)) return true
+
+  return db.runTransaction(async (tx) => {
+    const latest = await tx.get(ref)
+    if (!latest.exists) return false
+    const latestData = latest.data()
+    const latestUids = Array.isArray(latestData.uids)
+      ? latestData.uids
+      : latestData.uid
+        ? [latestData.uid]
+        : []
+    if (
+      latestData.uid !== current.uid ||
+      latestUids.length !== uids.length ||
+      latestUids.some((uid) => !uids.includes(uid))
+    ) {
+      return true
+    }
+    tx.delete(ref)
+    return false
+  })
+}
+
 function sendError(res, err, fallback) {
-  if (err instanceof HttpError) return res.status(err.status).json({ error: err.message })
+  if (err instanceof HttpError) {
+    return res.status(err.status).json({
+      error: err.message,
+      ...(err.field ? { field: err.field } : {}),
+    })
+  }
   const mapped = AUTH_ERRORS[err.code]
-  if (mapped) return res.status(mapped[0]).json({ error: mapped[1] })
+  if (mapped) {
+    const field = err.code === 'auth/email-already-exists' || err.code === 'auth/invalid-email'
+      ? 'email'
+      : err.code === 'auth/weak-password'
+        ? 'password'
+        : undefined
+    return res.status(mapped[0]).json({ error: mapped[1], ...(field ? { field } : {}) })
+  }
   console.error(err)
   res.status(500).json({ error: fallback })
 }
 
-function readName(raw, what) {
+function readName(raw, what, field) {
   const v = squash(raw)
   if (v.length < 2 || v.length > 50 || !NAME.test(v)) {
     throw new HttpError(
       400,
-      what + ' must be 2 to 50 characters and use letters only (spaces, hyphens, apostrophes and periods are fine)'
+      what + ' must be 2 to 50 characters and use letters only (spaces, hyphens, apostrophes and periods are fine)',
+      field
     )
   }
   return v
+}
+
+function readMiddleName(raw) {
+  const value = squash(raw)
+  if (!value) return ''
+  if (value.length > 50 || !NAME.test(value)) {
+    throw new HttpError(
+      400,
+      'Middle name must be 1 to 50 characters and use letters only (spaces, hyphens, apostrophes and periods are fine)',
+      'middleName'
+    )
+  }
+  return value
 }
 
 function periodLabelOf(doc) {
@@ -195,51 +284,146 @@ router.get('/programs', async (req, res) => {
 })
 
 // Public registration for new enrollees (Freshman, Transferee, Shiftee)
+router.post('/register/check', async (req, res) => {
+  try {
+    const firstName = readName(req.body.firstName, 'First name', 'firstName')
+    const middleName = readMiddleName(req.body.middleName)
+    const lastName = readName(req.body.lastName, 'Last name', 'lastName')
+    const email = String(req.body.email ?? '').trim().toLowerCase()
+
+    if (!isValidEmail(email)) {
+      throw new HttpError(400, 'Enter a valid email address with a properly formatted domain ending', 'email')
+    }
+
+    const auth = getAuth()
+    try {
+      await auth.getUserByEmail(email)
+      throw new HttpError(409, 'This email is already in use. Please log in or use another email address.', 'email')
+    } catch (err) {
+      if (err instanceof HttpError) throw err
+      if (err.code !== 'auth/user-not-found') throw err
+    }
+
+    const nameIndexStatus = await db.collection('systemSettings').doc('studentNameIndex').get()
+    if (!nameIndexStatus.exists || nameIndexStatus.data()?.ready !== true) {
+      throw new HttpError(503, 'Registration checks are temporarily unavailable. Please try again later.')
+    }
+
+    const nameRef = db.collection('studentNameIndex').doc(studentNameKey(firstName, middleName, lastName))
+    if (await hasActiveNameReservation(nameRef, auth)) {
+      throw new HttpError(
+        409,
+        'A student profile with this first, middle, and last name already exists. Check the name or contact admissions.'
+      )
+    }
+
+    res.json({ ok: true })
+  } catch (err) {
+    sendError(res, err, 'Could not check these registration details')
+  }
+})
+
 router.post('/register', async (req, res) => {
   let createdUser
+  let nameReserved = false
+  let nameReservationRef
   try {
-    const firstName = readName(req.body.firstName, 'First name')
-    const lastName = readName(req.body.lastName, 'Last name')
+    const firstName = readName(req.body.firstName, 'First name', 'firstName')
+    const middleName = readMiddleName(req.body.middleName)
+    const lastName = readName(req.body.lastName, 'Last name', 'lastName')
     const email = String(req.body.email ?? '').trim().toLowerCase()
     const password = String(req.body.password ?? '')
     const programCode = squash(req.body.programCode).toUpperCase()
-    const applicantType = squash(req.body.applicantType).toUpperCase()
-    const yearLevel = Number(req.body.yearLevel)
-    const contactNumber = String(req.body.contactNumber ?? '').replace(/[\s()-]/g, '')
+    const enrollmentType = squash(req.body.enrollmentType).toUpperCase()
+    if (enrollmentType !== 'NEW') {
+      throw new HttpError(
+        400,
+        'Existing students should log in with the account provided by the school',
+        'enrollmentType'
+      )
+    }
+    const admitType = squash(req.body.admitType).toUpperCase()
+    const applicantType = ADMIT_TYPE_MAP[admitType]
+    const requestedYearLevel = Number(req.body.yearLevel)
+    const yearLevel = applicantType === 'FRESHMAN' ? 1 : requestedYearLevel
+    const rawContactNumber = String(req.body.contactNumber ?? '').trim()
+    const contactNumber = rawContactNumber.replace(/[\s()-]/g, '')
 
-    if (!email || !email.includes('@')) {
-      throw new HttpError(400, 'Enter a valid personal email address')
+    if (!isValidEmail(email)) {
+      throw new HttpError(
+        400,
+        'Enter a valid email address with a properly formatted domain ending',
+        'email'
+      )
     }
-    if (password.length < 6) {
-      throw new HttpError(400, 'Password must be at least 6 characters')
+    if (password.length < 8 || password.length > 64) {
+      throw new HttpError(400, 'Password must be 8 to 64 characters', 'password')
     }
-    const studentType = APPLICANT_TYPE_MAP[applicantType]
-    if (!studentType) {
-      throw new HttpError(400, 'Select an applicant type: Freshman, Transferee, or Shiftee')
+    if (!applicantType) {
+      throw new HttpError(400, 'Select an admit type: New Enrollee (Freshman), Shiftee, or Transferee', 'admitType')
     }
+    const classificationStatus =
+      applicantType === 'FRESHMAN' ? 'PENDING_REVIEW' : 'PENDING_CREDENTIALS'
     if (!CODE.test(programCode)) {
-      throw new HttpError(400, 'Select a valid course')
+      throw new HttpError(400, 'Select a valid course', 'programCode')
     }
     if (!Number.isInteger(yearLevel) || yearLevel < 1 || yearLevel > 6) {
-      throw new HttpError(400, 'Select a valid year level')
+      throw new HttpError(400, 'Select a valid year level', 'yearLevel')
     }
-    if (contactNumber && !/^(\+63|0)\d{9,10}$/.test(contactNumber)) {
-      throw new HttpError(400, 'Enter a valid Philippine contact number, such as 09171234567')
+    if (rawContactNumber && rawContactNumber.length > 18) {
+      throw new HttpError(400, 'Contact number must be 18 characters or fewer, including formatting', 'contactNumber')
+    }
+    if (contactNumber && !/^(09\d{9}|\+639\d{9})$/.test(contactNumber)) {
+      throw new HttpError(400, 'Enter an 11-digit Philippine mobile number, such as 09171234567', 'contactNumber')
+    }
+
+    const nameIndexStatus = await db.collection('systemSettings').doc('studentNameIndex').get()
+    if (!nameIndexStatus.exists || nameIndexStatus.data()?.ready !== true) {
+      throw new HttpError(
+        503,
+        'Registration is temporarily unavailable while student identity checks are prepared. Please try again later.'
+      )
+    }
+
+    nameReservationRef = db
+      .collection('studentNameIndex')
+      .doc(studentNameKey(firstName, middleName, lastName))
+    if (await hasActiveNameReservation(nameReservationRef, getAuth())) {
+      throw new HttpError(
+        409,
+        'A student profile with this first, middle, and last name already exists. Check the name or contact admissions.'
+      )
     }
 
     const progSnap = await db.collection('programs').doc(programCode).get()
     if (!progSnap.exists || (progSnap.data().status || 'ACTIVE') === 'INACTIVE') {
-      throw new HttpError(400, 'Selected course is not available for enrollment')
+      throw new HttpError(400, 'Selected course is not available for enrollment', 'programCode')
+    }
+    const programYears = Number(progSnap.data().years || 4)
+    if (yearLevel > programYears) {
+      throw new HttpError(400, `Year level must be between 1 and ${programYears} for the selected program`, 'yearLevel')
     }
 
     const auth = getAuth()
     createdUser = await auth.createUser({
       email,
       password,
-      displayName: `${firstName} ${lastName}`,
+      displayName: [firstName, middleName, lastName].filter(Boolean).join(' '),
       emailVerified: false,
     })
     await auth.setCustomUserClaims(createdUser.uid, { role: 'student' })
+
+    await db.runTransaction(async (tx) => {
+      const existingName = await tx.get(nameReservationRef)
+      if (existingName.exists) {
+        throw new HttpError(
+          409,
+          'A student profile with this first, middle, and last name already exists. Check the name or contact admissions.'
+        )
+      }
+      tx.create(nameReservationRef, { uid: createdUser.uid, createdAt: new Date() })
+    })
+    nameReserved = true
 
     const year = Number(toPHDate().slice(0, 4))
     const seq = await nextSequence(`enrollments_${year}`)
@@ -259,14 +443,21 @@ router.post('/register', async (req, res) => {
       isPersonalEmailActive: true,
       emailVerified: false,
       lifecycleStatus: 'APPLICANT_PENDING_VERIFICATION',
+      enrollmentType,
+      admitType,
       firstName,
+      middleName,
       lastName,
       programCode,
       programName: progSnap.data().name || programCode,
       applicantType,
-      studentType,
+      studentType: 'PENDING',
+      classificationStatus,
       yearLevel,
       contactNumber,
+      verificationEmailWindowStartedAt: now.getTime(),
+      verificationEmailLastSentAt: now.getTime(),
+      verificationEmailRequestCount: 1,
       status: 'ACTIVE',
       createdAt: now,
       updatedAt: now,
@@ -277,10 +468,27 @@ router.post('/register', async (req, res) => {
       uid: createdUser.uid,
       enrollmentNumber,
       enrollmentDeadline,
-      studentType,
+      studentType: 'PENDING',
+      classificationStatus,
     })
   } catch (err) {
-    if (createdUser) await getAuth().deleteUser(createdUser.uid).catch(() => {})
+    if (createdUser && nameReserved && nameReservationRef) {
+      try {
+        await db.runTransaction(async (tx) => {
+          const reservation = await tx.get(nameReservationRef)
+          if (reservation.exists && reservation.data().uid === createdUser.uid) {
+            tx.delete(nameReservationRef)
+          }
+        })
+      } catch (cleanupError) {
+        console.error('Could not release student name reservation:', cleanupError)
+      }
+    }
+    if (createdUser) {
+      await getAuth().deleteUser(createdUser.uid).catch((cleanupError) => {
+        console.error('Could not remove incomplete student auth account:', cleanupError)
+      })
+    }
     sendError(res, err, 'Could not complete registration')
   }
 })
@@ -311,6 +519,57 @@ router.post('/me/verify-email-sync', requireRole('student'), async (req, res) =>
     res.json({ ok: true, emailVerified: verified, lifecycleStatus: nextLifecycle })
   } catch (err) {
     sendError(res, err, 'Could not check email verification status')
+  }
+})
+
+router.post('/me/verification-email-request', requireRole('student'), async (req, res) => {
+  try {
+    const ref = db.collection('users').doc(req.user.uid)
+    const now = Date.now()
+    const result = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref)
+      if (!snap.exists) throw new HttpError(404, 'Student record not found')
+      if (snap.data().emailVerified) {
+        throw new HttpError(409, 'This email address is already verified')
+      }
+
+      const data = snap.data()
+      const windowStartedAt = Number(data.verificationEmailWindowStartedAt || 0)
+      const lastSentAt = Number(data.verificationEmailLastSentAt || 0)
+      const currentCount = Number(data.verificationEmailRequestCount || 0)
+      const windowExpired = now - windowStartedAt >= VERIFICATION_EMAIL_WINDOW_MS
+      const requestCount = windowExpired ? 0 : currentCount
+
+      if (lastSentAt && now - lastSentAt < VERIFICATION_EMAIL_COOLDOWN_MS) {
+        return {
+          allowed: false,
+          retryAfterSeconds: Math.ceil((VERIFICATION_EMAIL_COOLDOWN_MS - (now - lastSentAt)) / 1000),
+        }
+      }
+      if (requestCount >= MAX_VERIFICATION_EMAILS_PER_WINDOW) {
+        return {
+          allowed: false,
+          retryAfterSeconds: Math.ceil((VERIFICATION_EMAIL_WINDOW_MS - (now - windowStartedAt)) / 1000),
+        }
+      }
+
+      tx.update(ref, {
+        verificationEmailWindowStartedAt: windowExpired ? now : windowStartedAt,
+        verificationEmailLastSentAt: now,
+        verificationEmailRequestCount: requestCount + 1,
+      })
+      return { allowed: true }
+    })
+
+    if (!result.allowed) {
+      return res.status(429).json({
+        error: 'Please wait before requesting another verification email.',
+        retryAfterSeconds: result.retryAfterSeconds,
+      })
+    }
+    res.json({ ok: true, cooldownSeconds: VERIFICATION_EMAIL_COOLDOWN_MS / 1000 })
+  } catch (err) {
+    sendError(res, err, 'Could not request a verification email')
   }
 })
 
@@ -435,6 +694,19 @@ router.get('/me', requireRole('student'), async (req, res) => {
     }
     const rawProfile = userSnap.data()
     const emailVerified = Boolean(authUser.emailVerified)
+    const verificationWindowStartedAt = Number(rawProfile.verificationEmailWindowStartedAt || 0)
+    const verificationLastSentAt = Number(rawProfile.verificationEmailLastSentAt || 0)
+    const verificationRequestCount = Number(rawProfile.verificationEmailRequestCount || 0)
+    let verificationResendAfterMs = Math.max(
+      0,
+      verificationLastSentAt + VERIFICATION_EMAIL_COOLDOWN_MS - now.getTime()
+    )
+    if (verificationRequestCount >= MAX_VERIFICATION_EMAILS_PER_WINDOW) {
+      verificationResendAfterMs = Math.max(
+        verificationResendAfterMs,
+        verificationWindowStartedAt + VERIFICATION_EMAIL_WINDOW_MS - now.getTime()
+      )
+    }
 
     const currentDoc = periodsSnap.docs[0] || null
     const currentPeriodData = currentDoc ? currentDoc.data() : null
@@ -469,7 +741,7 @@ router.get('/me', requireRole('student'), async (req, res) => {
       ? allEnrollments.filter((e) => e.periodKey === currentPeriod.periodKey)
       : []
     const activeSubjectCodes = new Set(
-      currentEnrollments.filter((e) => e.status !== 'DROPPED').map((e) => e.subjectCode)
+      currentEnrollments.filter((e) => !['DROPPED', 'REJECTED'].includes(e.status)).map((e) => e.subjectCode)
     )
 
     const rawCurrItems =
@@ -587,8 +859,10 @@ router.get('/me', requireRole('student'), async (req, res) => {
         enrollmentDeadline: rawProfile.enrollmentDeadline || null,
         studentNumber: rawProfile.studentNumber || null,
         firstName: rawProfile.firstName || '',
+        middleName: rawProfile.middleName || '',
         lastName: rawProfile.lastName || '',
         email: rawProfile.email || '',
+        verificationResendAfterSeconds: Math.ceil(verificationResendAfterMs / 1000),
         personalEmail: rawProfile.personalEmail || rawProfile.email || '',
         institutionalEmail: rawProfile.institutionalEmail || null,
         isPersonalEmailActive: rawProfile.isPersonalEmailActive !== false,
@@ -601,8 +875,20 @@ router.get('/me', requireRole('student'), async (req, res) => {
               : 'APPLICANT_PENDING_VERIFICATION',
         programCode: rawProfile.programCode || '',
         programName: rawProfile.programName || '',
+        enrollmentType: rawProfile.enrollmentType || '',
+        isNewApplicant:
+          String(rawProfile.enrollmentType || '').toUpperCase() === 'NEW' ||
+          (String(rawProfile.lifecycleStatus || '').startsWith('APPLICANT_') &&
+            ['FRESHMAN', 'TRANSFEREE', 'SHIFTEE'].includes(String(rawProfile.applicantType || '').toUpperCase())),
+        admitType: rawProfile.admitType || '',
         applicantType: rawProfile.applicantType || 'FRESHMAN',
         studentType: rawProfile.studentType || 'REGULAR',
+        classificationStatus: rawProfile.classificationStatus || 'ASSIGNED',
+        academicCreditedUnits: rawProfile.academicCreditedUnits ?? null,
+        academicCredentialsReceived: rawProfile.academicCredentialsReceived === true,
+        documentSubmissionStatus: rawProfile.documentSubmissionStatus || 'NOT_REQUESTED',
+        documentStatuses: rawProfile.documentStatuses || {},
+        followUpDeadlines: rawProfile.followUpDeadlines || {},
         yearLevel: rawProfile.yearLevel || 1,
         contactNumber: rawProfile.contactNumber || '',
       },
@@ -620,6 +906,12 @@ router.get('/me', requireRole('student'), async (req, res) => {
 // Submit selected offerings for final faculty check (enforces current period + isEnrollmentOpen)
 router.post('/me/enroll', requireRole('student'), async (req, res) => {
   try {
+    const uid = req.user.uid
+    const authUser = await getAuth().getUser(uid)
+    if (!authUser.emailVerified) {
+      throw new HttpError(403, 'Verify your email address before enrolling in classes')
+    }
+
     const offeringIds = Array.isArray(req.body.offeringIds)
       ? [...new Set(req.body.offeringIds.map((id) => squash(id)).filter(Boolean))]
       : []
@@ -631,7 +923,6 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
       throw new HttpError(400, 'You can enroll in at most 15 subjects at once')
     }
 
-    const uid = req.user.uid
     const now = new Date()
 
     await db.runTransaction(async (t) => {
@@ -644,6 +935,16 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
         throw new HttpError(404, 'Student profile not found')
       }
       const student = userSnap.data()
+      if (student.studentType !== 'REGULAR' && student.studentType !== 'IRREGULAR') {
+        throw new HttpError(403, 'Your academic classification is pending faculty review')
+      }
+      if (
+        (String(student.enrollmentType || '').toUpperCase() === 'NEW' ||
+          String(student.lifecycleStatus || '').startsWith('APPLICANT_')) &&
+        student.documentSubmissionStatus !== 'RECEIVED'
+      ) {
+        throw new HttpError(403, 'Complete the core document submission review before enrolling in classes')
+      }
 
       const currentDoc = currentPeriodsSnap.docs[0] || null
       if (!currentDoc || !isEnrollmentOpen(currentDoc.data(), now)) {
@@ -684,7 +985,7 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
 
       const activeInPeriod = new Set()
       for (const enr of allEnrollments) {
-        if (enr.periodKey === currentPeriodId && enr.status !== 'DROPPED') {
+        if (enr.periodKey === currentPeriodId && !['DROPPED', 'REJECTED'].includes(enr.status)) {
           activeInPeriod.add(enr.subjectCode)
         }
       }
@@ -728,7 +1029,7 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
           studentUid: uid,
           enrollmentNumber: student.enrollmentNumber || '',
           studentNumber: student.studentNumber || null,
-          studentName: `${student.firstName || ''} ${student.lastName || ''}`.trim(),
+          studentName: [student.firstName, student.middleName, student.lastName].filter(Boolean).join(' '),
           programCode: student.programCode || '',
           studentType: student.studentType || 'REGULAR',
           periodKey: currentPeriodId,

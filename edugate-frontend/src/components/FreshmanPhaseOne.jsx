@@ -3,34 +3,33 @@ import { apiFetch } from '../api'
 import { AppointmentQrBox } from './AppointmentQrBox'
 
 const DEFAULT_DOCS = [
-  { id: 'FORM_138', label: 'Form 138 / Report Card (Original & Copy)' },
-  { id: 'GOOD_MORAL', label: 'Certificate of Good Moral Character' },
-  { id: 'PSA_BIRTH', label: 'PSA Birth Certificate' },
-  { id: 'ID_PHOTOS', label: '2x2 ID Photos (2 pcs)' },
+  { id: 'PSA_BIRTH', label: 'PSA Birth Certificate', category: 'CORE', required: true },
+  { id: 'CHEST_XRAY_MEDICAL', label: 'Chest X-Ray / Medical Certificate', category: 'CORE', required: true },
+  { id: 'FORM_137', label: 'Form 137 / Official Transcript', category: 'FOLLOW_UP', required: false },
 ]
 
 const AUDIT_META = {
   VERIFIED: {
-    badge: 'Phase 2 Verified',
+    badge: 'Core Documents Received',
     badgeCls: 'border-slate-900/15 bg-slate-900 text-white',
     boxCls: 'border-white/85 bg-white/75',
-    title: 'Physical Requirements Verified',
+    title: 'Core Requirements Received',
     summary:
-      'Faculty has verified your Phase 2 physical requirements. You do not need to book another freshman queue slot—proceed with your next enrollment step.',
+      'Faculty has recorded receipt of your core physical requirements. You do not need to request another appointment. Transfer and shiftee applicants still need Form 137 evaluation before classification.',
   },
   PARTIAL_HOLD: {
-    badge: 'Partial Docs / On Hold',
+    badge: 'Document Review In Progress',
     badgeCls: 'border-slate-300/80 bg-white/85 text-slate-900',
     boxCls: 'border-white/85 bg-white/70',
-    title: 'Partial Requirements Recorded (On Hold)',
+    title: 'Some Core Requirements Are Still Needed',
     summary:
       'Faculty recorded a partial document check. Do not re-book or repeat the queue pass flow—follow your updated deadline and faculty instructions.',
   },
   REJECTED: {
-    badge: 'Requirements Not Accepted',
+    badge: 'Requirements Need Attention',
     badgeCls: 'border-slate-900/20 bg-slate-800 text-white',
     boxCls: 'border-white/85 bg-white/70',
-    title: 'Phase 2 Audit Marked Incomplete / Rejected',
+    title: 'Faculty Review Needs Follow-Up',
     summary:
       'Faculty flagged missing or invalid requirements during Phase 2 check-in. Do not repeat the slot booking flow—coordinate directly with faculty or enrollment staff.',
   },
@@ -128,6 +127,7 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
   const [selectedWindowId, setSelectedWindowId] = useState('AM_08_12')
   const [requiredDocs, setRequiredDocs] = useState(DEFAULT_DOCS)
   const [checkedDocs, setCheckedDocs] = useState([])
+  const [toFollowDocIds, setToFollowDocIds] = useState([])
   const [holidayNote, setHolidayNote] = useState(
     'Fixed schedule is 8:00 AM – 12:00 PM and 1:00 PM – 5:00 PM (PHT). Schedules may differ on holidays or campus closures.'
   )
@@ -146,6 +146,7 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
     setLoadingSlots(true)
     try {
       const res = await apiFetch(`/api/students/me/appointment-slots?date=${encodeURIComponent(dateVal)}`)
+      if (res.error) throw new Error(res.error)
       setSlots(res.slots || [])
       if (Array.isArray(res.requiredDocs) && res.requiredDocs.length > 0) {
         setRequiredDocs(res.requiredDocs)
@@ -156,6 +157,12 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
       if (res.appointment?.checkedDocIds?.length) {
         setCheckedDocs(res.appointment.checkedDocIds)
       }
+      setToFollowDocIds(
+        res.appointment?.toFollowDocIds ||
+          Object.entries(res.appointment?.documentStatuses || {})
+            .filter(([, status]) => status === 'TO_FOLLOW')
+            .map(([id]) => id)
+      )
       if (res.appointment?.windowId) {
         setSelectedWindowId(res.appointment.windowId)
       }
@@ -179,7 +186,7 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
     return ['VERIFIED', 'PARTIAL_HOLD', 'REJECTED'].includes(upper) ? upper : ''
   }, [profile, appointment])
 
-  const isPhase2Locked = Boolean(phase2Status)
+  const isPhase2Locked = Boolean(phase2Status) || appointment?.status === 'RECEIVED'
   const auditMeta = phase2Status ? AUDIT_META[phase2Status] : null
 
   const verifiedDocIds = useMemo(() => {
@@ -217,8 +224,19 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
     )
   }
 
+  function toggleToFollow(docId) {
+    if (isPhase2Locked || booking || cancelling) return
+    setToFollowDocIds((prev) =>
+      prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId]
+    )
+  }
+
   const allDocsChecked = useMemo(
-    () => requiredDocs.length > 0 && requiredDocs.every((d) => checkedDocs.includes(d.id)),
+    () =>
+      requiredDocs.some((doc) => doc.category === 'CORE') &&
+      requiredDocs
+        .filter((doc) => doc.category === 'CORE')
+        .every((doc) => checkedDocs.includes(doc.id)),
     [requiredDocs, checkedDocs]
   )
 
@@ -231,7 +249,7 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
       return
     }
     if (!allDocsChecked) {
-      showToast('Check all required admission documents before booking a slot', 'error')
+      showToast('Confirm that you will bring both core requirements before requesting an appointment', 'error')
       return
     }
     setBooking(true)
@@ -242,10 +260,12 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
           date: selectedDate,
           windowId: selectedWindowId,
           checkedDocIds: checkedDocs,
+          toFollowDocIds,
         }),
       })
+      if (res.error) throw new Error(res.error)
       setAppointment(res.appointment)
-      showToast(`Priority queue pass ${res.appointment.queueNumber} generated`, 'success')
+      showToast(`Appointment requested. Queue code: ${res.appointment.queueNumber}`, 'success')
       if (onBooked) await onBooked()
     } catch (err) {
       showToast(err.message || 'Could not generate queue pass', 'error')
@@ -262,7 +282,8 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
     }
     setCancelling(true)
     try {
-      await apiFetch('/api/students/me/appointments', { method: 'DELETE' })
+      const result = await apiFetch('/api/students/me/appointments', { method: 'DELETE' })
+      if (result.error) throw new Error(result.error)
       setAppointment(null)
       showToast('Appointment released. You can pick another slot.', 'info')
       await fetchSlotData(selectedDate)
@@ -278,11 +299,11 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
     <div className="space-y-6">
       {!isPhase2Locked && (
         <div className="rounded-[24px] border border-white/85 bg-white/70 p-4 text-xs text-slate-700 shadow-[0_8px_26px_rgba(15,23,42,0.04)] ring-1 ring-slate-900/5 backdrop-blur-2xl sm:p-5">
-          <div className="font-semibold text-slate-900">Freshman Pre-Enrollment Consultation Required</div>
+          <div className="font-semibold text-slate-900">New Applicant Document Submission Appointment</div>
           <p className="mt-1">
-            Welcome, <strong className="text-slate-900">{profile?.firstName || 'Freshman'}</strong>. Confirm your
-            physical admission requirements below, pick a fixed time slot, and bring your queue pass for faculty
-            verification before official section encoding.
+            Welcome, <strong className="text-slate-900">{profile?.firstName || 'Applicant'}</strong>. Confirm the
+            core documents you will bring, choose a visit slot, and request an appointment. Form 137 can be marked
+            To Follow if it has not been released yet.
           </p>
           <p className="mt-1.5 text-slate-500">
             <strong className="text-slate-700">Schedule Note:</strong> {holidayNote}
@@ -310,9 +331,9 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
 
           <div className="mt-4 grid gap-3 rounded-2xl border border-white/85 bg-white/65 p-4 text-xs shadow-[inset_0_1px_1px_rgba(255,255,255,0.85)] backdrop-blur-xl sm:grid-cols-2">
             <div>
-              <div className="font-semibold text-slate-900">Verified physical documents</div>
+              <div className="font-semibold text-slate-900">Received core documents</div>
               {verifiedDocIds.length === 0 ? (
-                <p className="mt-1 text-slate-500">None marked verified</p>
+                <p className="mt-1 text-slate-500">None marked received</p>
               ) : (
                 <ul className="mt-1.5 list-disc space-y-1 pl-4 text-slate-700">
                   {verifiedDocIds.map((id) => (
@@ -323,7 +344,7 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
             </div>
 
             <div>
-              <div className="font-semibold text-slate-900">Pending / missing documents</div>
+              <div className="font-semibold text-slate-900">Core requirements still needed</div>
               {missingDocIds.length === 0 ? (
                 <p className="mt-1.5 font-medium text-[#007AFF]">All required documents accounted for</p>
               ) : (
@@ -333,6 +354,19 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
                   ))}
                 </ul>
               )}
+            </div>
+            <div className="sm:col-span-2">
+              <div className="font-semibold text-slate-900">Form 137 / Official Transcript</div>
+              <p className="mt-1 text-slate-700">
+                {appointment?.documentStatuses?.FORM_137 === 'RECEIVED'
+                  ? 'Received by Faculty'
+                  : appointment?.documentStatuses?.FORM_137 === 'TO_FOLLOW'
+                    ? 'To Follow / Pending Release'
+                    : 'Not yet recorded as received'}
+                {profile?.followUpDeadlines?.FORM_137
+                  ? ` · Due ${formatDateTimePH(profile.followUpDeadlines.FORM_137)}`
+                  : ''}
+              </p>
             </div>
           </div>
 
@@ -351,12 +385,12 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
         </div>
       )}
 
-      {appointment && appointment.status === 'BOOKED' && !isPhase2Locked && (
+      {appointment && ['BOOKED', 'PENDING'].includes(appointment.status) && !isPhase2Locked && (
         <div className="rounded-[28px] border border-white/85 bg-white/75 p-5 shadow-[0_10px_34px_rgba(15,23,42,0.06)] ring-1 ring-slate-900/5 backdrop-blur-2xl sm:p-6">
           <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
             <div className="space-y-1.5">
               <span className="inline-block rounded-full border border-white/80 bg-white/80 px-3 py-0.5 text-xs font-semibold text-slate-900">
-                Digital Priority Pass Active
+                Document Appointment Pending
               </span>
               <h2 className="text-lg font-semibold tracking-tight text-slate-900">
                 Queue No.: {appointment.queueNumber}
@@ -369,8 +403,8 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
                 {shiftTimer.label}: <strong className={shiftTimer.tone}>{shiftTimer.text}</strong>
               </p>
               <p className="text-xs text-slate-500">
-                Student pass preview only — present this QR code or give your queue code at the Freshman Priority Lane so
-                faculty can verify your live record and physical documents during your shift.
+                Present this QR code or queue code to faculty when you arrive. Your documents remain Pending until
+                staff record receipt.
               </p>
               <div className="pt-2">
                 <button
@@ -398,14 +432,15 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
       {!isPhase2Locked && (
         <form onSubmit={handleBookPass} className="grid gap-6 md:grid-cols-2">
           <div className="rounded-[24px] border border-white/85 bg-white/75 p-5 shadow-[0_8px_28px_rgba(15,23,42,0.05)] backdrop-blur-2xl">
-            <h3 className="text-sm font-semibold text-slate-900">1. Admission Requirements Checklist</h3>
+            <h3 className="text-sm font-semibold text-slate-900">1. Requirements to Be Submitted</h3>
             <p className="mt-1 text-xs text-slate-500">
-              Tick every item you will bring physically for faculty verification:
+              Confirm the core requirements you plan to submit. Form 137 may follow when released.
             </p>
 
             <div className="mt-4 space-y-2.5">
               {requiredDocs.map((doc) => {
-                const isChecked = checkedDocs.includes(doc.id)
+                const isCore = doc.category === 'CORE'
+                const isChecked = isCore ? checkedDocs.includes(doc.id) : toFollowDocIds.includes(doc.id)
                 return (
                   <label
                     key={doc.id}
@@ -415,10 +450,13 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
                       type="checkbox"
                       checked={isChecked}
                       disabled={booking || cancelling}
-                      onChange={() => toggleDoc(doc.id)}
+                      onChange={() => (isCore ? toggleDoc(doc.id) : toggleToFollow(doc.id))}
                       className="h-4 w-4 rounded accent-[#007AFF]"
                     />
-                    <span>{doc.label}</span>
+                    <span className="flex-1">{doc.label}</span>
+                    <span className={`text-[10px] font-semibold ${isCore ? 'text-[#007AFF]' : 'text-amber-700'}`}>
+                      {isCore ? 'CORE REQUIREMENT' : isChecked ? 'TO FOLLOW / PENDING RELEASE' : 'SUBMIT WHEN AVAILABLE'}
+                    </span>
                   </label>
                 )
               })}
@@ -482,14 +520,16 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
 
             <button
               type="submit"
-              disabled={booking || cancelling || !allDocsChecked || loadingSlots}
+              disabled={booking || cancelling || !profile?.emailVerified || !allDocsChecked || loadingSlots}
               className="mt-5 w-full rounded-full bg-[#007AFF] px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-600 disabled:opacity-40"
             >
-              {booking
-                ? 'Generating queue pass...'
-                : appointment?.status === 'BOOKED'
-                  ? 'Update queue pass slot'
-                  : 'Generate queue pass'}
+              {!profile?.emailVerified
+                ? 'Verify email to request appointment'
+                : booking
+                ? 'Requesting appointment...'
+                : appointment?.status === 'PENDING'
+                  ? 'Update appointment request'
+                  : 'Request Appointment'}
             </button>
           </div>
         </form>

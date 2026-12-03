@@ -7,11 +7,11 @@ import ConfirmDialog from '../components/ConfirmDialog'
 import { useToast } from '../components/toastContext'
 
 const DEFAULT_DOCS = [
-  { id: 'FORM_138', label: 'Form 138 / Report Card (Original & Copy)' },
-  { id: 'GOOD_MORAL', label: 'Certificate of Good Moral Character' },
-  { id: 'PSA_BIRTH', label: 'PSA Birth Certificate' },
-  { id: 'ID_PHOTOS', label: '2x2 ID Photos (2 pcs)' },
+  { id: 'PSA_BIRTH', label: 'PSA Birth Certificate', category: 'CORE', required: true },
+  { id: 'CHEST_XRAY_MEDICAL', label: 'Chest X-Ray / Medical Certificate', category: 'CORE', required: true },
+  { id: 'FORM_137', label: 'Form 137 / Official Transcript', category: 'FOLLOW_UP', required: false },
 ]
+const CORE_DOC_IDS = DEFAULT_DOCS.filter((doc) => doc.category === 'CORE').map((doc) => doc.id)
 
 const SHIFT_BADGE = {
   ACTIVE_SHIFT: { text: 'Active shift (PHT)', cls: 'bg-ios-blue/10 text-ios-blue' },
@@ -47,8 +47,14 @@ export default function FacultyDashboard() {
 
   const [record, setRecord] = useState(null) // { requiredDocs, shiftStatus, qrMismatch, appointment }
   const [checkedDocs, setCheckedDocs] = useState(new Set())
+  const [toFollowDocIds, setToFollowDocIds] = useState(new Set())
   const [decision, setDecision] = useState('VERIFIED')
   const [newDeadline, setNewDeadline] = useState('')
+  const [followUpDeadline, setFollowUpDeadline] = useState('')
+  const [creditedUnits, setCreditedUnits] = useState('')
+  const [classificationSaving, setClassificationSaving] = useState(false)
+  const [reviewingEnrollmentId, setReviewingEnrollmentId] = useState('')
+  const [loadReviewNotes, setLoadReviewNotes] = useState('')
   const [notes, setNotes] = useState('')
   const [formError, setFormError] = useState('')
   const [saving, setSaving] = useState(false)
@@ -56,29 +62,52 @@ export default function FacultyDashboard() {
 
   const docsList = record?.requiredDocs?.length ? record.requiredDocs : DEFAULT_DOCS
   const appt = record?.appointment || null
+  const savedDocumentStatuses = appt?.documentStatuses || {}
+  const initialReceivedDocs =
+    Object.keys(savedDocumentStatuses).length > 0
+      ? Object.entries(savedDocumentStatuses).filter(([, status]) => status === 'RECEIVED').map(([id]) => id)
+      : appt?.phase2Audit?.receivedDocIds || appt?.phase2Audit?.verifiedDocIds || []
 
-  const initialCheckedKey = JSON.stringify([...(appt?.phase2Audit?.verifiedDocIds || [])].sort())
+  const initialCheckedKey = JSON.stringify([...initialReceivedDocs].sort())
   const currentCheckedKey = JSON.stringify([...checkedDocs].sort())
+  const initialToFollowKey = JSON.stringify([...(appt?.toFollowDocIds || appt?.phase2Audit?.toFollowDocIds || [])].sort())
+  const currentToFollowKey = JSON.stringify([...toFollowDocIds].sort())
   const dirty =
     Boolean(appt) &&
     !saving &&
     (currentCheckedKey !== initialCheckedKey ||
+      currentToFollowKey !== initialToFollowKey ||
       decision !== (appt?.phase2Audit?.decision || 'VERIFIED') ||
       notes.trim() !== (appt?.phase2Audit?.notes || '') ||
-      Boolean(newDeadline))
+      Boolean(newDeadline) ||
+      followUpDeadline !== String(appt?.followUpDeadlines?.FORM_137 || '').slice(0, 10) ||
+      Boolean(loadReviewNotes.trim()) ||
+      creditedUnits !== String(appt?.academicCreditedUnits ?? ''))
 
   function hydrateAuditForm(data) {
     setRecord(data)
-    const existingVerified = data?.appointment?.phase2Audit?.verifiedDocIds
-    const initialIds = Array.isArray(existingVerified)
-      ? existingVerified
-      : Array.isArray(data?.appointment?.checkedDocIds)
-        ? data.appointment.checkedDocIds
-        : []
+    const savedStatuses = data?.appointment?.documentStatuses || {}
+    const existingReceived =
+      data?.appointment?.phase2Audit?.receivedDocIds ||
+      data?.appointment?.phase2Audit?.verifiedDocIds ||
+      data?.appointment?.receivedDocIds
+    const initialIds = Array.isArray(existingReceived)
+      ? existingReceived
+      : Object.entries(savedStatuses).filter(([, status]) => status === 'RECEIVED').map(([id]) => id)
     setCheckedDocs(new Set(initialIds))
+    setToFollowDocIds(
+      new Set(data?.appointment?.toFollowDocIds || data?.appointment?.phase2Audit?.toFollowDocIds || [])
+    )
     setDecision(data?.appointment?.phase2Audit?.decision || 'VERIFIED')
     setNotes(data?.appointment?.phase2Audit?.notes || '')
     setNewDeadline('')
+    setFollowUpDeadline(String(data?.appointment?.followUpDeadlines?.FORM_137 || '').slice(0, 10))
+    setCreditedUnits(
+      data?.appointment?.academicCreditedUnits === null ||
+      data?.appointment?.academicCreditedUnits === undefined
+        ? ''
+        : String(data.appointment.academicCreditedUnits)
+    )
     setFormError('')
   }
 
@@ -88,6 +117,11 @@ export default function FacultyDashboard() {
     setRecord(null)
     setFormError('')
     setNewDeadline('')
+    setFollowUpDeadline('')
+    setCreditedUnits('')
+    setToFollowDocIds(new Set())
+    setCheckedDocs(new Set())
+    setLoadReviewNotes('')
     setNotes('')
   }
 
@@ -121,14 +155,41 @@ export default function FacultyDashboard() {
     if (saving) return
     const next = new Set(checkedDocs)
     if (next.has(docId)) next.delete(docId)
-    else next.add(docId)
+    else {
+      next.add(docId)
+      setToFollowDocIds((current) => {
+        const toFollow = new Set(current)
+        toFollow.delete(docId)
+        return toFollow
+      })
+      if (docId === 'FORM_137') setFollowUpDeadline('')
+    }
     setCheckedDocs(next)
+  }
+
+  function toggleToFollow(docId) {
+    if (saving) return
+    const next = new Set(toFollowDocIds)
+    if (next.has(docId)) next.delete(docId)
+    else {
+      next.add(docId)
+      setCheckedDocs((current) => {
+        const received = new Set(current)
+        received.delete(docId)
+        return received
+      })
+    }
+    if (docId === 'FORM_137' && !next.has(docId)) setFollowUpDeadline('')
+    setToFollowDocIds(next)
   }
 
   function validateAuditForm() {
     if (!appt?.uid) return 'Look up a student code first.'
-    if (decision === 'VERIFIED' && checkedDocs.size < docsList.length) {
-      return 'Check all required physical documents to mark as fully verified, or choose Partial docs — extend deadline.'
+    if (!appt.date || !['PENDING', 'BOOKED', 'RECEIVED'].includes(appt.status)) {
+      return 'A pending document-submission appointment is required before recording receipt.'
+    }
+    if (decision === 'VERIFIED' && CORE_DOC_IDS.some((id) => !checkedDocs.has(id))) {
+      return 'Mark both core requirements as received to set the review to Verified.'
     }
     if (notes.trim().length > 400) {
       return 'Notes must be 400 characters or fewer.'
@@ -157,9 +218,11 @@ export default function FacultyDashboard() {
         method: 'POST',
         body: JSON.stringify({
           decision,
-          verifiedDocIds: [...checkedDocs],
+          receivedDocIds: [...checkedDocs],
+          toFollowDocIds: [...toFollowDocIds],
           notes: notes.trim(),
           newDeadline: newDeadline || undefined,
+          followUpDeadline: followUpDeadline || undefined,
         }),
       }
     )
@@ -177,6 +240,14 @@ export default function FacultyDashboard() {
             appointment: {
               ...prev.appointment,
               status: res.status || prev.appointment.status,
+              documentSubmissionStatus: res.documentSubmissionStatus || prev.appointment.documentSubmissionStatus,
+              documentStatuses: res.documentStatuses || prev.appointment.documentStatuses,
+              followUpDeadlines: res.followUpDeadlines || prev.appointment.followUpDeadlines,
+              toFollowDocIds: res.phase2Audit?.toFollowDocIds || [],
+              academicCredentialsReceived:
+                res.academicCredentialsReceived ?? prev.appointment.academicCredentialsReceived,
+              studentType: res.studentType || prev.appointment.studentType,
+              classificationStatus: res.classificationStatus || prev.appointment.classificationStatus,
               enrollmentDeadline: res.enrollmentDeadline ?? prev.appointment.enrollmentDeadline,
               phase2Audit: res.phase2Audit,
             },
@@ -184,7 +255,80 @@ export default function FacultyDashboard() {
         : prev
     )
     setNewDeadline('')
-    toast.success('Phase 2 physical document audit saved.')
+    setFollowUpDeadline(String(res.followUpDeadlines?.FORM_137 || '').slice(0, 10))
+    toast.success(
+      res.documentSubmissionStatus === 'RECEIVED'
+        ? 'Core document receipt and faculty review saved.'
+        : 'Document review saved; core requirements remain pending.'
+    )
+  }
+
+  async function saveCreditedUnits(e) {
+    e.preventDefault()
+    if (!appt?.uid || classificationSaving) return
+    const units = Number(creditedUnits)
+    if (!Number.isFinite(units) || units < 0 || creditedUnits.trim() === '') {
+      setFormError('Enter a credited-unit total of zero or more.')
+      return
+    }
+
+    setClassificationSaving(true)
+    const res = await apiFetch(
+      '/api/faculty-appointments/students/' + encodeURIComponent(appt.uid) + '/classification',
+      { method: 'POST', body: JSON.stringify({ creditedUnits: units }) }
+    )
+    setClassificationSaving(false)
+    if (res.error) {
+      setFormError(res.error)
+      return
+    }
+    setRecord((prev) =>
+      prev
+        ? {
+            ...prev,
+            appointment: {
+              ...prev.appointment,
+              studentType: res.studentType,
+              classificationStatus: res.classificationStatus,
+              academicCreditedUnits: res.creditedUnits,
+            },
+          }
+        : prev
+    )
+    setFormError('')
+    toast.success(`Assigned ${res.studentType} based on ${res.creditedUnits} credited units.`)
+  }
+
+  async function reviewEnrollment(enrollmentId, reviewDecision) {
+    if (!appt?.uid || reviewingEnrollmentId) return
+    setReviewingEnrollmentId(enrollmentId)
+    const res = await apiFetch(
+      `/api/faculty-appointments/students/${encodeURIComponent(appt.uid)}/enrollments/${encodeURIComponent(enrollmentId)}/review`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ decision: reviewDecision, notes: loadReviewNotes.trim() }),
+      }
+    )
+    setReviewingEnrollmentId('')
+    if (res.error) {
+      setFormError(res.error)
+      return
+    }
+    setRecord((prev) =>
+      prev
+        ? {
+            ...prev,
+            enrollments: (prev.enrollments || []).map((enrollment) =>
+              enrollment.id === enrollmentId
+                ? { ...enrollment, status: res.status, facultyCheckStatus: res.status, facultyReviewNotes: loadReviewNotes.trim() }
+                : enrollment
+            ),
+          }
+        : prev
+    )
+    setLoadReviewNotes('')
+    setFormError('')
+    toast.success(`Class request ${reviewDecision.toLowerCase()}.`)
   }
 
   async function doSignOut() {
@@ -220,7 +364,7 @@ export default function FacultyDashboard() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wide text-muted">APSO University</p>
-          <h1 className="text-2xl font-bold text-ink sm:text-3xl">Faculty Phase 2 Check-In</h1>
+          <h1 className="text-2xl font-bold text-ink sm:text-3xl">Applicant Document & Enrollment Review</h1>
         </div>
         <button
           type="button"
@@ -238,10 +382,10 @@ export default function FacultyDashboard() {
         className="mt-6 rounded-card border border-line bg-white p-4 sm:p-6"
       >
         <label htmlFor="student-code-input" className="block text-sm font-semibold text-ink">
-          Enter student enrollment code or queue code
+          Enter student enrollment number, queue code, UID, or paste a QR payload
         </label>
         <p className="mt-1 text-xs text-muted sm:text-sm">
-          Type or paste the student&apos;s enrollment code (e.g. ENR-2026-0001) or queue code (e.g. Q-20261202-AM-001) to load their registration details.
+          Find a New applicant by enrollment number, appointment queue code, UID, or QR payload.
         </p>
 
         <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -280,7 +424,7 @@ export default function FacultyDashboard() {
         )}
       </form>
 
-      {/* Student Registration Info & Phase 2 Physical Document Audit */}
+      {/* Student Registration Info, Document Receipt, and Faculty Load Review */}
       {appt && (
         <div className="mt-6 space-y-6">
           <section className="rounded-card border border-line bg-white p-4 sm:p-6">
@@ -293,7 +437,8 @@ export default function FacultyDashboard() {
                 <h2 className="mt-0.5 text-xl font-bold text-ink">{appt.studentName}</h2>
                 <p className="text-sm text-muted">
                   {appt.programCode ? `${appt.programCode} · ` : ''}
-                  {appt.applicantType} ({appt.studentType}) · Year {appt.yearLevel}
+                  {appt.admitType || appt.applicantType} ·{' '}
+                  {appt.classificationStatus === 'ASSIGNED' ? appt.studentType : 'Classification pending'} · Year {appt.yearLevel}
                 </p>
               </div>
               <span className={`rounded-full px-3 py-1 text-xs font-semibold ${badge.cls}`}>
@@ -322,41 +467,179 @@ export default function FacultyDashboard() {
               <div>
                 <dt className="text-xs text-muted">Appointment window (PHT)</dt>
                 <dd className="mt-0.5 font-medium text-ink">
-                  {appt.date || appt.windowLabel ? `${appt.date || '—'} · ${appt.windowLabel || appt.windowId || '—'}` : 'Not booked'}
+                  {appt.date || appt.windowLabel ? `${appt.date || '—'} · ${appt.windowLabel || appt.windowId || '—'}` : 'Not requested'}
                 </dd>
               </div>
               <div>
-                <dt className="text-xs text-muted">Current Phase 2 audit status</dt>
+                <dt className="text-xs text-muted">Document-submission status</dt>
                 <dd className="mt-0.5 font-medium text-ink">
-                  {appt.phase2Audit?.decision || 'Pending Phase 2 check'}
+                  {appt.documentSubmissionStatus || 'NOT_REQUESTED'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted">Form 137 follow-up deadline</dt>
+                <dd className="mt-0.5 font-medium text-ink">
+                  {formatDateTimePH(appt.followUpDeadlines?.FORM_137)}
                 </dd>
               </div>
             </dl>
           </section>
 
+          {['TRANSFEREE', 'SHIFTEE'].includes(String(appt.applicantType || '').toUpperCase()) && (
+            <section className="rounded-card border border-line bg-white p-4 sm:p-6">
+              <h3 className="text-lg font-semibold text-ink">Academic classification</h3>
+              {appt.academicCredentialsReceived && appt.documentSubmissionStatus === 'RECEIVED' ? (
+                <form onSubmit={saveCreditedUnits} className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-end">
+                  <label className="flex flex-1 flex-col gap-1.5 text-sm font-medium text-ink">
+                    Credited units after credential evaluation
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={creditedUnits}
+                      disabled={classificationSaving || saving}
+                      onChange={(e) => setCreditedUnits(e.target.value)}
+                      className="rounded-xl bg-surface px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60"
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={classificationSaving || saving}
+                    className="rounded-full bg-ios-blue px-5 py-2.5 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
+                  >
+                    {classificationSaving ? 'Saving...' : 'Assign classification'}
+                  </button>
+                </form>
+              ) : (
+                <p className="mt-2 text-sm text-muted">
+                  Classification is pending until the student’s academic credentials are received.
+                </p>
+              )}
+              {appt.classificationStatus === 'ASSIGNED' && (
+                <p className="mt-3 text-sm text-ink">
+                  Assigned {appt.studentType} with {appt.academicCreditedUnits ?? 0} credited units.
+                </p>
+              )}
+            </section>
+          )}
+
+          {record.enrollments?.length > 0 && (
+            <section className="rounded-card border border-line bg-white p-4 sm:p-6">
+              <h3 className="text-lg font-semibold text-ink">Class load review</h3>
+              <p className="mt-1 text-xs text-muted sm:text-sm">
+                Approve a class request only after the applicant&apos;s core documents and academic classification are complete.
+              </p>
+              {record.enrollments.some((enrollment) => enrollment.status === 'PENDING_FACULTY_CHECK') && (
+                <label className="mt-4 flex flex-col gap-1.5 text-sm font-medium text-ink">
+                  Review note (optional)
+                  <textarea
+                    rows={2}
+                    maxLength={400}
+                    value={loadReviewNotes}
+                    disabled={Boolean(reviewingEnrollmentId)}
+                    onChange={(e) => setLoadReviewNotes(e.target.value)}
+                    className="rounded-xl bg-surface px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60"
+                  />
+                </label>
+              )}
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-line text-[11px] font-semibold uppercase tracking-wide text-muted">
+                    <tr>
+                      <th className="p-3">Subject</th>
+                      <th className="p-3">Section</th>
+                      <th className="p-3">Schedule / Room</th>
+                      <th className="p-3">Status</th>
+                      <th className="p-3">Review</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {record.enrollments.map((enrollment) => (
+                      <tr key={enrollment.id}>
+                        <td className="p-3">
+                          <div className="font-semibold text-ink">{enrollment.subjectCode}</div>
+                          <div className="text-xs text-muted">{enrollment.subjectTitle}</div>
+                        </td>
+                        <td className="p-3">{enrollment.section}</td>
+                        <td className="p-3">
+                          {enrollment.schedule || 'To be announced'}
+                          <div className="text-xs text-muted">{enrollment.room || 'Room TBA'}</div>
+                        </td>
+                        <td className="p-3">{enrollment.status}</td>
+                        <td className="p-3">
+                          {enrollment.status === 'PENDING_FACULTY_CHECK' ? (
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                disabled={Boolean(reviewingEnrollmentId)}
+                                onClick={() => reviewEnrollment(enrollment.id, 'APPROVED')}
+                                className="rounded-full bg-ios-blue px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                              >
+                                {reviewingEnrollmentId === enrollment.id ? 'Saving...' : 'Approve'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={Boolean(reviewingEnrollmentId)}
+                                onClick={() => setConfirmAction({ type: 'reject-enrollment', enrollmentId: enrollment.id })}
+                                className="rounded-full border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 disabled:opacity-50"
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-muted">{enrollment.facultyReviewNotes || '—'}</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
+          {!appt.date || !['PENDING', 'BOOKED', 'RECEIVED'].includes(appt.status) ? (
+            <p className="rounded-card border border-line bg-white p-4 text-sm text-muted sm:p-6">
+              A student must request a document-submission appointment before staff can record physical document receipt.
+            </p>
+          ) : (
           <form onSubmit={handleSaveClick} className="rounded-card border border-line bg-white p-4 sm:p-6">
-            <h3 className="text-lg font-semibold text-ink">Phase 2 Physical Document Checklist</h3>
+            <h3 className="text-lg font-semibold text-ink">Physical Document Receipt</h3>
             <p className="mt-1 text-xs text-muted sm:text-sm">
-              Check each physical requirement presented by the student.
+              Mark core documents Received only after physical verification. Form 137 can remain To Follow / Pending Release.
             </p>
 
             <div className="mt-4 space-y-2.5">
               {docsList.map((doc) => {
                 const isChecked = checkedDocs.has(doc.id)
                 return (
-                  <label
-                    key={doc.id}
-                    className="flex cursor-pointer items-center gap-3 rounded-xl border border-line bg-surface/60 px-3.5 py-3 text-sm hover:bg-surface"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={isChecked}
-                      disabled={saving}
-                      onChange={() => toggleDoc(doc.id)}
-                      className="h-4 w-4 accent-ios-blue"
-                    />
-                    <span className="font-medium text-ink">{doc.label}</span>
-                  </label>
+                  <div key={doc.id} className="rounded-xl border border-line bg-surface/60 px-3.5 py-3 text-sm">
+                    <label className="flex cursor-pointer items-center gap-3">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        disabled={saving}
+                        onChange={() => toggleDoc(doc.id)}
+                        className="h-4 w-4 accent-ios-blue"
+                      />
+                      <span className="flex-1 font-medium text-ink">{doc.label}</span>
+                      <span className="text-[10px] font-semibold text-muted">
+                        {isChecked ? 'RECEIVED' : doc.category === 'CORE' ? 'CORE' : 'FOLLOW-UP'}
+                      </span>
+                    </label>
+                    {doc.category === 'FOLLOW_UP' && (
+                      <label className="mt-2 flex cursor-pointer items-center gap-2 pl-7 text-xs text-amber-800">
+                        <input
+                          type="checkbox"
+                          checked={toFollowDocIds.has(doc.id)}
+                          disabled={saving || isChecked}
+                          onChange={() => toggleToFollow(doc.id)}
+                          className="h-3.5 w-3.5 accent-amber-600"
+                        />
+                        To Follow / Pending Release
+                      </label>
+                    )}
+                  </div>
                 )
               })}
             </div>
@@ -386,6 +669,16 @@ export default function FacultyDashboard() {
                   className="rounded-xl bg-surface px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60"
                 />
               </label>
+              <label className="flex flex-col gap-1.5 text-sm font-medium text-ink">
+                Form 137 follow-up deadline (optional, PHT)
+                <input
+                  type="date"
+                  value={followUpDeadline}
+                  disabled={saving || checkedDocs.has('FORM_137') || !toFollowDocIds.has('FORM_137')}
+                  onChange={(e) => setFollowUpDeadline(e.target.value)}
+                  className="rounded-xl bg-surface px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60"
+                />
+              </label>
             </div>
 
             <label className="mt-4 flex flex-col gap-1.5 text-sm font-medium text-ink">
@@ -396,7 +689,7 @@ export default function FacultyDashboard() {
                 value={notes}
                 disabled={saving}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="Example: Submitted 3 of 4 requirements; remaining document scheduled for Friday."
+                placeholder="Record document condition, follow-up instructions, or review notes."
                 className="rounded-xl bg-surface px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60"
               />
             </label>
@@ -413,20 +706,21 @@ export default function FacultyDashboard() {
                 disabled={saving}
                 className="w-full rounded-full bg-ios-blue px-6 py-2.5 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50 sm:w-auto"
               >
-                {saving ? 'Saving audit...' : 'Save Phase 2 audit'}
+                {saving ? 'Saving review...' : 'Save document review'}
               </button>
             </div>
           </form>
+          )}
         </div>
       )}
 
       {confirmAction?.type === 'save' && (
         <ConfirmDialog
-          title="Save Phase 2 document audit?"
+          title="Save document review?"
           message={
             newDeadline
-              ? `This will record ${checkedDocs.size} of ${docsList.length} verified documents (${decision}) and update the student's deadline to ${newDeadline}.`
-              : `This will record ${checkedDocs.size} of ${docsList.length} verified documents with status ${decision}.`
+              ? `This will save the received and follow-up document statuses, record ${decision}, and update the student's general requirements deadline to ${newDeadline}.`
+              : `This will save the received and follow-up document statuses with review decision ${decision}.`
           }
           confirmLabel={saving ? 'Saving...' : 'Confirm & save'}
           danger={decision === 'REJECTED'}
@@ -437,6 +731,21 @@ export default function FacultyDashboard() {
           onCancel={() => {
             if (!saving) setConfirmAction(null)
           }}
+        />
+      )}
+
+      {confirmAction?.type === 'reject-enrollment' && (
+        <ConfirmDialog
+          title="Reject this class request?"
+          message="The student will need to select and submit another offering. The seat will be released."
+          confirmLabel={reviewingEnrollmentId ? 'Rejecting...' : 'Reject class request'}
+          danger
+          onConfirm={() => {
+            const enrollmentId = confirmAction.enrollmentId
+            setConfirmAction(null)
+            reviewEnrollment(enrollmentId, 'REJECTED')
+          }}
+          onCancel={() => setConfirmAction(null)}
         />
       )}
 

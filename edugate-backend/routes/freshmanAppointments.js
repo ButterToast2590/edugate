@@ -1,4 +1,5 @@
 const express = require('express')
+const { getAuth } = require('firebase-admin/auth')
 const { getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
 
@@ -12,14 +13,24 @@ const FIXED_TIME_WINDOWS = [
 ]
 
 const REQUIRED_FRESHMAN_DOCS = [
-  { id: 'FORM_138', label: 'Form 138 / Report Card (Original & Copy)' },
-  { id: 'GOOD_MORAL', label: 'Certificate of Good Moral Character' },
-  { id: 'PSA_BIRTH', label: 'PSA Birth Certificate' },
-  { id: 'ID_PHOTOS', label: '2x2 ID Photos (2 pcs)' },
+  { id: 'PSA_BIRTH', label: 'PSA Birth Certificate', category: 'CORE', required: true },
+  { id: 'CHEST_XRAY_MEDICAL', label: 'Chest X-Ray / Medical Certificate', category: 'CORE', required: true },
+  { id: 'FORM_137', label: 'Form 137 / Official Transcript', category: 'FOLLOW_UP', required: false },
 ]
+const CORE_DOC_IDS = REQUIRED_FRESHMAN_DOCS.filter((doc) => doc.category === 'CORE').map((doc) => doc.id)
+
+function isNewApplicant(userData) {
+  return (
+    String(userData.enrollmentType || '').toUpperCase() === 'NEW' ||
+    String(userData.lifecycleStatus || '').startsWith('APPLICANT_')
+  )
+}
 
 function isValidDateYMD(dateStr) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || '').trim())
+  const value = String(dateStr || '').trim()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const parsed = new Date(`${value}T00:00:00.000Z`)
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
 }
 
 function getManilaTodayYMD() {
@@ -45,6 +56,10 @@ router.get('/me/appointment-slots', requireRole('student'), async (req, res) => 
   try {
     const uid = req.user.uid
     const dateStr = isValidDateYMD(req.query.date) ? String(req.query.date).trim() : getManilaTodayYMD()
+    const userSnap = await db.collection('users').doc(uid).get()
+    if (!userSnap.exists || !isNewApplicant(userSnap.data())) {
+      return res.status(403).json({ error: 'Document appointments are available to new applicants only' })
+    }
 
     const slotSnaps = await Promise.all(
       FIXED_TIME_WINDOWS.map((w) => db.collection('appointmentSlots').doc(slotDocId(dateStr, w.id)).get())
@@ -70,8 +85,7 @@ router.get('/me/appointment-slots', requireRole('student'), async (req, res) => 
     })
 
     const apptSnap = await db.collection('freshmanAppointments').doc(uid).get()
-    const appointment =
-      apptSnap.exists && apptSnap.data().status !== 'CANCELLED' ? apptSnap.data() : null
+    const appointment = apptSnap.exists && apptSnap.data().status !== 'CANCELLED' ? apptSnap.data() : null
 
     return res.json({
       date: dateStr,
@@ -88,11 +102,15 @@ router.get('/me/appointment-slots', requireRole('student'), async (req, res) => 
   }
 })
 
-// Book or update a fixed slot after all required freshman documents are checked
+// Request or update a fixed document-submission appointment after confirming core requirements
 router.post('/me/appointments', requireRole('student'), async (req, res) => {
   try {
     const uid = req.user.uid
-    const { date, windowId, checkedDocIds } = req.body || {}
+    const authUser = await getAuth().getUser(uid)
+    if (!authUser.emailVerified) {
+      return res.status(403).json({ error: 'Verify your email address before requesting an appointment' })
+    }
+    const { date, windowId, checkedDocIds, toFollowDocIds } = req.body || {}
 
     if (!isValidDateYMD(date)) {
       return res.status(400).json({ error: 'Please choose a valid appointment date' })
@@ -106,13 +124,24 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
       return res.status(400).json({ error: 'Invalid time slot selected' })
     }
 
-    const checkedSet = new Set(Array.isArray(checkedDocIds) ? checkedDocIds : [])
-    const missingDocs = REQUIRED_FRESHMAN_DOCS.filter((d) => !checkedSet.has(d.id))
+    const checkedSet = new Set(
+      Array.isArray(checkedDocIds)
+        ? checkedDocIds.map(String).filter((id) => CORE_DOC_IDS.includes(id))
+        : []
+    )
+    const missingDocs = REQUIRED_FRESHMAN_DOCS.filter(
+      (doc) => doc.category === 'CORE' && !checkedSet.has(doc.id)
+    )
     if (missingDocs.length > 0) {
       return res.status(400).json({
-        error: `Please confirm all required items first: ${missingDocs.map((d) => d.label).join(', ')}`,
+        error: `Confirm that you will bring each core requirement: ${missingDocs.map((d) => d.label).join(', ')}`,
       })
     }
+    const toFollowSet = new Set(
+      Array.isArray(toFollowDocIds)
+        ? toFollowDocIds.map(String).filter((id) => REQUIRED_FRESHMAN_DOCS.some((doc) => doc.id === id && doc.category === 'FOLLOW_UP'))
+        : []
+    )
 
     const userRef = db.collection('users').doc(uid)
     const apptRef = db.collection('freshmanAppointments').doc(uid)
@@ -129,14 +158,23 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
         throw new Error('USER_NOT_FOUND')
       }
       const userData = userSnap.data()
-      if (String(userData.applicantType || '').toUpperCase() !== 'FRESHMAN') {
-        throw new Error('NOT_FRESHMAN')
+      if (!isNewApplicant(userData)) {
+        throw new Error('NOT_NEW_APPLICANT')
       }
 
       const prevAppt =
-        existingApptSnap.exists && existingApptSnap.data().status === 'BOOKED'
+        existingApptSnap.exists && ['BOOKED', 'PENDING'].includes(existingApptSnap.data().status)
           ? existingApptSnap.data()
           : null
+      if (
+        existingApptSnap.exists &&
+        !['BOOKED', 'PENDING', 'CANCELLED'].includes(existingApptSnap.data().status)
+      ) {
+        throw new Error('APPOINTMENT_LOCKED')
+      }
+      if (existingApptSnap.exists && existingApptSnap.data().phase2Audit) {
+        throw new Error('APPOINTMENT_LOCKED')
+      }
       const sameSlotAsBefore =
         prevAppt && prevAppt.date === date && prevAppt.windowId === win.id
 
@@ -167,10 +205,19 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
               nextBooked
             ).padStart(3, '0')}`
       const now = new Date()
+      const documentStatuses = Object.fromEntries(
+        REQUIRED_FRESHMAN_DOCS.map((doc) => [
+          doc.id,
+          toFollowSet.has(doc.id) ? 'TO_FOLLOW' : 'PENDING',
+        ])
+      )
 
       const payload = {
         uid,
-        studentName: `${userData.firstName || ''} ${userData.lastName || ''}`.trim() || req.user.email || uid,
+        studentName:
+          [userData.firstName, userData.middleName, userData.lastName].filter(Boolean).join(' ') ||
+          req.user.email ||
+          uid,
         email: userData.email || req.user.email || '',
         date,
         windowId: win.id,
@@ -179,6 +226,7 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
         endAt: buildSlotISO(date, win.endHour),
         gracePeriodMinutes: 20,
         queueNumber,
+        purpose: 'DOCUMENT_SUBMISSION',
         qrPayload: JSON.stringify({
           queueNumber,
           uid,
@@ -186,7 +234,10 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
           windowId: win.id,
         }),
         checkedDocIds: Array.from(checkedSet),
-        status: 'BOOKED',
+        toFollowDocIds: Array.from(toFollowSet),
+        documentStatuses,
+        documentSubmissionStatus: 'PENDING',
+        status: 'PENDING',
         updatedAt: now,
         createdAt: prevAppt?.createdAt || now,
       }
@@ -208,6 +259,8 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
         userRef,
         {
           freshmanRequirementsConfirmed: true,
+          documentSubmissionStatus: 'PENDING',
+          documentStatuses,
           freshmanQueueNumber: queueNumber,
           freshmanAppointmentDate: date,
           freshmanAppointmentWindow: win.label,
@@ -222,8 +275,11 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
     return res.status(201).json({ ok: true, appointment: savedAppointment })
   } catch (err) {
     if (err.message === 'USER_NOT_FOUND') return res.status(404).json({ error: 'Student profile not found' })
-    if (err.message === 'NOT_FRESHMAN') {
-      return res.status(400).json({ error: 'Appointment slots are for freshmen only' })
+    if (err.message === 'NOT_NEW_APPLICANT') {
+      return res.status(403).json({ error: 'Document appointments are available to new applicants only' })
+    }
+    if (err.message === 'APPOINTMENT_LOCKED') {
+      return res.status(409).json({ error: 'This appointment is locked because staff have already reviewed the submitted documents' })
     }
     if (err.message === 'SLOT_FULL') {
       return res.status(409).json({ error: 'That time slot just reached full capacity. Pick another slot.' })
@@ -242,7 +298,13 @@ router.delete('/me/appointments', requireRole('student'), async (req, res) => {
 
     await db.runTransaction(async (tx) => {
       const apptSnap = await tx.get(apptRef)
-      if (!apptSnap.exists || apptSnap.data().status !== 'BOOKED') return
+      if (!apptSnap.exists || apptSnap.data().status === 'CANCELLED') return
+      if (
+        apptSnap.data().phase2Audit ||
+        !['BOOKED', 'PENDING'].includes(apptSnap.data().status)
+      ) {
+        throw new Error('APPOINTMENT_LOCKED')
+      }
 
       const appt = apptSnap.data()
       if (appt.date && appt.windowId) {
@@ -257,13 +319,21 @@ router.delete('/me/appointments', requireRole('student'), async (req, res) => {
       tx.update(apptRef, { status: 'CANCELLED', cancelledAt: new Date() })
       tx.set(
         userRef,
-        { freshmanQueueNumber: '', freshmanAppointmentDate: '', freshmanAppointmentWindow: '' },
+        {
+          freshmanQueueNumber: '',
+          freshmanAppointmentDate: '',
+          freshmanAppointmentWindow: '',
+          documentSubmissionStatus: 'NOT_REQUESTED',
+        },
         { merge: true }
       )
     })
 
     return res.json({ ok: true })
   } catch (err) {
+    if (err.message === 'APPOINTMENT_LOCKED') {
+      return res.status(409).json({ error: 'This appointment is locked because staff have already reviewed the submitted documents' })
+    }
     console.error('DELETE /api/students/me/appointments error:', err)
     return res.status(500).json({ error: 'Could not cancel appointment' })
   }
