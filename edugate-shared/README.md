@@ -38,6 +38,8 @@ Course/catalog helpers are also exported for both module systems:
 versioned course codes; `findCurriculumByCourseCode` resolves exact, case-
 insensitive, or unique family matches; `filterAndGroupSubjects`,
 `filterAndGroupOfferings`, and `groupCurriculumPlacements` share the Admin and
-backend course/year/semester grouping rules.
+backend course/year/semester grouping rules. Schedule helpers validate
+structured slots, produce legacy display summaries, and identify overlapping
+room, instructor, or section reservations within one academic period.
 
 Run `npm run check` in this directory to verify the shared contract.

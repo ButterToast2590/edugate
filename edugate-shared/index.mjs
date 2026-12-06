@@ -10,4 +10,11 @@ export const findOfferingCourseMapping = shared.findOfferingCourseMapping
 export const groupCurriculumPlacements = shared.groupCurriculumPlacements
 export const filterAndGroupSubjects = shared.filterAndGroupSubjects
 export const filterAndGroupOfferings = shared.filterAndGroupOfferings
+export const SCHEDULE_DAYS = shared.SCHEDULE_DAYS
+export const normalizeScheduleDay = shared.normalizeScheduleDay
+export const readScheduleSlots = shared.readScheduleSlots
+export const formatScheduleSummary = shared.formatScheduleSummary
+export const formatRoomSummary = shared.formatRoomSummary
+export const findScheduleConflict = shared.findScheduleConflict
+export const readRequiredInstructor = shared.readRequiredInstructor
 export default shared

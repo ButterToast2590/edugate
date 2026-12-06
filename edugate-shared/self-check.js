@@ -94,6 +94,120 @@ assert.strictEqual(
   'BSCPE-101'
 )
 
+const structuredScheduleSlots = shared.readScheduleSlots([
+  { day: 'Mon', startTime: '08:00', endTime: '09:30', room: 'COM-101' },
+  { day: 'Saturday', startTime: '10:00', endTime: '11:00', room: 'COM-101' },
+])
+assert.deepStrictEqual(structuredScheduleSlots[0], {
+  day: 'Monday',
+  startTime: '08:00',
+  endTime: '09:30',
+  room: 'COM-101',
+})
+assert.strictEqual(
+  shared.formatScheduleSummary(structuredScheduleSlots),
+  'Mon 08:00-09:30; Sat 10:00-11:00'
+)
+assert.strictEqual(shared.formatRoomSummary(structuredScheduleSlots), 'COM-101')
+throwsMessage(
+  () => shared.readScheduleSlots([], { required: true }),
+  shared.MESSAGES.scheduleRequired,
+  'scheduleSlots'
+)
+throwsMessage(
+  () => shared.readScheduleSlots([{ day: 'Monday', startTime: '08:00', endTime: '09:30' }]),
+  shared.MESSAGES.scheduleRoomRequired,
+  'scheduleSlots'
+)
+assert.strictEqual(shared.readRequiredInstructor('Ana Santos'), 'Ana Santos')
+throwsMessage(
+  () => shared.readRequiredInstructor('  '),
+  shared.MESSAGES.instructorRequired,
+  'instructor'
+)
+throwsMessage(
+  () =>
+    shared.readScheduleSlots([
+      { day: 'Monday', startTime: '08:00', endTime: '09:30', room: 'COM-101' },
+      { day: 'Monday', startTime: '09:00', endTime: '10:00', room: 'COM-101' },
+    ]),
+  shared.MESSAGES.scheduleOverlap,
+  'scheduleSlots'
+)
+
+const candidateOffering = {
+  id: 'candidate',
+  periodKey: '2026-2027-S1',
+  section: 'BSIT-101',
+  instructor: 'Ana Santos',
+  instructorUid: 'faculty-1',
+  scheduleSlots: [
+    { day: 'Monday', startTime: '08:00', endTime: '09:30', room: 'COM-101' },
+  ],
+}
+const roomConflict = shared.findScheduleConflict(candidateOffering, [
+  {
+    id: 'room-conflict',
+    periodKey: '2026-2027-S1',
+    subjectCode: 'IT102',
+    section: 'BSIT-102',
+    instructor: 'Ben Cruz',
+    instructorUid: 'faculty-2',
+    scheduleSlots: [
+      { day: 'Monday', startTime: '09:00', endTime: '10:00', room: 'COM-101' },
+    ],
+  },
+])
+assert.strictEqual(roomConflict.resourceType, 'room')
+assert.strictEqual(roomConflict.conflictingOffering.subjectCode, 'IT102')
+assert.strictEqual(
+  shared.findScheduleConflict(candidateOffering, [
+    {
+      id: 'instructor-conflict',
+      periodKey: '2026-2027-S1',
+      subjectCode: 'IT103',
+      section: 'BSIT-103',
+      instructor: 'Ana Santos',
+      instructorUid: 'faculty-1',
+      scheduleSlots: [
+        { day: 'Monday', startTime: '08:30', endTime: '09:00', room: 'COM-102' },
+      ],
+    },
+  ]).resourceType,
+  'instructor'
+)
+assert.strictEqual(
+  shared.findScheduleConflict(candidateOffering, [
+    {
+      id: 'section-conflict',
+      periodKey: '2026-2027-S1',
+      subjectCode: 'IT104',
+      section: 'BSIT-101',
+      instructor: 'Ben Cruz',
+      instructorUid: 'faculty-2',
+      scheduleSlots: [
+        { day: 'Monday', startTime: '08:30', endTime: '09:00', room: 'COM-102' },
+      ],
+    },
+  ]).resourceType,
+  'section'
+)
+assert.strictEqual(
+  shared.findScheduleConflict(candidateOffering, [
+    {
+      id: 'different-period',
+      periodKey: '2026-2027-S2',
+      section: 'BSIT-101',
+      instructor: 'Ana Santos',
+      instructorUid: 'faculty-1',
+      scheduleSlots: [
+        { day: 'Monday', startTime: '08:30', endTime: '09:00', room: 'COM-101' },
+      ],
+    },
+  ]),
+  null
+)
+
 assert.strictEqual(shared.readFirstName('  Ana  Maria '), 'Ana Maria')
 throwsMessage(
   () => shared.readFirstName('A1'),

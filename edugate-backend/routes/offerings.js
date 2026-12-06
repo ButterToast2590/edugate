@@ -8,10 +8,15 @@ const {
   readSubjectCode,
   readSection,
   readInstructor,
+  readRequiredInstructor,
   readSchedule,
   readRoom,
   readMaxSlots,
   normalizeStatus,
+  readScheduleSlots,
+  formatScheduleSummary,
+  formatRoomSummary,
+  findScheduleConflict,
 } = require('edugate-shared')
 
 const router = express.Router()
@@ -59,16 +64,114 @@ function readOfferingPayload(body, { requireSubjectAndSection = true } = {}) {
     out.section = section
   }
 
-  const instructor = readInstructor(body.instructor)
-  const schedule = readSchedule(body.schedule)
-  const room = readRoom(body.room)
+  if (requireSubjectAndSection || Object.prototype.hasOwnProperty.call(body, 'instructor')) {
+    out.instructor = readInstructor(body.instructor)
+  }
+  if (requireSubjectAndSection || Object.prototype.hasOwnProperty.call(body, 'instructorUid')) {
+    out.instructorUid = readInstructorUid(body.instructorUid)
+  }
   const maxSlots = readMaxSlots(body.maxSlots)
 
-  out.instructor = instructor
-  out.schedule = schedule
-  out.room = room
+  const hasScheduleSlots = Object.prototype.hasOwnProperty.call(body, 'scheduleSlots')
+  if (requireSubjectAndSection || hasScheduleSlots) {
+    out.scheduleSlots = readScheduleSlots(
+      hasScheduleSlots ? body.scheduleSlots : [],
+      { required: requireSubjectAndSection }
+    )
+    out.schedule = formatScheduleSummary(out.scheduleSlots)
+    out.room = formatRoomSummary(out.scheduleSlots)
+  } else {
+    if (Object.prototype.hasOwnProperty.call(body, 'schedule')) {
+      out.schedule = readSchedule(body.schedule)
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'room')) {
+      out.room = readRoom(body.room)
+    }
+  }
+
   out.maxSlots = maxSlots
   return out
+}
+
+function readInstructorUid(value) {
+  const instructorUid = String(value ?? '').trim()
+  if (instructorUid.length > 128 || instructorUid.includes('/')) {
+    throw new HttpError(400, 'Select a valid faculty member', 'instructor')
+  }
+  return instructorUid
+}
+
+async function resolveInstructor(t, db, payload) {
+  if (!payload.instructorUid) {
+    return { instructor: payload.instructor, instructorUid: '' }
+  }
+
+  const facultySnapshot = await t.get(db.collection('users').doc(payload.instructorUid))
+  if (!facultySnapshot.exists || facultySnapshot.data().role !== 'faculty') {
+    throw new HttpError(404, 'Selected faculty member not found', 'instructor')
+  }
+  const faculty = facultySnapshot.data()
+  if (normalizeStatus(faculty.status) === 'INACTIVE') {
+    throw new HttpError(400, 'Only active faculty members can be assigned as instructors', 'instructor')
+  }
+
+  const facultyName = [faculty.firstName, faculty.lastName].filter(Boolean).join(' ')
+  return {
+    instructor: readInstructor(facultyName || faculty.email || payload.instructor),
+    instructorUid: payload.instructorUid,
+  }
+}
+
+async function assertRoomsExist(t, db, scheduleSlots) {
+  const selectedRoomCodes = [...new Set(scheduleSlots.map((slot) => slot.room))]
+  await Promise.all(
+    selectedRoomCodes.map(async (roomCode) => {
+      const [roomDocument, roomCodeMatches] = await Promise.all([
+        t.get(db.collection('rooms').doc(roomCode)),
+        t.get(db.collection('rooms').where('room_code', '==', roomCode).limit(1)),
+      ])
+      const documentRoomCode = roomDocument.exists
+        ? String(roomDocument.data().room_code ?? '').trim() || roomDocument.id
+        : ''
+      const roomExists =
+        documentRoomCode === roomCode ||
+        roomCodeMatches.docs.some(
+          (document) => String(document.data().room_code ?? '').trim() === roomCode
+        )
+      if (!roomExists) {
+        throw new HttpError(400, 'Choose a room from the available room list', 'scheduleSlots')
+      }
+    })
+  )
+}
+
+function recordsFromSnapshot(snapshot) {
+  return snapshot.docs.map((document) => ({ ...document.data(), id: document.id }))
+}
+
+function scheduleConflictMessage(conflict) {
+  const conflictingOffering = conflict.conflictingOffering
+  const resourceLabel =
+    conflict.resourceType === 'room'
+      ? 'Room ' + conflict.resourceLabel
+      : conflict.resourceType === 'instructor'
+        ? 'Instructor ' + conflict.resourceLabel
+        : 'Section ' + conflict.resourceLabel
+  return (
+    'Schedule conflict: ' +
+    resourceLabel +
+    ' overlaps ' +
+    (conflictingOffering.subjectCode || 'another offering') +
+    ' (' +
+    conflictingOffering.section +
+    ') on ' +
+    conflict.day +
+    ' from ' +
+    conflict.startTime +
+    ' to ' +
+    conflict.endTime +
+    '.'
+  )
 }
 
 function docIdFor(periodKey, subjectCode, section) {
@@ -100,6 +203,7 @@ router.get('/', requireRole('admin', 'faculty', 'cashier', 'student'), async (re
         units: s?.units ?? 0,
         section: o.section,
         instructor: o.instructor || '',
+        instructorUid: o.instructorUid || '',
         schedule: o.schedule || '',
         room: o.room || '',
         scheduleSlots: Array.isArray(o.scheduleSlots) ? o.scheduleSlots : [],
@@ -128,12 +232,19 @@ router.post('/', requireRole('admin'), async (req, res) => {
     await db.runTransaction(async (t) => {
       const subjRef = db.collection('subjects').doc(payload.subjectCode)
       const offRef = db.collection('offerings').doc(docId)
+      const periodOfferingsQuery = db
+        .collection('offerings')
+        .where('periodKey', '==', payload.periodKey)
 
-      const [period, subjSnap, offSnap] = await Promise.all([
+      const [period, subjSnap, offSnap, selectedInstructor, existingOfferings] = await Promise.all([
         readPeriod(t, db, payload.periodKey),
         t.get(subjRef),
         t.get(offRef),
+        resolveInstructor(t, db, payload),
+        t.get(periodOfferingsQuery),
       ])
+      await assertRoomsExist(t, db, payload.scheduleSlots)
+      readRequiredInstructor(selectedInstructor.instructor)
 
       if (!period) throw new HttpError(404, 'Academic period not found')
       assertEditable(period)
@@ -150,9 +261,21 @@ router.post('/', requireRole('admin'), async (req, res) => {
         )
       }
 
+      const conflict = findScheduleConflict(
+        {
+          ...payload,
+          ...selectedInstructor,
+          id: docId,
+          periodKey: payload.periodKey,
+        },
+        recordsFromSnapshot(existingOfferings)
+      )
+      if (conflict) throw new HttpError(409, scheduleConflictMessage(conflict))
+
       const now = new Date()
       t.create(offRef, {
         ...payload,
+        ...selectedInstructor,
         periodLabel: labelOf(period),
         enrolledCount: 0,
         status: 'OPEN',
@@ -179,7 +302,27 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
       if (!snap.exists) throw new HttpError(404, 'Offering not found')
 
       const current = snap.data()
-      assertEditable(await readPeriod(t, db, current.periodKey))
+      const scheduleSlots = readScheduleSlots(
+        payload.scheduleSlots !== undefined
+          ? payload.scheduleSlots
+          : current.scheduleSlots || [],
+        { required: true }
+      )
+      const instructorPayload = {
+        instructor: payload.instructor ?? current.instructor ?? '',
+        instructorUid:
+          payload.instructorUid !== undefined
+            ? payload.instructorUid
+            : payload.instructor !== undefined
+              ? ''
+              : current.instructorUid ?? '',
+      }
+      const [period, selectedInstructor] = await Promise.all([
+        readPeriod(t, db, current.periodKey),
+        resolveInstructor(t, db, instructorPayload),
+      ])
+      readRequiredInstructor(selectedInstructor.instructor)
+      assertEditable(period)
 
       const enrolled = current.enrolledCount ?? 0
       if (payload.maxSlots < enrolled) {
@@ -189,7 +332,43 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
         )
       }
 
-      t.update(ref, { ...payload, updatedAt: new Date() })
+      await assertRoomsExist(t, db, scheduleSlots)
+      if (
+        payload.scheduleSlots !== undefined ||
+        payload.instructor !== undefined ||
+        payload.instructorUid !== undefined
+      ) {
+        const periodOfferings = await t.get(
+          db.collection('offerings').where('periodKey', '==', current.periodKey)
+        )
+        const conflict = findScheduleConflict(
+          {
+            ...current,
+            ...payload,
+            ...selectedInstructor,
+            scheduleSlots,
+            id,
+            periodKey: current.periodKey,
+          },
+          recordsFromSnapshot(periodOfferings)
+        )
+        if (conflict) throw new HttpError(409, scheduleConflictMessage(conflict))
+      }
+
+      const update = {
+        maxSlots: payload.maxSlots,
+        ...selectedInstructor,
+        updatedAt: new Date(),
+      }
+      if (payload.scheduleSlots !== undefined) {
+        update.scheduleSlots = payload.scheduleSlots
+        update.schedule = payload.schedule
+        update.room = payload.room
+      } else {
+        if (payload.schedule !== undefined) update.schedule = payload.schedule
+        if (payload.room !== undefined) update.room = payload.room
+      }
+      t.update(ref, update)
     })
 
     res.json({ ok: true })

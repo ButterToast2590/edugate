@@ -3,10 +3,15 @@ import { apiFetch } from '../api'
 import ConfirmDialog from './ConfirmDialog'
 import Drawer from './Drawer'
 import { useToast } from './toastContext'
-import shared, { filterAndGroupOfferings } from 'edugate-shared'
+import shared, {
+  filterAndGroupOfferings,
+  normalizeScheduleDay,
+  readScheduleSlots,
+  SCHEDULE_DAYS,
+} from 'edugate-shared'
 import { normalizeStatus } from '../lib/status'
 
-const { cleanCode } = shared
+const { cleanCode, MESSAGES } = shared
 const semesterText = { 1: '1st semester', 2: '2nd semester', 3: 'Summer' }
 
 function periodKeyOf(p, idx) {
@@ -29,9 +34,28 @@ const emptyForm = {
   subjectCode: '',
   section: '',
   instructor: '',
-  schedule: '',
-  room: '',
+  instructorUid: '',
+  instructorMode: 'none',
+  scheduleSlots: [],
   maxSlots: '40',
+}
+
+function facultyDisplayName(facultyMember) {
+  return [facultyMember.firstName, facultyMember.lastName].filter(Boolean).join(' ') || facultyMember.email
+}
+
+function normalizedName(value) {
+  return String(value || '').trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+function roomOptionLabel(room) {
+  const roomContext = [
+    room.floor ? 'Floor ' + room.floor : '',
+    room.roomType,
+  ].filter(Boolean)
+  return roomContext.length > 0
+    ? room.roomCode + ' · ' + roomContext.join(' · ')
+    : room.roomCode
 }
 
 export default function OfferingsManager() {
@@ -40,6 +64,8 @@ export default function OfferingsManager() {
   const [selectedPeriodKey, setSelectedPeriodKey] = useState('')
   const [subjects, setSubjects] = useState([])
   const [programs, setPrograms] = useState([])
+  const [facultyMembers, setFacultyMembers] = useState([])
+  const [rooms, setRooms] = useState([])
   const [curriculumPlacements, setCurriculumPlacements] = useState([])
   const [selectedCourseCode, setSelectedCourseCode] = useState('ALL')
   const [curriculumCourse, setCurriculumCourse] = useState('')
@@ -56,6 +82,7 @@ export default function OfferingsManager() {
   const [form, setForm] = useState(emptyForm)
   const [formError, setFormError] = useState('')
   const [fieldErrors, setFieldErrors] = useState({})
+  const [scheduleSlotsEdited, setScheduleSlotsEdited] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState(null)
 
   const loadBase = useCallback(async () => {
@@ -63,11 +90,13 @@ export default function OfferingsManager() {
     setBaseReady(false)
     setLoadError('')
     try {
-      const [periodData, subjectData, programData, curriculumData] = await Promise.all([
+      const [periodData, subjectData, programData, curriculumData, facultyData, roomData] = await Promise.all([
         apiFetch('/api/academic-periods'),
         apiFetch('/api/subjects'),
         apiFetch('/api/programs'),
         apiFetch('/api/curricula'),
+        apiFetch('/api/faculty'),
+        apiFetch('/api/rooms'),
       ])
 
       if (!Array.isArray(subjectData)) {
@@ -80,6 +109,14 @@ export default function OfferingsManager() {
       }
       if (!Array.isArray(curriculumData)) {
         setLoadError(curriculumData?.error || 'Could not load course curricula')
+        return
+      }
+      if (!Array.isArray(facultyData)) {
+        setLoadError(facultyData?.error || 'Could not load faculty for offerings')
+        return
+      }
+      if (!Array.isArray(roomData)) {
+        setLoadError(roomData?.error || 'Could not load rooms for offerings')
         return
       }
 
@@ -104,6 +141,13 @@ export default function OfferingsManager() {
       setPrograms(
         programData.map((program) => ({ ...program, status: normalizeStatus(program.status) }))
       )
+      setFacultyMembers(
+        facultyData.map((facultyMember) => ({
+          ...facultyMember,
+          status: normalizeStatus(facultyMember.status),
+        }))
+      )
+      setRooms(roomData)
       setCurriculumPlacements(placements)
       setPeriods(list)
       const current =
@@ -162,6 +206,10 @@ export default function OfferingsManager() {
     () => subjects.filter((subject) => subject.status !== 'INACTIVE'),
     [subjects]
   )
+  const activeFacultyMembers = useMemo(
+    () => facultyMembers.filter((facultyMember) => facultyMember.status === 'ACTIVE'),
+    [facultyMembers]
+  )
   const curriculumItems = useMemo(
     () =>
       curriculumCourse
@@ -188,19 +236,41 @@ export default function OfferingsManager() {
   )
 
   function openDrawer(offering) {
+    const selectedFaculty = offering
+      ? activeFacultyMembers.find(
+          (facultyMember) => facultyMember.uid === offering.instructorUid
+        ) ||
+        activeFacultyMembers.find(
+          (facultyMember) =>
+            normalizedName(facultyDisplayName(facultyMember)) === normalizedName(offering.instructor)
+        )
+      : null
     const initial = offering
       ? {
           subjectCode: offering.subjectCode,
           section: offering.section,
-          instructor: offering.instructor || '',
-          schedule: offering.schedule || '',
-          room: offering.room || '',
+          instructor: selectedFaculty
+            ? facultyDisplayName(selectedFaculty)
+            : offering.instructor || '',
+          instructorUid: selectedFaculty?.uid || '',
+          instructorMode: selectedFaculty ? 'faculty' : offering.instructor ? 'other' : 'none',
+          scheduleSlots: Array.isArray(offering.scheduleSlots)
+            ? offering.scheduleSlots
+                .filter((slot) => slot && typeof slot === 'object')
+                .map((slot) => ({
+                  day: normalizeScheduleDay(slot.day),
+                  startTime: String(slot.startTime || ''),
+                  endTime: String(slot.endTime || ''),
+                  room: String(slot.room || ''),
+                }))
+            : [],
           maxSlots: String(offering.maxSlots ?? 40),
         }
-      : emptyForm
+      : { ...emptyForm, scheduleSlots: [] }
     setForm(initial)
     setFormError('')
     setFieldErrors({})
+    setScheduleSlotsEdited(false)
     setDrawer({ editing: offering, initial })
   }
 
@@ -211,14 +281,82 @@ export default function OfferingsManager() {
     (form.subjectCode !== drawer.initial.subjectCode ||
       form.section !== drawer.initial.section ||
       form.instructor !== drawer.initial.instructor ||
-      form.schedule !== drawer.initial.schedule ||
-      form.room !== drawer.initial.room ||
+      form.instructorUid !== drawer.initial.instructorUid ||
+      form.instructorMode !== drawer.initial.instructorMode ||
+      JSON.stringify(form.scheduleSlots) !== JSON.stringify(drawer.initial.scheduleSlots) ||
+      scheduleSlotsEdited ||
       form.maxSlots !== drawer.initial.maxSlots)
 
   const set = (key) => (e) => {
     const val = key === 'section' ? cleanCode(e.target.value) : e.target.value
     setForm({ ...form, [key]: val })
     setFieldErrors((current) => ({ ...current, [key]: '' }))
+    setFormError('')
+  }
+
+  function updateScheduleSlot(slotIndex, fieldName, value) {
+    setForm((current) => ({
+      ...current,
+      scheduleSlots: current.scheduleSlots.map((slot, currentIndex) =>
+        currentIndex === slotIndex ? { ...slot, [fieldName]: value } : slot
+      ),
+    }))
+    setScheduleSlotsEdited(true)
+    setFieldErrors((current) => ({ ...current, scheduleSlots: '' }))
+    setFormError('')
+  }
+
+  function addScheduleSlot() {
+    setForm((current) => ({
+      ...current,
+      scheduleSlots: [
+        ...current.scheduleSlots,
+        { day: 'Monday', startTime: '', endTime: '', room: '' },
+      ],
+    }))
+    setScheduleSlotsEdited(true)
+    setFieldErrors((current) => ({ ...current, scheduleSlots: '' }))
+    setFormError('')
+  }
+
+  function removeScheduleSlot(slotIndex) {
+    setForm((current) => ({
+      ...current,
+      scheduleSlots: current.scheduleSlots.filter((_, currentIndex) => currentIndex !== slotIndex),
+    }))
+    setScheduleSlotsEdited(true)
+    setFieldErrors((current) => ({ ...current, scheduleSlots: '' }))
+    setFormError('')
+  }
+
+  function selectInstructor(value) {
+    if (value === 'other') {
+      setForm((current) => ({
+        ...current,
+        instructor: current.instructorMode === 'faculty' ? '' : current.instructor,
+        instructorUid: '',
+        instructorMode: 'other',
+      }))
+    } else if (!value) {
+      setForm((current) => ({
+        ...current,
+        instructor: '',
+        instructorUid: '',
+        instructorMode: 'none',
+      }))
+    } else {
+      const selectedFaculty = activeFacultyMembers.find(
+        (facultyMember) => facultyMember.uid === value
+      )
+      if (!selectedFaculty) return
+      setForm((current) => ({
+        ...current,
+        instructor: facultyDisplayName(selectedFaculty),
+        instructorUid: selectedFaculty.uid,
+        instructorMode: 'faculty',
+      }))
+    }
+    setFieldErrors((current) => ({ ...current, instructor: '' }))
     setFormError('')
   }
 
@@ -233,25 +371,46 @@ export default function OfferingsManager() {
       return
     }
 
+    let scheduleSlots
+    try {
+      scheduleSlots = readScheduleSlots(form.scheduleSlots, { required: true })
+    } catch (error) {
+      setFieldErrors((current) => ({ ...current, scheduleSlots: error.message }))
+      return
+    }
+
+    if (
+      !form.instructor.trim() ||
+      form.instructorMode === 'none' ||
+      (form.instructorMode === 'faculty' && !form.instructorUid)
+    ) {
+      setFieldErrors((current) => ({
+        ...current,
+        instructor: MESSAGES.instructorRequired,
+      }))
+      return
+    }
+
+    const instructorSelection = {
+      instructor: form.instructorMode === 'none' ? '' : form.instructor,
+      instructorUid: form.instructorMode === 'faculty' ? form.instructorUid : '',
+    }
+    const body = {
+      ...(editing
+        ? {}
+        : {
+            periodKey: selectedPeriodKey,
+            periodLabel: activePeriodLabel,
+            subjectCode: form.subjectCode,
+            section: form.section,
+          }),
+      ...instructorSelection,
+      maxSlots: Number(form.maxSlots),
+      scheduleSlots,
+    }
+
     setBusy(true)
     const url = editing ? '/api/offerings/' + encodeURIComponent(editing.id) : '/api/offerings'
-    const body = editing
-      ? {
-          instructor: form.instructor,
-          schedule: form.schedule,
-          room: form.room,
-          maxSlots: Number(form.maxSlots),
-        }
-      : {
-          periodKey: selectedPeriodKey,
-          periodLabel: activePeriodLabel,
-          subjectCode: form.subjectCode,
-          section: form.section,
-          instructor: form.instructor,
-          schedule: form.schedule,
-          room: form.room,
-          maxSlots: Number(form.maxSlots),
-        }
 
     const res = await apiFetch(url, {
       method: editing ? 'PATCH' : 'POST',
@@ -310,7 +469,8 @@ export default function OfferingsManager() {
 
   const field =
     'w-full rounded-xl bg-surface px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60'
-  const fieldClass = (key) => field + (fieldErrors[key] ? ' border border-red-500 focus:ring-red-500' : '')
+  const fieldClass = (key, hasError = Boolean(fieldErrors[key])) =>
+    field + (hasError ? ' border border-red-500 focus:ring-red-500' : '')
   const fieldError = (key) =>
     fieldErrors[key] ? (
       <span id={`offering-${key}-error`} role="alert" className="text-sm font-normal text-red-600">
@@ -321,6 +481,12 @@ export default function OfferingsManager() {
     'rounded-xl border border-line bg-white px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-ios-blue'
   const label = 'flex flex-col gap-1.5 text-sm font-medium'
   const link = 'text-ios-blue hover:underline disabled:opacity-50'
+  const instructorChoice =
+    form.instructorMode === 'faculty'
+      ? form.instructorUid
+      : form.instructorMode === 'other'
+        ? 'other'
+        : ''
 
   function renderOfferingTable(groupOfferings) {
     return (
@@ -725,47 +891,154 @@ export default function OfferingsManager() {
             )}
 
             <label className={label}>
-              Instructor (optional)
-              <input
+              Instructor
+              <select
                 className={fieldClass('instructor')}
-                placeholder="e.g. Prof. Santos"
-                value={form.instructor}
-                onChange={set('instructor')}
-                maxLength={100}
+                value={instructorChoice}
+                onChange={(event) => selectInstructor(event.target.value)}
                 aria-invalid={Boolean(fieldErrors.instructor)}
                 aria-describedby={fieldErrors.instructor ? 'offering-instructor-error' : undefined}
-              />
+                aria-required="true"
+              >
+                <option value="" disabled>Choose an instructor</option>
+                {activeFacultyMembers.map((facultyMember) => (
+                  <option key={facultyMember.uid} value={facultyMember.uid}>
+                    {facultyDisplayName(facultyMember)}
+                  </option>
+                ))}
+                <option value="other">Other (enter name)</option>
+              </select>
+              {form.instructorMode === 'other' && (
+                <input
+                  className={fieldClass('instructor')}
+                  placeholder="Enter instructor name"
+                  value={form.instructor}
+                  onChange={set('instructor')}
+                  maxLength={100}
+                  aria-required="true"
+                  aria-invalid={Boolean(fieldErrors.instructor)}
+                  aria-describedby={fieldErrors.instructor ? 'offering-instructor-error' : undefined}
+                />
+              )}
               {fieldError('instructor')}
             </label>
 
-            <div className="grid grid-cols-2 gap-4">
-              <label className={label}>
-                Schedule (optional)
-                <input
-                  className={fieldClass('schedule')}
-                  placeholder="e.g. MWF 8:00 AM - 9:00 AM"
-                  value={form.schedule}
-                  onChange={set('schedule')}
-                  maxLength={120}
-                  aria-invalid={Boolean(fieldErrors.schedule)}
-                  aria-describedby={fieldErrors.schedule ? 'offering-schedule-error' : undefined}
-                />
-                {fieldError('schedule')}
-              </label>
-              <label className={label}>
-                Room (optional)
-                <input
-                  className={fieldClass('room')}
-                  placeholder="e.g. Room 302"
-                  value={form.room}
-                  onChange={set('room')}
-                  maxLength={60}
-                  aria-invalid={Boolean(fieldErrors.room)}
-                  aria-describedby={fieldErrors.room ? 'offering-room-error' : undefined}
-                />
-                {fieldError('room')}
-              </label>
-            </div>
+            <section className="space-y-3 rounded-xl border border-line p-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold">Schedule slots</h3>
+                  <p className="mt-1 text-xs text-muted">
+                    Add each meeting day and time. Every offering needs at least one slot with a room.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={addScheduleSlot}
+                  disabled={busy}
+                  className={link}
+                >
+                  Add slot
+                </button>
+              </div>
+
+              {drawer.editing &&
+                form.scheduleSlots.length === 0 &&
+                (drawer.editing.schedule || drawer.editing.room) &&
+                !scheduleSlotsEdited && (
+                  <p className="rounded-lg bg-surface px-3 py-2 text-xs text-muted">
+                    Add a structured slot and choose a room before saving this legacy offering.
+                  </p>
+                )}
+
+              {form.scheduleSlots.map((slot, slotIndex) => {
+                const scheduleFieldsInvalid =
+                  Boolean(fieldErrors.scheduleSlots) &&
+                  fieldErrors.scheduleSlots !== MESSAGES.scheduleRoomRequired
+                const roomIsInvalid =
+                  scheduleFieldsInvalid ||
+                  (fieldErrors.scheduleSlots === MESSAGES.scheduleRoomRequired &&
+                    !String(slot.room || '').trim())
+                return (
+                  <div
+                    key={slotIndex}
+                    className="grid gap-3 rounded-lg bg-surface p-3 sm:grid-cols-2"
+                  >
+                    <label className={label}>
+                      Day
+                      <select
+                        className={fieldClass('scheduleSlots', scheduleFieldsInvalid)}
+                        value={slot.day}
+                        onChange={(event) =>
+                          updateScheduleSlot(slotIndex, 'day', event.target.value)
+                        }
+                        aria-invalid={scheduleFieldsInvalid}
+                        required
+                      >
+                        <option value="">Choose a day</option>
+                        {SCHEDULE_DAYS.map((day) => (
+                          <option key={day} value={day}>{day}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className={label}>
+                      Room
+                      <select
+                        className={fieldClass('scheduleSlots', roomIsInvalid)}
+                        value={slot.room}
+                        onChange={(event) =>
+                          updateScheduleSlot(slotIndex, 'room', event.target.value)
+                        }
+                        aria-invalid={roomIsInvalid}
+                        aria-required="true"
+                        aria-describedby={roomIsInvalid ? 'offering-scheduleSlots-error' : undefined}
+                      >
+                        <option value="">Choose a room</option>
+                        {rooms.map((room) => (
+                          <option key={room.id} value={room.roomCode}>
+                            {roomOptionLabel(room)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className={label}>
+                      Starts
+                      <input
+                        className={fieldClass('scheduleSlots', scheduleFieldsInvalid)}
+                        type="time"
+                        value={slot.startTime}
+                        onChange={(event) =>
+                          updateScheduleSlot(slotIndex, 'startTime', event.target.value)
+                        }
+                        aria-invalid={scheduleFieldsInvalid}
+                        required
+                      />
+                    </label>
+                    <label className={label}>
+                      Ends
+                      <input
+                        className={fieldClass('scheduleSlots', scheduleFieldsInvalid)}
+                        type="time"
+                        value={slot.endTime}
+                        onChange={(event) =>
+                          updateScheduleSlot(slotIndex, 'endTime', event.target.value)
+                        }
+                        aria-invalid={scheduleFieldsInvalid}
+                        required
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => removeScheduleSlot(slotIndex)}
+                      disabled={busy}
+                      className="justify-self-start text-sm text-red-600 hover:underline disabled:opacity-50 sm:col-span-2"
+                    >
+                      Remove slot
+                    </button>
+                  </div>
+                )
+              })}
+              {fieldError('scheduleSlots')}
+            </section>
           </form>
         </Drawer>
       )}

@@ -120,6 +120,12 @@ function readInstructor(value) {
   return readCappedText(value, 100, MESSAGES.instructor, 'instructor')
 }
 
+function readRequiredInstructor(value) {
+  const instructor = readInstructor(value)
+  if (!instructor) fail(MESSAGES.instructorRequired, 'instructor')
+  return instructor
+}
+
 function readSchedule(value) {
   return readCappedText(value, 120, MESSAGES.schedule, 'schedule')
 }
@@ -228,6 +234,7 @@ module.exports = {
   readSubjectTitle,
   readDepartment,
   readInstructor,
+  readRequiredInstructor,
   readSchedule,
   readRoom,
   readPassword,

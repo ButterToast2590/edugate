@@ -213,7 +213,7 @@ export default function AcademicPeriods() {
         return {
           title: 'Delete ' + c.period.id + '?',
           message:
-            'This removes the period for good. Use it only to fix a mistake. If personnel are assigned to it, remove them first.',
+            'This permanently removes the period. Current periods cannot be deleted; set another period as current first. Remove any offerings and enrollment personnel assigned to it before deleting.',
           confirmLabel: 'Delete',
           danger: true,
           requireText: c.period.id,

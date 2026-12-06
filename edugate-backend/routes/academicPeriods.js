@@ -206,13 +206,20 @@ router.delete('/:id', requireRole('admin'), async (req, res) => {
       if (snap.data().isCurrent) {
         throw new HttpError(400, 'Cannot delete the current period. Set another period as current first.')
       }
-      const used = await t.get(
-        db.collection('enrollmentAssignments').where('periodId', '==', id).limit(1)
-      )
-      if (!used.empty) {
+      const [usedAssignments, existingOfferings] = await Promise.all([
+        t.get(db.collection('enrollmentAssignments').where('periodId', '==', id).limit(1)),
+        t.get(db.collection('offerings').where('periodKey', '==', id).limit(1)),
+      ])
+      if (!usedAssignments.empty) {
         throw new HttpError(
           400,
           'Cannot delete ' + id + ': enrollment personnel are assigned to it. Remove them first.'
+        )
+      }
+      if (!existingOfferings.empty) {
+        throw new HttpError(
+          409,
+          'Cannot delete ' + id + ': offerings are still assigned to this period. Remove them first.'
         )
       }
       t.delete(ref)
