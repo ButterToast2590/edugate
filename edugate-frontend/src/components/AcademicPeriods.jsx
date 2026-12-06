@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { apiFetch } from '../api'
 import ConfirmDialog from './ConfirmDialog'
+import Drawer from './Drawer'
 import { useToast } from './toastContext'
 
 const semesterName = { 1: '1st semester', 2: '2nd semester', 3: 'Summer' }
@@ -37,12 +38,13 @@ export default function AcademicPeriods() {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [form, setForm] = useState(emptyForm)
+  const [formInitial, setFormInitial] = useState(emptyForm())
   const [editing, setEditing] = useState(null)
+  const [drawerOpen, setDrawerOpen] = useState(false)
   const [formError, setFormError] = useState('')
   const [fieldErrors, setFieldErrors] = useState({})
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState(null) // { kind, period }
-  const formRef = useRef(null)
 
   async function load(silent = false) {
     if (!silent) setLoading(true)
@@ -71,21 +73,38 @@ export default function AcademicPeriods() {
 
   function resetForm() {
     setEditing(null)
-    setForm(emptyForm())
+    const initialForm = emptyForm()
+    setForm(initialForm)
+    setFormInitial(initialForm)
+    setDrawerOpen(false)
     setFormError('')
     setFieldErrors({})
   }
 
+  function startAdd() {
+    if (busy) return
+    setEditing(null)
+    const initialForm = emptyForm()
+    setForm(initialForm)
+    setFormInitial(initialForm)
+    setFormError('')
+    setFieldErrors({})
+    setDrawerOpen(true)
+  }
+
   function startEdit(p) {
-    setEditing(p)
-    setForm({
+    if (busy) return
+    const initialForm = {
       semester: String(p.semester),
       enrollmentStart: toLocalInput(p.enrollmentStart),
       enrollmentEnd: toLocalInput(p.enrollmentEnd),
-    })
+    }
+    setEditing(p)
+    setForm(initialForm)
+    setFormInitial(initialForm)
     setFormError('')
     setFieldErrors({})
-    formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    setDrawerOpen(true)
   }
 
   function buildPayload() {
@@ -227,14 +246,29 @@ export default function AcademicPeriods() {
   const formLabel = 'flex flex-col gap-1.5 text-sm font-medium'
   const link = 'text-ios-blue hover:underline disabled:opacity-50'
   const noCurrent = !loading && !loadError && periods.length > 0 && !periods.some((p) => p.isCurrent)
+  const dirty =
+    drawerOpen &&
+    (form.semester !== formInitial.semester ||
+      form.enrollmentStart !== formInitial.enrollmentStart ||
+      form.enrollmentEnd !== formInitial.enrollmentEnd)
 
   return (
     <div>
-      <div ref={formRef} className="mt-8">
-        <h2 className="text-xl font-semibold">Academic periods</h2>
-        <p className="mt-1 text-sm text-muted">
-          Times use this computer&apos;s time zone. Only the current period can be open for enrollment.
-        </p>
+      <div className="mt-8 flex items-start justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-semibold">Academic periods</h2>
+          <p className="mt-1 text-sm text-muted">
+            Times use this computer&apos;s time zone. Only the current period can be open for enrollment.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={startAdd}
+          disabled={busy}
+          className="shrink-0 rounded-full bg-ios-blue px-5 py-2 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
+        >
+          Add academic period
+        </button>
       </div>
 
       {noCurrent && (
@@ -243,107 +277,6 @@ export default function AcademicPeriods() {
           Set as current on a period below.
         </p>
       )}
-
-      <form onSubmit={handleSubmit} className="mt-5 grid gap-4 rounded-card border border-line bg-white p-5 sm:grid-cols-2">
-        {editing && (
-          <p className="text-sm text-muted sm:col-span-2">
-            Editing <span className="font-semibold text-ink">{periodLabel(editing)}</span>. Only the enrollment dates can be changed.
-          </p>
-        )}
-        {formError && (
-          <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700 sm:col-span-2">
-            {formError}
-          </p>
-        )}
-
-        <div className={formLabel}>
-          Academic year
-          <div className="rounded-xl bg-surface px-4 py-3 text-sm text-ink">
-            {editing ? editing.academicYear : thisYear + '-' + (thisYear + 1)}
-          </div>
-          <span className="text-xs font-normal text-muted">
-            {editing
-              ? 'Cannot be changed after saving.'
-              : 'Set automatically from the current year. Only this year can be created.'}
-          </span>
-        </div>
-
-        <label className={formLabel}>
-          Semester
-          <select
-            className={fieldClass('semester') + (editing ? ' bg-surface/70' : '')}
-            value={form.semester}
-            onChange={set('semester')}
-            disabled={editing !== null}
-            aria-invalid={Boolean(fieldErrors.semester)}
-            aria-describedby={fieldErrors.semester ? 'period-semester-error' : undefined}
-          >
-            <option value="1">1st semester</option>
-            <option value="2">2nd semester</option>
-            <option value="3">Summer</option>
-          </select>
-          {fieldErrors.semester && (
-            <span id="period-semester-error" role="alert" className="text-sm font-normal text-red-600">
-              {fieldErrors.semester}
-            </span>
-          )}
-        </label>
-
-        <label className={formLabel}>
-          Enrollment opens
-          <input
-            className={fieldClass('enrollmentStart')}
-            type="datetime-local"
-            value={form.enrollmentStart}
-            onChange={set('enrollmentStart')}
-            aria-invalid={Boolean(fieldErrors.enrollmentStart)}
-            aria-describedby={fieldErrors.enrollmentStart ? 'period-start-error' : undefined}
-            required
-          />
-          {fieldErrors.enrollmentStart && (
-            <span id="period-start-error" role="alert" className="text-sm font-normal text-red-600">
-              {fieldErrors.enrollmentStart}
-            </span>
-          )}
-        </label>
-
-        <label className={formLabel}>
-          Enrollment closes
-          <input
-            className={fieldClass('enrollmentEnd')}
-            type="datetime-local"
-            min={toLocalInput(new Date().toISOString())}
-            value={form.enrollmentEnd}
-            onChange={set('enrollmentEnd')}
-            aria-invalid={Boolean(fieldErrors.enrollmentEnd)}
-            aria-describedby={fieldErrors.enrollmentEnd ? 'period-end-error' : undefined}
-            required
-          />
-          {fieldErrors.enrollmentEnd && (
-            <span id="period-end-error" role="alert" className="text-sm font-normal text-red-600">
-              {fieldErrors.enrollmentEnd}
-            </span>
-          )}
-        </label>
-
-        <div className="flex flex-wrap gap-2 sm:col-span-2">
-          <button
-            disabled={busy}
-            className="rounded-full bg-ios-blue px-6 py-2.5 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
-          >
-            {busy ? 'Saving...' : editing ? 'Save dates' : 'Add academic period'}
-          </button>
-          {editing && (
-            <button
-              type="button"
-              onClick={resetForm}
-              className="rounded-full border border-line px-5 py-2.5 text-sm font-medium hover:bg-surface"
-            >
-              Cancel
-            </button>
-          )}
-        </div>
-      </form>
 
       <div className="mt-6 overflow-x-auto rounded-card border border-line bg-white">
         <table className="w-full text-left text-sm">
@@ -459,13 +392,128 @@ export default function AcademicPeriods() {
             {!loading && !loadError && periods.length === 0 && (
               <tr>
                 <td colSpan="5" className="px-4 py-6 text-muted">
-                  No academic periods yet. Add your first one above.
+                  No academic periods yet. Add your first one to get started.
                 </td>
               </tr>
             )}
           </tbody>
         </table>
       </div>
+
+      {drawerOpen && (
+        <Drawer
+          wide
+          title={editing ? 'Edit academic period' : 'Add academic period'}
+          dirty={dirty}
+          busy={busy}
+          onClose={() => setDrawerOpen(false)}
+          footer={({ requestClose }) => (
+            <>
+              <button
+                type="button"
+                onClick={requestClose}
+                disabled={busy}
+                className="flex-1 rounded-full border border-line py-2.5 font-medium hover:bg-surface disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="academic-period-form"
+                disabled={busy}
+                className="flex-1 rounded-full bg-ios-blue py-2.5 font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
+              >
+                {busy ? 'Saving...' : editing ? 'Save dates' : 'Add academic period'}
+              </button>
+            </>
+          )}
+        >
+          <form id="academic-period-form" onSubmit={handleSubmit} className="grid gap-4 sm:grid-cols-2">
+            {editing && (
+              <p className="text-sm text-muted sm:col-span-2">
+                Editing <span className="font-semibold text-ink">{periodLabel(editing)}</span>. Only the enrollment dates can be changed.
+              </p>
+            )}
+            {formError && (
+              <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700 sm:col-span-2">
+                {formError}
+              </p>
+            )}
+
+            <div className={formLabel}>
+              Academic year
+              <div className="rounded-xl bg-surface px-4 py-3 text-sm text-ink">
+                {editing ? editing.academicYear : thisYear + '-' + (thisYear + 1)}
+              </div>
+              <span className="text-xs font-normal text-muted">
+                {editing
+                  ? 'Cannot be changed after saving.'
+                  : 'Set automatically from the current year. Only this year can be created.'}
+              </span>
+            </div>
+
+            <label className={formLabel}>
+              Semester
+              <select
+                className={fieldClass('semester') + (editing ? ' bg-surface/70' : '')}
+                value={form.semester}
+                onChange={set('semester')}
+                disabled={editing !== null || busy}
+                aria-invalid={Boolean(fieldErrors.semester)}
+                aria-describedby={fieldErrors.semester ? 'period-semester-error' : undefined}
+              >
+                <option value="1">1st semester</option>
+                <option value="2">2nd semester</option>
+                <option value="3">Summer</option>
+              </select>
+              {fieldErrors.semester && (
+                <span id="period-semester-error" role="alert" className="text-sm font-normal text-red-600">
+                  {fieldErrors.semester}
+                </span>
+              )}
+            </label>
+
+            <label className={formLabel}>
+              Enrollment opens
+              <input
+                className={fieldClass('enrollmentStart')}
+                type="datetime-local"
+                value={form.enrollmentStart}
+                onChange={set('enrollmentStart')}
+                disabled={busy}
+                aria-invalid={Boolean(fieldErrors.enrollmentStart)}
+                aria-describedby={fieldErrors.enrollmentStart ? 'period-start-error' : undefined}
+                required
+              />
+              {fieldErrors.enrollmentStart && (
+                <span id="period-start-error" role="alert" className="text-sm font-normal text-red-600">
+                  {fieldErrors.enrollmentStart}
+                </span>
+              )}
+            </label>
+
+            <label className={formLabel}>
+              Enrollment closes
+              <input
+                className={fieldClass('enrollmentEnd')}
+                type="datetime-local"
+                min={toLocalInput(new Date().toISOString())}
+                value={form.enrollmentEnd}
+                onChange={set('enrollmentEnd')}
+                disabled={busy}
+                aria-invalid={Boolean(fieldErrors.enrollmentEnd)}
+                aria-describedby={fieldErrors.enrollmentEnd ? 'period-end-error' : undefined}
+                required
+              />
+              {fieldErrors.enrollmentEnd && (
+                <span id="period-end-error" role="alert" className="text-sm font-normal text-red-600">
+                  {fieldErrors.enrollmentEnd}
+                </span>
+              )}
+            </label>
+          </form>
+        </Drawer>
+      )}
 
       {confirm && (
         <ConfirmDialog

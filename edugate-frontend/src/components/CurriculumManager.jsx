@@ -28,6 +28,7 @@ export default function CurriculumManager() {
   const [semester, setSemester] = useState('1')
   const [formError, setFormError] = useState('')
   const [fieldErrors, setFieldErrors] = useState({})
+  const [addDrawer, setAddDrawer] = useState(null) // { initial: { subjectCode, year, semester } }
 
   // Direct subject lookup across courses
   const [lookupCode, setLookupCode] = useState('')
@@ -114,9 +115,34 @@ export default function CurriculumManager() {
   const inCurriculum = new Set((curriculum?.items || []).map((x) => x.subjectCode))
   const availableSubjects = subjects.filter((s) => s.status !== 'INACTIVE' && !inCurriculum.has(s.code))
 
+  function openAddDrawer() {
+    if (busy || !selectedCourse || loadingCurr || curriculumLoadError || availableSubjects.length === 0) {
+      return
+    }
+    const initial = { subjectCode: '', year: '1', semester: '1' }
+    setSubjectCode(initial.subjectCode)
+    setYear(initial.year)
+    setSemester(initial.semester)
+    setFormError('')
+    setFieldErrors({})
+    setAddDrawer({ initial })
+  }
+
+  function closeAddDrawer() {
+    setAddDrawer(null)
+    setFormError('')
+    setFieldErrors({})
+  }
+
+  const addDirty =
+    addDrawer !== null &&
+    (subjectCode !== addDrawer.initial.subjectCode ||
+      year !== addDrawer.initial.year ||
+      semester !== addDrawer.initial.semester)
+
   async function handleAdd(e) {
     e.preventDefault()
-    if (busy || !selectedCourse) return
+    if (busy || !selectedCourse || !addDrawer) return
     setFormError('')
     setFieldErrors({})
     if (!subjectCode) {
@@ -143,6 +169,9 @@ export default function CurriculumManager() {
     }
     toast.success(subjectCode + ' added to ' + selectedCourse + ' curriculum.')
     setSubjectCode('')
+    setYear('1')
+    setSemester('1')
+    closeAddDrawer()
     loadCurriculum(selectedCourse)
   }
 
@@ -334,116 +363,27 @@ export default function CurriculumManager() {
             </div>
           )}
 
-          <form onSubmit={handleAdd} className="mt-5 grid gap-3 rounded-card border border-line bg-white p-5 sm:grid-cols-4">
-            <p className="text-sm font-semibold sm:col-span-4">
-              Add subject to {selectedCourse} curriculum
-              {curriculum ? (
-                <span className="ml-2 text-xs font-normal text-muted">
-                  ({curriculum.items.length} subjects · {curriculum.totalCurriculumUnits} total units · Checklist ready)
-                </span>
-              ) : null}
-            </p>
-
-            {formError && (
-              <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700 sm:col-span-4">
-                {formError}
-              </p>
-            )}
-
-            <label className={label + ' sm:col-span-2'}>
-              Subject
-              <select
-                className={field + (fieldErrors.subjectCode ? ' border border-red-500' : '')}
-                value={subjectCode}
-                onChange={(e) => {
-                  setSubjectCode(e.target.value)
-                  setFieldErrors((current) => ({ ...current, subjectCode: '' }))
-                  setFormError('')
-                }}
-                disabled={busy || availableSubjects.length === 0}
-                aria-invalid={Boolean(fieldErrors.subjectCode)}
-                aria-describedby={fieldErrors.subjectCode ? 'curriculum-subject-error' : undefined}
-              >
-                <option value="">
-                  {availableSubjects.length === 0
-                    ? 'No available active subjects left to add'
-                    : 'Choose an active subject'}
-                </option>
-                {availableSubjects.map((s) => (
-                  <option key={s.code} value={s.code}>
-                    {s.code} — {s.title} ({s.units}u)
-                  </option>
-                ))}
-              </select>
-              {fieldErrors.subjectCode && (
-                <span id="curriculum-subject-error" role="alert" className="text-sm font-normal text-red-600">
-                  {fieldErrors.subjectCode}
-                </span>
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-card border border-line bg-white p-4">
+            <div>
+              <p className="text-sm font-semibold">Add subject to {selectedCourse} curriculum</p>
+              {curriculum && (
+                <p className="mt-1 text-xs text-muted">
+                  {curriculum.items.length} subjects · {curriculum.totalCurriculumUnits} total units · Checklist ready
+                </p>
               )}
-            </label>
-
-            <label className={label}>
-              Year level
-              <select
-                className={field + (fieldErrors.year ? ' border border-red-500' : '')}
-                value={year}
-                onChange={(e) => {
-                  setYear(e.target.value)
-                  setFieldErrors((current) => ({ ...current, year: '' }))
-                  setFormError('')
-                }}
-                disabled={busy}
-                aria-invalid={Boolean(fieldErrors.year)}
-                aria-describedby={fieldErrors.year ? 'curriculum-year-error' : undefined}
-              >
-                {Array.from({ length: maxYears }, (_, i) => i + 1).map((y) => (
-                  <option key={y} value={y}>
-                    Year {y}
-                  </option>
-                ))}
-              </select>
-              {fieldErrors.year && (
-                <span id="curriculum-year-error" role="alert" className="text-sm font-normal text-red-600">
-                  {fieldErrors.year}
-                </span>
+              {!loadingCurr && !curriculumLoadError && availableSubjects.length === 0 && (
+                <p className="mt-1 text-xs text-muted">No available active subjects left to add.</p>
               )}
-            </label>
-
-            <label className={label}>
-              Semester
-              <select
-                className={field + (fieldErrors.semester ? ' border border-red-500' : '')}
-                value={semester}
-                onChange={(e) => {
-                  setSemester(e.target.value)
-                  setFieldErrors((current) => ({ ...current, semester: '' }))
-                  setFormError('')
-                }}
-                disabled={busy}
-                aria-invalid={Boolean(fieldErrors.semester)}
-                aria-describedby={fieldErrors.semester ? 'curriculum-semester-error' : undefined}
-              >
-                <option value="1">1st semester</option>
-                <option value="2">2nd semester</option>
-                <option value="3">Summer</option>
-              </select>
-              {fieldErrors.semester && (
-                <span id="curriculum-semester-error" role="alert" className="text-sm font-normal text-red-600">
-                  {fieldErrors.semester}
-                </span>
-              )}
-            </label>
-
-            <div className="sm:col-span-4">
-              <button
-                type="submit"
-                disabled={busy || availableSubjects.length === 0}
-                className="rounded-full bg-ios-blue px-6 py-2.5 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
-              >
-                {busy ? 'Saving...' : 'Add to curriculum'}
-              </button>
             </div>
-          </form>
+            <button
+              type="button"
+              onClick={openAddDrawer}
+              disabled={busy || loadingCurr || Boolean(curriculumLoadError) || availableSubjects.length === 0}
+              className="rounded-full bg-ios-blue px-5 py-2.5 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
+            >
+              Add subject
+            </button>
+          </div>
 
           {loadingCurr ? (
             <p className="mt-6 text-sm text-muted">Loading curriculum...</p>
@@ -531,6 +471,132 @@ export default function CurriculumManager() {
             </div>
           )}
         </>
+      )}
+
+      {addDrawer && (
+        <Drawer
+          title={'Add subject to ' + selectedCourse}
+          dirty={addDirty}
+          busy={busy}
+          onClose={closeAddDrawer}
+          footer={({ requestClose }) => (
+            <>
+              <button
+                type="button"
+                onClick={requestClose}
+                disabled={busy}
+                className="flex-1 rounded-full border border-line py-2.5 font-medium hover:bg-surface disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="add-curriculum-form"
+                disabled={busy || availableSubjects.length === 0}
+                className="flex-1 rounded-full bg-ios-blue py-2.5 font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
+              >
+                {busy ? 'Saving...' : 'Add to curriculum'}
+              </button>
+            </>
+          )}
+        >
+          <form id="add-curriculum-form" onSubmit={handleAdd} className="space-y-4">
+            <p className="text-sm text-muted">
+              Choose a subject and its recommended year and semester for {selectedCourse}.
+            </p>
+            {formError && (
+              <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
+                {formError}
+              </p>
+            )}
+
+            <label className={label}>
+              Subject
+              <select
+                className={field + (fieldErrors.subjectCode ? ' border border-red-500' : '')}
+                value={subjectCode}
+                onChange={(e) => {
+                  setSubjectCode(e.target.value)
+                  setFieldErrors((current) => ({ ...current, subjectCode: '' }))
+                  setFormError('')
+                }}
+                disabled={busy || availableSubjects.length === 0}
+                aria-invalid={Boolean(fieldErrors.subjectCode)}
+                aria-describedby={fieldErrors.subjectCode ? 'curriculum-subject-error' : undefined}
+              >
+                <option value="">
+                  {availableSubjects.length === 0
+                    ? 'No available active subjects left to add'
+                    : 'Choose an active subject'}
+                </option>
+                {availableSubjects.map((subject) => (
+                  <option key={subject.code} value={subject.code}>
+                    {subject.code} — {subject.title} ({subject.units}u)
+                  </option>
+                ))}
+              </select>
+              {fieldErrors.subjectCode && (
+                <span id="curriculum-subject-error" role="alert" className="text-sm font-normal text-red-600">
+                  {fieldErrors.subjectCode}
+                </span>
+              )}
+            </label>
+
+            <label className={label}>
+              Year level
+              <select
+                className={field + (fieldErrors.year ? ' border border-red-500' : '')}
+                value={year}
+                onChange={(e) => {
+                  setYear(e.target.value)
+                  setFieldErrors((current) => ({ ...current, year: '' }))
+                  setFormError('')
+                }}
+                disabled={busy}
+                aria-invalid={Boolean(fieldErrors.year)}
+                aria-describedby={fieldErrors.year ? 'curriculum-year-error' : undefined}
+              >
+                {Array.from({ length: maxYears }, (_, yearIndex) => yearIndex + 1).map(
+                  (yearLevel) => (
+                    <option key={yearLevel} value={yearLevel}>
+                      Year {yearLevel}
+                    </option>
+                  )
+                )}
+              </select>
+              {fieldErrors.year && (
+                <span id="curriculum-year-error" role="alert" className="text-sm font-normal text-red-600">
+                  {fieldErrors.year}
+                </span>
+              )}
+            </label>
+
+            <label className={label}>
+              Semester
+              <select
+                className={field + (fieldErrors.semester ? ' border border-red-500' : '')}
+                value={semester}
+                onChange={(e) => {
+                  setSemester(e.target.value)
+                  setFieldErrors((current) => ({ ...current, semester: '' }))
+                  setFormError('')
+                }}
+                disabled={busy}
+                aria-invalid={Boolean(fieldErrors.semester)}
+                aria-describedby={fieldErrors.semester ? 'curriculum-semester-error' : undefined}
+              >
+                <option value="1">1st semester</option>
+                <option value="2">2nd semester</option>
+                <option value="3">Summer</option>
+              </select>
+              {fieldErrors.semester && (
+                <span id="curriculum-semester-error" role="alert" className="text-sm font-normal text-red-600">
+                  {fieldErrors.semester}
+                </span>
+              )}
+            </label>
+          </form>
+        </Drawer>
       )}
 
       {moveDrawer && (
