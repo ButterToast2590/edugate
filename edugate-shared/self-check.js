@@ -138,6 +138,7 @@ throwsMessage(
 const candidateOffering = {
   id: 'candidate',
   periodKey: '2026-2027-S1',
+  subjectCode: 'IT101',
   section: 'BSIT-101',
   instructor: 'Ana Santos',
   instructorUid: 'faculty-1',
@@ -207,6 +208,30 @@ assert.strictEqual(
   ]),
   null
 )
+const studentScheduleConflict = shared.findStudentScheduleConflict(
+  {
+    id: 'selected-2',
+    subjectCode: 'IT102',
+    scheduleSlots: [
+      { day: 'Monday', startTime: '09:00', endTime: '10:00', room: 'COM-102' },
+    ],
+  },
+  [candidateOffering]
+)
+assert.strictEqual(studentScheduleConflict.selectedOffering.subjectCode, 'IT101')
+assert.strictEqual(studentScheduleConflict.day, 'Monday')
+assert.strictEqual(
+  shared.findStudentScheduleConflict(
+    {
+      id: 'non-conflicting',
+      scheduleSlots: [
+        { day: 'Tuesday', startTime: '09:00', endTime: '10:00', room: 'COM-102' },
+      ],
+    },
+    [candidateOffering]
+  ),
+  null
+)
 
 assert.strictEqual(shared.readFirstName('  Ana  Maria '), 'Ana Maria')
 throwsMessage(
@@ -251,6 +276,13 @@ assert.strictEqual(shared.readUnits(2.5), 2.5)
 throwsMessage(() => shared.readUnits(2.3), shared.MESSAGES.units, 'units')
 assert.strictEqual(shared.readMaxSlots(40), 40)
 throwsMessage(() => shared.readMaxSlots(0), shared.MESSAGES.maxSlots, 'maxSlots')
+assert.strictEqual(shared.readCurrencyAmount('1250.5', 'tuitionRate'), 125050)
+assert.strictEqual(shared.readCurrencyAmount(0.01, 'feeAmount'), 1)
+throwsMessage(() => shared.readCurrencyAmount('0', 'tuitionRate'), shared.MESSAGES.currencyAmount, 'tuitionRate')
+throwsMessage(() => shared.readCurrencyAmount('1.999', 'feeAmount'), shared.MESSAGES.currencyAmount, 'feeAmount')
+throwsMessage(() => shared.readCurrencyAmount('1e3', 'feeAmount'), shared.MESSAGES.currencyAmount, 'feeAmount')
+assert.strictEqual(shared.readFeeName(' Technology fee '), 'Technology fee')
+throwsMessage(() => shared.readFeeName('  '), shared.MESSAGES.feeName, 'name')
 assert.strictEqual(shared.readDepartment(''), '')
 throwsMessage(() => shared.readPassword('short'), shared.MESSAGES.password, 'password')
 throwsMessage(() => shared.readNotes('x'.repeat(401), 'review'), shared.MESSAGES.reviewNotes, 'reviewNotes')

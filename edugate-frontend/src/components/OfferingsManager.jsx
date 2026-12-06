@@ -33,6 +33,7 @@ function periodLabelOf(p) {
 const emptyForm = {
   subjectCode: '',
   section: '',
+  batchCode: '',
   instructor: '',
   instructorUid: '',
   instructorMode: 'none',
@@ -236,6 +237,7 @@ export default function OfferingsManager() {
   )
 
   function openDrawer(offering) {
+    if (busy) return
     const selectedFaculty = offering
       ? activeFacultyMembers.find(
           (facultyMember) => facultyMember.uid === offering.instructorUid
@@ -249,6 +251,7 @@ export default function OfferingsManager() {
       ? {
           subjectCode: offering.subjectCode,
           section: offering.section,
+        batchCode: offering.batchCode || '',
           instructor: selectedFaculty
             ? facultyDisplayName(selectedFaculty)
             : offering.instructor || '',
@@ -280,6 +283,7 @@ export default function OfferingsManager() {
     drawer !== null &&
     (form.subjectCode !== drawer.initial.subjectCode ||
       form.section !== drawer.initial.section ||
+      form.batchCode !== drawer.initial.batchCode ||
       form.instructor !== drawer.initial.instructor ||
       form.instructorUid !== drawer.initial.instructorUid ||
       form.instructorMode !== drawer.initial.instructorMode ||
@@ -288,7 +292,7 @@ export default function OfferingsManager() {
       form.maxSlots !== drawer.initial.maxSlots)
 
   const set = (key) => (e) => {
-    const val = key === 'section' ? cleanCode(e.target.value) : e.target.value
+    const val = ['section', 'batchCode'].includes(key) ? cleanCode(e.target.value) : e.target.value
     setForm({ ...form, [key]: val })
     setFieldErrors((current) => ({ ...current, [key]: '' }))
     setFormError('')
@@ -405,6 +409,7 @@ export default function OfferingsManager() {
             section: form.section,
           }),
       ...instructorSelection,
+      batchCode: form.batchCode,
       maxSlots: Number(form.maxSlots),
       scheduleSlots,
     }
@@ -448,6 +453,7 @@ export default function OfferingsManager() {
   }
 
   async function handleDelete(offering) {
+    if (busy) return
     setBusy(true)
     const res = await apiFetch('/api/offerings/' + encodeURIComponent(offering.id), {
       method: 'DELETE',
@@ -496,6 +502,7 @@ export default function OfferingsManager() {
             <tr className="border-b border-line text-muted">
               <th className="px-4 py-2.5 font-medium">Subject</th>
               <th className="font-medium">Section</th>
+              <th className="font-medium">Batch</th>
               <th className="font-medium">Schedule</th>
               <th className="font-medium">Instructor</th>
               <th className="font-medium">Slots</th>
@@ -519,6 +526,7 @@ export default function OfferingsManager() {
                     <span className="text-xs text-muted">({offering.units}u)</span>
                   </td>
                   <td className="font-medium">{offering.section}</td>
+                  <td className="font-medium">{offering.batchCode || '—'}</td>
                   <td className="text-xs">
                     {scheduleSlots.length > 0 ? (
                       <div className="space-y-1">
@@ -593,7 +601,7 @@ export default function OfferingsManager() {
         <button
           type="button"
           onClick={() => openDrawer(null)}
-          disabled={loadingBase || activeSubjects.length === 0}
+          disabled={busy || loadingBase || activeSubjects.length === 0}
           className="rounded-full bg-ios-blue px-5 py-2 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
         >
           Add offering
@@ -606,6 +614,7 @@ export default function OfferingsManager() {
             className={pageInput}
             value={selectedPeriodKey}
             onChange={(e) => setSelectedPeriodKey(e.target.value)}
+            disabled={busy}
             aria-label="Academic period"
           >
             {periods.map((p, i) => {
@@ -622,6 +631,7 @@ export default function OfferingsManager() {
             className={pageInput}
             value={selectedPeriodKey}
             onChange={(e) => setSelectedPeriodKey(e.target.value)}
+            disabled={busy}
             placeholder="Period key (e.g. 2026-2027-1)"
             aria-label="Academic period key"
           />
@@ -664,7 +674,8 @@ export default function OfferingsManager() {
           <button
             type="button"
             onClick={baseReady ? () => loadOfferings(selectedPeriodKey) : loadBase}
-            className="font-medium text-ios-blue hover:underline"
+            disabled={busy || loadingBase || loadingList}
+            className="font-medium text-ios-blue hover:underline disabled:opacity-50"
           >
             Try again
           </button>
@@ -791,6 +802,7 @@ export default function OfferingsManager() {
                           setCurriculumCourse(e.target.value)
                           setForm({ ...form, subjectCode: '' })
                         }}
+                        disabled={busy}
                       >
                         <option value="">All active catalog subjects (any course / irregular)</option>
                         {programs.map((p) => (
@@ -809,6 +821,7 @@ export default function OfferingsManager() {
                     className={fieldClass('subjectCode')}
                     value={form.subjectCode}
                     onChange={set('subjectCode')}
+                    disabled={busy}
                     aria-invalid={Boolean(fieldErrors.subjectCode)}
                     aria-describedby={fieldErrors.subjectCode ? 'offering-subject-error' : undefined}
                     required
@@ -827,7 +840,7 @@ export default function OfferingsManager() {
                   )}
                 </label>
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                   <label className={label}>
                     Section code
                     <input
@@ -836,6 +849,7 @@ export default function OfferingsManager() {
                       value={form.section}
                       onChange={set('section')}
                       maxLength={20}
+                      disabled={busy}
                       aria-invalid={Boolean(fieldErrors.section)}
                       aria-describedby={fieldErrors.section ? 'offering-section-error' : undefined}
                       required
@@ -847,6 +861,20 @@ export default function OfferingsManager() {
                     )}
                   </label>
                   <label className={label}>
+                    Batch code
+                    <input
+                      className={fieldClass('batchCode')}
+                      placeholder="e.g. BATCH-101"
+                      value={form.batchCode}
+                      onChange={set('batchCode')}
+                      maxLength={20}
+                      disabled={busy}
+                      aria-invalid={Boolean(fieldErrors.batchCode)}
+                      aria-describedby={fieldErrors.batchCode ? 'offering-batchCode-error' : undefined}
+                    />
+                    {fieldError('batchCode')}
+                  </label>
+                  <label className={label}>
                     Max slots
                     <input
                       className={fieldClass('maxSlots')}
@@ -855,6 +883,7 @@ export default function OfferingsManager() {
                       max="200"
                       value={form.maxSlots}
                       onChange={set('maxSlots')}
+                      disabled={busy}
                       aria-invalid={Boolean(fieldErrors.maxSlots)}
                       aria-describedby={fieldErrors.maxSlots ? 'offering-maxSlots-error' : undefined}
                       required
@@ -881,6 +910,7 @@ export default function OfferingsManager() {
                     max="200"
                     value={form.maxSlots}
                     onChange={set('maxSlots')}
+                    disabled={busy}
                     aria-invalid={Boolean(fieldErrors.maxSlots)}
                     aria-describedby={fieldErrors.maxSlots ? 'offering-maxSlots-error' : undefined}
                     required
@@ -896,6 +926,7 @@ export default function OfferingsManager() {
                 className={fieldClass('instructor')}
                 value={instructorChoice}
                 onChange={(event) => selectInstructor(event.target.value)}
+                disabled={busy}
                 aria-invalid={Boolean(fieldErrors.instructor)}
                 aria-describedby={fieldErrors.instructor ? 'offering-instructor-error' : undefined}
                 aria-required="true"
@@ -915,6 +946,7 @@ export default function OfferingsManager() {
                   value={form.instructor}
                   onChange={set('instructor')}
                   maxLength={100}
+                  disabled={busy}
                   aria-required="true"
                   aria-invalid={Boolean(fieldErrors.instructor)}
                   aria-describedby={fieldErrors.instructor ? 'offering-instructor-error' : undefined}
@@ -971,6 +1003,7 @@ export default function OfferingsManager() {
                         onChange={(event) =>
                           updateScheduleSlot(slotIndex, 'day', event.target.value)
                         }
+                        disabled={busy}
                         aria-invalid={scheduleFieldsInvalid}
                         required
                       >
@@ -988,6 +1021,7 @@ export default function OfferingsManager() {
                         onChange={(event) =>
                           updateScheduleSlot(slotIndex, 'room', event.target.value)
                         }
+                        disabled={busy}
                         aria-invalid={roomIsInvalid}
                         aria-required="true"
                         aria-describedby={roomIsInvalid ? 'offering-scheduleSlots-error' : undefined}
@@ -1009,6 +1043,7 @@ export default function OfferingsManager() {
                         onChange={(event) =>
                           updateScheduleSlot(slotIndex, 'startTime', event.target.value)
                         }
+                        disabled={busy}
                         aria-invalid={scheduleFieldsInvalid}
                         required
                       />
@@ -1022,6 +1057,7 @@ export default function OfferingsManager() {
                         onChange={(event) =>
                           updateScheduleSlot(slotIndex, 'endTime', event.target.value)
                         }
+                        disabled={busy}
                         aria-invalid={scheduleFieldsInvalid}
                         required
                       />

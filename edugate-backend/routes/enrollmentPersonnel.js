@@ -3,6 +3,7 @@ const { getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
 const { toPHDate, todayPH, isYearOver } = require('../lib/dates')
 const { HttpError, sendError, normalizeStatus } = require('edugate-shared')
+const { recordAuditLog } = require('../lib/auditLog')
 
 const router = express.Router()
 
@@ -160,6 +161,13 @@ router.post('/', requireRole('admin'), async (req, res) => {
         t.create(ref, { id: ref.id, periodId, uid: uids[i], ...duty, createdAt: new Date() })
       })
     })
+    await recordAuditLog(db, req.user, {
+      action: 'enrollment_assignment.created',
+      targetType: 'enrollment_assignment',
+      targetId: periodId,
+      summary: 'Assigned ' + uids.length + ' faculty member' + (uids.length === 1 ? '' : 's') +
+        ' to enrollment duty for ' + periodId + '.',
+    })
     res.status(201).json({ ok: true })
   } catch (err) {
     sendError(res, err)
@@ -181,6 +189,12 @@ router.patch('/:periodId/:uid', requireRole('admin'), async (req, res) => {
     const ref = db.collection('enrollmentAssignments').doc(periodId + '_' + uid)
     if (!(await ref.get()).exists) throw new HttpError(404, 'Assignment not found')
     await ref.update({ ...duty, updatedAt: new Date() })
+    await recordAuditLog(db, req.user, {
+      action: 'enrollment_assignment.updated',
+      targetType: 'enrollment_assignment',
+      targetId: periodId + '_' + uid,
+      summary: 'Updated an enrollment personnel assignment for ' + periodId + '.',
+    })
     res.json({ ok: true })
   } catch (err) {
     sendError(res, err)
@@ -200,6 +214,12 @@ router.delete('/:periodId/:uid', requireRole('admin'), async (req, res) => {
     const ref = db.collection('enrollmentAssignments').doc(periodId + '_' + uid)
     if (!(await ref.get()).exists) throw new HttpError(404, 'Assignment not found')
     await ref.delete()
+    await recordAuditLog(db, req.user, {
+      action: 'enrollment_assignment.deleted',
+      targetType: 'enrollment_assignment',
+      targetId: periodId + '_' + uid,
+      summary: 'Removed an enrollment personnel assignment for ' + periodId + '.',
+    })
     res.json({ ok: true })
   } catch (err) {
     sendError(res, err)

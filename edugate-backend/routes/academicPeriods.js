@@ -2,6 +2,7 @@ const express = require('express')
 const { getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
 const { HttpError, sendError } = require('edugate-shared')
+const { recordAuditLog } = require('../lib/auditLog')
 
 const router = express.Router()
 
@@ -107,6 +108,12 @@ router.post('/', requireRole('admin'), async (req, res) => {
       override: null,
       createdAt: new Date(),
     })
+    await recordAuditLog(getFirestore(), req.user, {
+      action: 'academic_period.created',
+      targetType: 'academic_period',
+      targetId: id,
+      summary: 'Created academic period ' + id + '.',
+    })
     res.status(201).json({ ok: true })
   } catch (err) {
     if (err.code === 6) return sendError(res, new HttpError(409, id + ' already exists', 'academicYear'))
@@ -137,6 +144,12 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
     checkWindowFitsYear(win, firstYear)
 
     await ref.update({ ...win, updatedAt: new Date() })
+    await recordAuditLog(getFirestore(), req.user, {
+      action: 'academic_period.dates_updated',
+      targetType: 'academic_period',
+      targetId: id,
+      summary: 'Updated enrollment dates for academic period ' + id + '.',
+    })
     res.json({ ok: true })
   } catch (err) {
     sendError(res, err)
@@ -150,19 +163,28 @@ router.patch('/:id/current', requireRole('admin'), async (req, res) => {
     if (!id) throw new HttpError(404, 'Academic period not found')
 
     const db = getFirestore()
-    await db.runTransaction(async (t) => {
+    const changed = await db.runTransaction(async (t) => {
       const ref = db.collection('academicPeriods').doc(id)
       const target = await t.get(ref)
       if (!target.exists) throw new HttpError(404, 'Academic period not found')
       const currents = await t.get(db.collection('academicPeriods').where('isCurrent', '==', true))
 
-      if (target.data().isCurrent && currents.docs.every((d) => d.id === id)) return
+      if (target.data().isCurrent && currents.docs.every((d) => d.id === id)) return false
 
       currents.docs.forEach((d) => {
         if (d.id !== id) t.update(d.ref, { isCurrent: false, override: null })
       })
       t.update(ref, { isCurrent: true, override: null })
+      return true
     })
+    if (changed) {
+      await recordAuditLog(db, req.user, {
+        action: 'academic_period.set_current',
+        targetType: 'academic_period',
+        targetId: id,
+        summary: 'Set academic period ' + id + ' as current.',
+      })
+    }
     res.json({ ok: true })
   } catch (err) {
     sendError(res, err)
@@ -186,6 +208,12 @@ router.patch('/:id/override', requireRole('admin'), async (req, res) => {
       throw new HttpError(400, 'Set this period as current first')
     }
     await ref.update({ override: mode })
+    await recordAuditLog(getFirestore(), req.user, {
+      action: 'academic_period.enrollment_override_updated',
+      targetType: 'academic_period',
+      targetId: id,
+      summary: 'Updated the enrollment override for academic period ' + id + '.',
+    })
     res.json({ ok: true })
   } catch (err) {
     sendError(res, err)
@@ -206,9 +234,10 @@ router.delete('/:id', requireRole('admin'), async (req, res) => {
       if (snap.data().isCurrent) {
         throw new HttpError(400, 'Cannot delete the current period. Set another period as current first.')
       }
-      const [usedAssignments, existingOfferings] = await Promise.all([
+      const [usedAssignments, existingOfferings, existingFeeSchedules] = await Promise.all([
         t.get(db.collection('enrollmentAssignments').where('periodId', '==', id).limit(1)),
         t.get(db.collection('offerings').where('periodKey', '==', id).limit(1)),
+        t.get(db.collection('tuitionFeeSchedules').where('periodKey', '==', id).limit(1)),
       ])
       if (!usedAssignments.empty) {
         throw new HttpError(
@@ -222,7 +251,19 @@ router.delete('/:id', requireRole('admin'), async (req, res) => {
           'Cannot delete ' + id + ': offerings are still assigned to this period. Remove them first.'
         )
       }
+      if (!existingFeeSchedules.empty) {
+        throw new HttpError(
+          409,
+          'Cannot delete ' + id + ': a tuition fee schedule is configured for this period. Remove the schedule first.'
+        )
+      }
       t.delete(ref)
+    })
+    await recordAuditLog(db, req.user, {
+      action: 'academic_period.deleted',
+      targetType: 'academic_period',
+      targetId: id,
+      summary: 'Deleted academic period ' + id + '.',
     })
     res.json({ ok: true })
   } catch (err) {

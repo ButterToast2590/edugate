@@ -169,6 +169,31 @@ function readMaxSlots(value) {
   return slots
 }
 
+function readCurrencyAmount(value, field = 'amount') {
+  const amountText =
+    typeof value === 'string'
+      ? value.trim()
+      : typeof value === 'number' && Number.isFinite(value)
+        ? String(value)
+        : ''
+  if (!/^(0|[1-9]\d*)(\.\d{1,2})?$/.test(amountText)) {
+    fail(MESSAGES.currencyAmount, field)
+  }
+
+  const [wholePesos, fraction = ''] = amountText.split('.')
+  const amountCents = Number(wholePesos) * 100 + Number(fraction.padEnd(2, '0'))
+  if (!Number.isSafeInteger(amountCents) || amountCents < 1) {
+    fail(MESSAGES.currencyAmount, field)
+  }
+  return amountCents
+}
+
+function readFeeName(value) {
+  const name = squash(value)
+  if (name.length < 1 || name.length > 80) fail(MESSAGES.feeName, 'name')
+  return name
+}
+
 // Optional unless required is true. Digits only, 11 long, starting with 09.
 // +639 is not accepted.
 function readMobile(value, options) {
@@ -242,6 +267,8 @@ module.exports = {
   readYears,
   readUnits,
   readMaxSlots,
+  readCurrencyAmount,
+  readFeeName,
   readMobile,
   readFacultyEmail,
   readStudentEmail,

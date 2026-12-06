@@ -269,10 +269,15 @@ export default function CurriculumManager() {
 
       {loadingBase ? (
         <p className="mt-4 text-sm text-muted">Loading...</p>
-      ) : loadError && programs.length === 0 ? (
-        <p className="mt-4 text-sm text-red-600">
+      ) : loadError ? (
+        <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           {loadError}{' '}
-          <button type="button" onClick={loadBase} className="font-medium text-ios-blue hover:underline">
+          <button
+            type="button"
+            onClick={loadBase}
+            disabled={busy || loadingBase}
+            className="font-medium text-ios-blue hover:underline disabled:opacity-50"
+          >
             Try again
           </button>
         </p>
@@ -309,12 +314,14 @@ export default function CurriculumManager() {
                     setLookupFieldError('')
                     setLookupError('')
                   }}
+                  disabled={busy}
                   aria-invalid={Boolean(lookupFieldError)}
                   aria-describedby={lookupFieldError ? 'curriculum-lookup-code-error' : undefined}
                 />
                 <button
                   type="submit"
-                  className="rounded-full border border-line bg-white px-4 py-2 text-sm font-medium hover:bg-surface"
+                  disabled={busy}
+                  className="rounded-full border border-line bg-white px-4 py-2 text-sm font-medium hover:bg-surface disabled:opacity-50"
                 >
                   Find
                 </button>
@@ -646,6 +653,7 @@ export default function CurriculumManager() {
                   setMoveFieldErrors((current) => ({ ...current, year: '' }))
                   setMoveError('')
                 }}
+                disabled={busy}
                 aria-invalid={Boolean(moveFieldErrors.year)}
                 aria-describedby={moveFieldErrors.year ? 'move-year-error' : undefined}
               >
@@ -671,6 +679,7 @@ export default function CurriculumManager() {
                   setMoveFieldErrors((current) => ({ ...current, semester: '' }))
                   setMoveError('')
                 }}
+                disabled={busy}
                 aria-invalid={Boolean(moveFieldErrors.semester)}
                 aria-describedby={moveFieldErrors.semester ? 'move-semester-error' : undefined}
               >

@@ -16,5 +16,8 @@ export const readScheduleSlots = shared.readScheduleSlots
 export const formatScheduleSummary = shared.formatScheduleSummary
 export const formatRoomSummary = shared.formatRoomSummary
 export const findScheduleConflict = shared.findScheduleConflict
+export const findStudentScheduleConflict = shared.findStudentScheduleConflict
 export const readRequiredInstructor = shared.readRequiredInstructor
+export const readCurrencyAmount = shared.readCurrencyAmount
+export const readFeeName = shared.readFeeName
 export default shared

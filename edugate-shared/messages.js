@@ -26,6 +26,8 @@ const MESSAGES = {
   scheduleOverlap: 'Schedule slots for the same offering cannot overlap on the same day.',
   room: 'Room must be 60 characters or fewer',
   maxSlots: 'Max slots must be a whole number from 1 to 200',
+  currencyAmount: 'Enter a positive amount with no more than 2 decimal places.',
+  feeName: 'Fee name must be 1 to 80 characters.',
   password: 'Password must be 8 to 64 characters',
   auditNotes: 'Audit notes must be 400 characters or fewer.',
   reviewNotes: 'Review notes must be 400 characters or fewer.',

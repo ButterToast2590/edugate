@@ -2,6 +2,15 @@ const express = require('express')
 const { FieldValue, getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
 const { HttpError, sendError, readNotes } = require('edugate-shared')
+const { recordAuditLog } = require('../lib/auditLog')
+const { synchronizeCashierHandoff } = require('../lib/cashierHandoff')
+const { isValidStudentGrade } = require('../lib/gradeScale')
+const {
+  hasPendingPriorGradeReviews,
+  isPriorCurriculumItem,
+  isPriorChecklistComplete,
+  studentTypeFromVerifiedCredits,
+} = require('../lib/studentFlow')
 
 const router = express.Router()
 const db = getFirestore()
@@ -20,6 +29,15 @@ const REQUIRED_FRESHMAN_DOCS = [
 const VALID_DOC_IDS = new Set(REQUIRED_FRESHMAN_DOCS.map((d) => d.id))
 const CORE_DOC_IDS = REQUIRED_FRESHMAN_DOCS.filter((doc) => doc.category === 'CORE').map((doc) => doc.id)
 const VALID_DECISIONS = new Set(['VERIFIED', 'PARTIAL_HOLD', 'REJECTED'])
+
+function mapGradesBySubject(snapshot) {
+  return new Map(
+    snapshot.docs.map((document) => [
+      String(document.data().subjectCode || '').toUpperCase(),
+      document.data(),
+    ])
+  )
+}
 
 function getManilaTodayYMD(now = new Date()) {
   return new Intl.DateTimeFormat('en-CA', {
@@ -168,17 +186,96 @@ router.get('/freshman-appointments/lookup', requireRole('faculty', 'admin'), asy
       appt?.studentName ||
       userData.email ||
       targetUid
-    const enrollmentSnap = targetUid
-      ? await db.collection('enrollments').where('studentUid', '==', targetUid).get()
-      : { docs: [] }
+    const [enrollmentSnap, gradeSnap, curriculumSnap, periodsSnap] = targetUid
+      ? await Promise.all([
+          db.collection('enrollments').where('studentUid', '==', targetUid).get(),
+          db.collection('studentGrades').where('studentUid', '==', targetUid).get(),
+          userData.programCode
+            ? db.collection('curricula').doc(userData.programCode).get()
+            : Promise.resolve(null),
+          db.collection('academicPeriods').where('isCurrent', '==', true).get(),
+        ])
+      : [{ docs: [] }, { docs: [] }, null, { docs: [] }]
     const enrollments = enrollmentSnap.docs
       .map((doc) => ({ id: doc.id, ...doc.data() }))
       .filter((enrollment) => enrollment.status !== 'DROPPED')
       .sort((a, b) => String(a.subjectCode || '').localeCompare(String(b.subjectCode || '')))
+    const curriculumItems =
+      curriculumSnap?.exists && Array.isArray(curriculumSnap.data().items)
+        ? curriculumSnap.data().items
+        : []
+    const academicPeriod = periodsSnap.docs[0]
+    const currentSemester = academicPeriod ? Number(academicPeriod.data().semester) : 0
+    const yearLevel = Number(userData.yearLevel || 1)
+    const priorCurriculumItems = curriculumItems.filter((item) => {
+      return isPriorCurriculumItem(item, yearLevel, currentSemester)
+    })
+    const gradeCodes = [...new Set(
+      gradeSnap.docs.map((document) => String(document.data().subjectCode || '').toUpperCase())
+    )]
+    const subjectCodes = [...new Set([
+      ...gradeCodes,
+      ...priorCurriculumItems.map((item) => String(item.subjectCode || '').toUpperCase()),
+    ])]
+    const subjectSnapshots = await Promise.all(
+      subjectCodes.map((subjectCode) => db.collection('subjects').doc(subjectCode).get())
+    )
+    const subjectByCode = new Map(
+      subjectSnapshots
+        .filter((snapshot) => snapshot.exists)
+        .map((snapshot) => [snapshot.id.toUpperCase(), snapshot.data()])
+    )
+    const gradeRecordsBySubject = mapGradesBySubject(gradeSnap)
+    const checklistGrades = priorCurriculumItems
+      .map((placement) => {
+        const subjectCode = String(placement.subjectCode || '').toUpperCase()
+        const grade = gradeRecordsBySubject.get(subjectCode)
+        const subject = subjectByCode.get(subjectCode)
+        return {
+          subjectCode,
+          subjectTitle: subject?.title || subjectCode,
+          units: Number(subject?.units || 0),
+          year: Number(placement.year || 1),
+          semester: Number(placement.semester || 1),
+          rawGrade: grade?.rawGrade ?? null,
+          grade: grade?.grade ?? null,
+          status: grade?.status || 'UNMARKED',
+          source: grade?.source || null,
+          reviewNotes: grade?.reviewNotes || '',
+        }
+      })
+      .sort((left, right) => left.year - right.year || left.semester - right.semester)
+    const checklistComplete = isPriorChecklistComplete(
+      curriculumItems,
+      gradeRecordsBySubject,
+      yearLevel,
+      currentSemester
+    )
+    const checklistGradeReviewPending = hasPendingPriorGradeReviews(
+      curriculumItems,
+      gradeRecordsBySubject,
+      yearLevel,
+      currentSemester
+    )
+    const verifiedCreditedUnits = checklistGrades.reduce((total, grade) =>
+      grade.status === 'VERIFIED' &&
+        isValidStudentGrade(Number(grade.grade)) &&
+        Number(grade.grade) <= 3
+        ? total + grade.units
+        : total,
+    0)
+    const isNewApplicant =
+      String(userData.enrollmentType || '').toUpperCase() === 'NEW' ||
+      String(userData.lifecycleStatus || '').startsWith('APPLICANT_')
 
     return res.json({
       requiredDocs: REQUIRED_FRESHMAN_DOCS,
       enrollments,
+      checklistGrades,
+      checklistComplete,
+      checklistGradeReviewPending,
+      currentSemester,
+      verifiedCreditedUnits,
       shiftStatus: computeShiftStatus(appt ? { ...appt, startAt, endAt } : null),
       qrMismatch,
       appointment: {
@@ -191,6 +288,7 @@ router.get('/freshman-appointments/lookup', requireRole('faculty', 'admin'), asy
         programCode: userData.programCode || '',
         programName: userData.programName || '',
         enrollmentType: userData.enrollmentType || '',
+        isNewApplicant,
         admitType: userData.admitType || '',
         applicantType: userData.applicantType || 'FRESHMAN',
         studentType: userData.studentType || 'REGULAR',
@@ -426,6 +524,11 @@ router.post('/freshman-appointments/:uid/audit', requireRole('faculty', 'admin')
       throw new HttpError(result.errorStatus, result.error)
     }
 
+    await recordAuditLog(db, req.user, {
+      action: 'freshman_document_review.completed',
+      targetType: 'document_review',
+      summary: 'Completed a freshman document review.',
+    })
     return res.json(result)
   } catch (err) {
     return sendError(res, err)
@@ -449,7 +552,10 @@ router.post(
       const result = await db.runTransaction(async (tx) => {
         const userRef = db.collection('users').doc(uid)
         const enrollmentRef = db.collection('enrollments').doc(enrollmentId)
-        const [userSnap, enrollmentSnap] = await Promise.all([tx.get(userRef), tx.get(enrollmentRef)])
+        const [userSnap, enrollmentSnap] = await Promise.all([
+          tx.get(userRef),
+          tx.get(enrollmentRef),
+        ])
         if (!userSnap.exists || userSnap.data().role !== 'student') {
           return { errorStatus: 404, error: 'Student record not found.' }
         }
@@ -477,6 +583,19 @@ router.post(
         const nextStatus = decision === 'APPROVED' ? 'APPROVED' : 'REJECTED'
         const offeringRef = db.collection('offerings').doc(enrollment.offeringId)
         const offeringSnap = decision === 'REJECTED' ? await tx.get(offeringRef) : null
+        const studentEnrollmentsSnapshot = await tx.get(
+          db.collection('enrollments').where('studentUid', '==', uid)
+        )
+        const cashierHandoff = await synchronizeCashierHandoff(tx, db, {
+          studentUid: uid,
+          periodKey: enrollment.periodKey,
+          enrollments: studentEnrollmentsSnapshot.docs
+            .map((document) => ({ id: document.id, ...document.data() }))
+            .filter((studentEnrollment) => studentEnrollment.periodKey === enrollment.periodKey),
+          updatedEnrollmentId: enrollmentId,
+          updatedStatus: nextStatus,
+        })
+
         if (decision === 'REJECTED') {
           tx.update(enrollmentRef, {
             status: nextStatus,
@@ -501,11 +620,29 @@ router.post(
             updatedAt: now,
           })
         }
-        return { ok: true, enrollmentId, status: nextStatus }
+        return {
+          ok: true,
+          enrollmentId,
+          status: nextStatus,
+          cashierCodeBecameReady: cashierHandoff.becameReady,
+        }
       })
 
       if (result.error) throw new HttpError(result.errorStatus, result.error)
-      return res.json(result)
+      const { cashierCodeBecameReady, ...response } = result
+      await recordAuditLog(db, req.user, {
+        action: 'class_request.reviewed',
+        targetType: 'class_request_review',
+        summary: 'Reviewed a student class request.',
+      })
+      if (cashierCodeBecameReady) {
+        await recordAuditLog(db, req.user, {
+          action: 'cashier_handoff.ready',
+          targetType: 'cashier_handoff',
+          summary: 'Prepared a Cashier confirmation code after Faculty finalized enrollment.',
+        })
+      }
+      return res.json(response)
     } catch (err) {
       return sendError(res, err)
     }
@@ -516,19 +653,25 @@ router.post('/students/:uid/classification', requireRole('faculty', 'admin'), as
   try {
     const uid = String(req.params.uid || '').trim()
     const rawCreditedUnits = req.body?.creditedUnits
-    const creditedUnits =
+    const requestedCreditedUnits =
       rawCreditedUnits === undefined || rawCreditedUnits === null || String(rawCreditedUnits).trim() === ''
         ? NaN
         : Number(rawCreditedUnits)
 
     if (!uid) throw new HttpError(400, 'Student UID is required.')
-    if (!Number.isFinite(creditedUnits) || creditedUnits < 0) {
+    if (!Number.isNaN(requestedCreditedUnits) &&
+      (!Number.isFinite(requestedCreditedUnits) || requestedCreditedUnits < 0)) {
       throw new HttpError(400, 'Enter a valid credited-unit total of zero or more.', 'creditedUnits')
     }
 
     const userRef = db.collection('users').doc(uid)
     const result = await db.runTransaction(async (tx) => {
-      const userSnap = await tx.get(userRef)
+      const [userSnap, appointmentSnap, periodsSnap, gradeSnap] = await Promise.all([
+        tx.get(userRef),
+        tx.get(db.collection('freshmanAppointments').doc(uid)),
+        tx.get(db.collection('academicPeriods').where('isCurrent', '==', true)),
+        tx.get(db.collection('studentGrades').where('studentUid', '==', uid)),
+      ])
       if (!userSnap.exists || userSnap.data().role !== 'student') {
         return { errorStatus: 404, error: 'Student record not found.' }
       }
@@ -537,7 +680,6 @@ router.post('/students/:uid/classification', requireRole('faculty', 'admin'), as
       if (!['TRANSFEREE', 'SHIFTEE'].includes(String(student.applicantType || '').toUpperCase())) {
         return { errorStatus: 400, error: 'Credited-unit evaluation is for shiftee and transferee applicants.' }
       }
-      const appointmentSnap = await tx.get(db.collection('freshmanAppointments').doc(uid))
       const appointment = appointmentSnap.exists ? appointmentSnap.data() : null
       if (
         student.academicCredentialsReceived !== true ||
@@ -547,7 +689,74 @@ router.post('/students/:uid/classification', requireRole('faculty', 'admin'), as
         return { errorStatus: 409, error: 'Record the student credentials as received before evaluating credited units.' }
       }
 
-      const studentType = creditedUnits > 0 ? 'IRREGULAR' : 'REGULAR'
+      const isNewApplicant =
+        String(student.enrollmentType || '').toUpperCase() === 'NEW' ||
+        String(student.lifecycleStatus || '').startsWith('APPLICANT_')
+      let creditedUnits = requestedCreditedUnits
+      if (isNewApplicant) {
+        const programCode = String(student.programCode || '').trim().toUpperCase()
+        const studentCurriculumSnapshot = programCode
+          ? await tx.get(db.collection('curricula').doc(programCode))
+          : null
+        const curriculumItems =
+          studentCurriculumSnapshot?.exists && Array.isArray(studentCurriculumSnapshot.data().items)
+            ? studentCurriculumSnapshot.data().items
+            : []
+        const currentPeriod = periodsSnap.docs[0]
+        if (!studentCurriculumSnapshot?.exists || !currentPeriod) {
+          return { errorStatus: 409, error: 'The current curriculum or academic period is unavailable for checklist evaluation.' }
+        }
+        const gradeRecordsBySubject = mapGradesBySubject(gradeSnap)
+        const yearLevel = Number(student.yearLevel || 1)
+        const currentSemester = Number(currentPeriod.data().semester)
+        if (!isPriorChecklistComplete(curriculumItems, gradeRecordsBySubject, yearLevel, currentSemester)) {
+          return { errorStatus: 409, error: 'Complete every prior-term checklist item before assigning an academic path.' }
+        }
+        if (hasPendingPriorGradeReviews(curriculumItems, gradeRecordsBySubject, yearLevel, currentSemester)) {
+          return { errorStatus: 409, error: 'Faculty must verify or reject each reported prior-term grade before classification.' }
+        }
+
+        const curriculumByCode = new Map(
+          curriculumItems.map((item) => [String(item.subjectCode || '').toUpperCase(), item])
+        )
+        const gradeEntries = gradeSnap.docs
+          .map((document) => document.data())
+          .filter((grade) => {
+            const subjectCode = String(grade.subjectCode || '').toUpperCase()
+            const placement = curriculumByCode.get(subjectCode)
+            return placement && isPriorCurriculumItem(placement, yearLevel, currentSemester)
+          })
+        const subjectSnapshots = await Promise.all(
+          [...new Set(gradeEntries.map((grade) => String(grade.subjectCode || '').toUpperCase()))]
+            .map((subjectCode) => tx.get(db.collection('subjects').doc(subjectCode)))
+        )
+        const subjectUnitsByCode = new Map(
+          subjectSnapshots
+            .filter((snapshot) => snapshot.exists)
+            .map((snapshot) => [snapshot.id.toUpperCase(), Number(snapshot.data().units || 0)])
+        )
+        creditedUnits = gradeEntries.reduce((total, grade) => {
+          const gradeValue = Number(grade.grade)
+          return grade.status === 'VERIFIED' &&
+            isValidStudentGrade(gradeValue) &&
+            gradeValue <= 3
+            ? total + (subjectUnitsByCode.get(String(grade.subjectCode || '').toUpperCase()) || 0)
+            : total
+        }, 0)
+        if (
+          !Number.isNaN(requestedCreditedUnits) &&
+          Math.round(requestedCreditedUnits * 100) !== Math.round(creditedUnits * 100)
+        ) {
+          return {
+            errorStatus: 409,
+            error: 'Credited units are calculated from Faculty-verified checklist grades. Refresh the student record and try again.',
+          }
+        }
+      } else if (!Number.isFinite(creditedUnits)) {
+        return { errorStatus: 400, error: 'Enter a credited-unit total of zero or more.', field: 'creditedUnits' }
+      }
+
+      const studentType = studentTypeFromVerifiedCredits(creditedUnits)
       const now = new Date()
       tx.set(
         userRef,
@@ -567,11 +776,112 @@ router.post('/students/:uid/classification', requireRole('faculty', 'admin'), as
       return { ok: true, studentType, classificationStatus: 'ASSIGNED', creditedUnits }
     })
 
-    if (result.error) throw new HttpError(result.errorStatus, result.error)
+    if (result.error) throw new HttpError(result.errorStatus, result.error, result.field)
+    await recordAuditLog(db, req.user, {
+      action: 'academic_classification.updated',
+      targetType: 'academic_classification',
+      summary: 'Updated an academic classification.',
+    })
     return res.json(result)
   } catch (err) {
     return sendError(res, err)
   }
 })
+
+router.post(
+  '/students/:uid/checklist/:subjectCode/review',
+  requireRole('faculty', 'admin'),
+  async (req, res) => {
+    try {
+      const uid = String(req.params.uid || '').trim()
+      const subjectCode = String(req.params.subjectCode || '').trim().toUpperCase()
+      const decision = String(req.body?.decision || '').trim().toUpperCase()
+      const reviewNotes = readNotes(req.body?.notes, 'notes')
+      if (!uid || !subjectCode) throw new HttpError(400, 'Student and subject are required.')
+      if (!['VERIFIED', 'REJECTED'].includes(decision)) {
+        throw new HttpError(400, 'Choose whether to verify or reject the reported grade.', 'decision')
+      }
+
+      const userRef = db.collection('users').doc(uid)
+      const gradeRef = db.collection('studentGrades').doc(`${uid}__${subjectCode}`)
+      const result = await db.runTransaction(async (transaction) => {
+        const [userSnapshot, gradeSnapshot, periodsSnapshot] = await Promise.all([
+          transaction.get(userRef),
+          transaction.get(gradeRef),
+          transaction.get(db.collection('academicPeriods').where('isCurrent', '==', true)),
+        ])
+        if (!userSnapshot.exists || userSnapshot.data().role !== 'student') {
+          return { errorStatus: 404, error: 'Student record not found.' }
+        }
+        if (!gradeSnapshot.exists || gradeSnapshot.data().studentUid !== uid) {
+          return { errorStatus: 404, error: 'Reported checklist grade not found.' }
+        }
+        const student = userSnapshot.data()
+        if (!['TRANSFEREE', 'SHIFTEE'].includes(String(student.applicantType || '').toUpperCase())) {
+          return { errorStatus: 400, error: 'Checklist grade review is for shiftee and transferee applicants.' }
+        }
+        const currentPeriod = periodsSnapshot.docs[0]
+        const curriculumSnapshot = await transaction.get(
+          db.collection('curricula').doc(String(student.programCode || '').trim().toUpperCase())
+        )
+        if (!currentPeriod || !curriculumSnapshot.exists) {
+          return { errorStatus: 409, error: 'The current curriculum or academic period is unavailable for checklist review.' }
+        }
+        const curriculumItems = Array.isArray(curriculumSnapshot.data().items)
+          ? curriculumSnapshot.data().items
+          : []
+        const curriculumItem = curriculumItems.find(
+          (item) => String(item.subjectCode || '').toUpperCase() === subjectCode
+        )
+        const yearLevel = Number(student.yearLevel || 1)
+        const currentSemester = Number(currentPeriod.data().semester)
+        if (
+          !curriculumItem ||
+          Number(curriculumItem.year) > yearLevel ||
+          (Number(curriculumItem.year) === yearLevel &&
+            Number(curriculumItem.semester) >= currentSemester)
+        ) {
+          return { errorStatus: 400, error: 'Only prior-term checklist grades can be reviewed here.' }
+        }
+        const existingGrade = gradeSnapshot.data()
+        if (!['UNVERIFIED', 'REJECTED'].includes(existingGrade.status)) {
+          return { errorStatus: 409, error: 'This checklist item is not awaiting Faculty grade review.' }
+        }
+        if (
+          decision === 'VERIFIED' &&
+          (!isValidStudentGrade(Number(existingGrade.grade)) ||
+            existingGrade.rawGrade === null ||
+            existingGrade.rawGrade === undefined ||
+            !Number.isFinite(Number(existingGrade.rawGrade)))
+        ) {
+          return { errorStatus: 400, error: 'The reported grade is invalid and cannot be verified.' }
+        }
+
+        const now = new Date()
+        const updatedGrade = {
+          status: decision,
+          checklistStatus: decision === 'VERIFIED' ? 'GRADE_VERIFIED' : 'GRADE_REJECTED',
+          reviewNotes,
+          reviewedAt: now,
+          reviewedByUid: req.user.uid,
+          reviewedByEmail: req.user.email || '',
+          updatedAt: now,
+        }
+        transaction.set(gradeRef, updatedGrade, { merge: true })
+        return { subjectCode, status: decision, reviewNotes }
+      })
+
+      if (result.error) throw new HttpError(result.errorStatus, result.error)
+      await recordAuditLog(db, req.user, {
+        action: 'checklist_grade.reviewed',
+        targetType: 'student_checklist_grade',
+        summary: `Reviewed a reported checklist grade for ${subjectCode}.`,
+      })
+      return res.json(result)
+    } catch (err) {
+      return sendError(res, err)
+    }
+  }
+)
 
 module.exports = router

@@ -44,6 +44,7 @@ export default function ProgramsManager() {
   }, [])
 
   function openDrawer(program) {
+    if (busy) return
     const initial = program
       ? { code: program.code, name: program.name, years: String(program.years) }
       : emptyForm
@@ -139,12 +140,28 @@ export default function ProgramsManager() {
           </p>
         </div>
         <button
+          type="button"
           onClick={() => openDrawer(null)}
-          className="rounded-full bg-ios-blue px-5 py-2 text-sm font-semibold text-white hover:bg-ios-blue-dark"
+          disabled={busy}
+          className="rounded-full bg-ios-blue px-5 py-2 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
         >
           Add course
         </button>
       </div>
+
+      {!loading && loadError && (
+        <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {loadError}{' '}
+          <button
+            type="button"
+            onClick={load}
+            disabled={busy}
+            className="font-medium text-ios-blue hover:underline disabled:opacity-50"
+          >
+            Try again
+          </button>
+        </p>
+      )}
 
       <div className="mt-6 overflow-x-auto rounded-card border border-line bg-white">
         <table className="w-full text-left text-sm">
@@ -196,16 +213,6 @@ export default function ProgramsManager() {
             {loading && (
               <tr>
                 <td colSpan="5" className="px-4 py-6 text-muted">Loading...</td>
-              </tr>
-            )}
-            {!loading && loadError && (
-              <tr>
-                <td colSpan="5" className="px-4 py-6 text-red-600">
-                  {loadError}{' '}
-                  <button onClick={load} className="font-medium text-ios-blue hover:underline">
-                    Try again
-                  </button>
-                </td>
               </tr>
             )}
             {!loading && !loadError && programs.length === 0 && (
@@ -261,7 +268,7 @@ export default function ProgramsManager() {
                 onChange={set('code')}
                 maxLength={20}
                 minLength={2}
-                disabled={drawer.editing !== null}
+                disabled={drawer.editing !== null || busy}
                 aria-invalid={Boolean(fieldErrors.code)}
                 aria-describedby={fieldErrors.code ? 'course-code-error' : undefined}
                 required
@@ -286,6 +293,7 @@ export default function ProgramsManager() {
                 onChange={set('name')}
                 maxLength={100}
                 minLength={3}
+                disabled={busy}
                 autoFocus={drawer.editing !== null}
                 aria-invalid={Boolean(fieldErrors.name)}
                 aria-describedby={fieldErrors.name ? 'course-name-error' : undefined}
@@ -303,6 +311,7 @@ export default function ProgramsManager() {
                 className={fieldClass('years')}
                 value={form.years}
                 onChange={set('years')}
+                disabled={busy}
                 aria-invalid={Boolean(fieldErrors.years)}
                 aria-describedby={fieldErrors.years ? 'course-years-error' : undefined}
               >

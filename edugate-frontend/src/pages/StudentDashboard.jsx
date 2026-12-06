@@ -6,6 +6,7 @@ import { auth } from '../firebase'
 import ConfirmDialog from '../components/ConfirmDialog'
 import FreshmanPhaseOne from '../components/FreshmanPhaseOne'
 import { useToast } from '../components/toastContext'
+import { findStudentScheduleConflict } from 'edugate-shared'
 
 export const QUICK_SCORES = [95, 90, 85, 80, 75]
 
@@ -52,6 +53,24 @@ export function formatDeadlinePH(iso) {
   )
 }
 
+function formatCurrency(cents) {
+  return new Intl.NumberFormat('en-PH', {
+    style: 'currency',
+    currency: 'PHP',
+  }).format(Number(cents || 0) / 100)
+}
+
+function conflictsWithScheduleFit(offering, excludeSaturday, excludeSevenAm) {
+  const slots = Array.isArray(offering.scheduleSlots) ? offering.scheduleSlots : []
+  return slots.some((slot) => {
+    const day = String(slot?.day || '').trim().toLowerCase()
+    const startTime = String(slot?.startTime || '').trim().replace(/\s+/g, '').toUpperCase()
+    const isSaturday = day === 'sat' || day.startsWith('saturday')
+    const isSevenAm = ['07:00', '07:00AM', '7:00AM'].includes(startTime)
+    return (excludeSaturday && isSaturday) || (excludeSevenAm && isSevenAm)
+  })
+}
+
 export default function StudentDashboard() {
   const location = useLocation()
   const toastCtx = useToast()
@@ -75,6 +94,15 @@ export default function StudentDashboard() {
   const verificationCheckInProgress = useRef(false)
   const [droppingId, setDroppingId] = useState('')
   const [confirmDrop, setConfirmDrop] = useState(null)
+  const [confirmNotTaken, setConfirmNotTaken] = useState(null)
+  const [selectedBatchCode, setSelectedBatchCode] = useState('')
+  const [excludeSaturday, setExcludeSaturday] = useState(false)
+  const [excludeSevenAm, setExcludeSevenAm] = useState(false)
+  const [paymentAssessment, setPaymentAssessment] = useState(null)
+  const [paymentPlanKey, setPaymentPlanKey] = useState('')
+  const [paymentLoading, setPaymentLoading] = useState(false)
+  const [paymentSaving, setPaymentSaving] = useState(false)
+  const [paymentError, setPaymentError] = useState('')
 
   const [rawInputs, setRawInputs] = useState({})
   const [savedRawMap, setSavedRawMap] = useState({})
@@ -90,6 +118,25 @@ export default function StudentDashboard() {
       const res = await apiFetch('/api/students/me')
       if (res.error) throw new Error(res.error)
       setData(res)
+      setPaymentAssessment(res.paymentAssessment || null)
+      setPaymentPlanKey(res.paymentAssessment?.selectedPlan?.id || '')
+      if (res.currentPeriod?.periodKey && !res.cashierConfirmation) {
+        apiFetch('/api/students/me/cashier-confirmation', { method: 'POST' })
+          .then((cashierResult) => {
+            if (cashierResult.error) {
+              console.error('Could not prepare the Cashier confirmation code:', cashierResult.error)
+            } else if (cashierResult.cashierConfirmation) {
+              setData((current) =>
+                current?.currentPeriod?.periodKey === res.currentPeriod.periodKey
+                  ? { ...current, cashierConfirmation: cashierResult.cashierConfirmation }
+                  : current
+              )
+            }
+          })
+          .catch((error) => {
+            console.error('Could not prepare the Cashier confirmation code:', error)
+          })
+      }
       setVerificationCooldown(Number(res.profile?.verificationResendAfterSeconds || 0))
 
       const nextRaw = {}
@@ -121,6 +168,7 @@ export default function StudentDashboard() {
         showToast(request.error, 'error')
         return
       }
+
       setVerificationCooldown(Number(request.cooldownSeconds || 60))
       await sendEmailVerification(user)
       showToast('Verification link sent. Check your inbox and spam folder.', 'success')
@@ -134,6 +182,56 @@ export default function StudentDashboard() {
     } finally {
       setVerificationBusy(false)
     }
+  }
+
+  async function handleCopyCashierCode(code) {
+    try {
+      await navigator.clipboard.writeText(code)
+      showToast('Cashier confirmation code copied.', 'success')
+    } catch (error) {
+      console.error('Could not copy the Cashier confirmation code:', error)
+      showToast('Could not copy the code. Select and copy it manually.', 'error')
+    }
+  }
+
+  async function loadPaymentAssessment() {
+    if (paymentLoading || paymentSaving) return
+    setPaymentLoading(true)
+    setPaymentError('')
+    const result = await apiFetch('/api/students/me/payment-assessment')
+    setPaymentLoading(false)
+    if (result.error) {
+      setPaymentError(result.error)
+      return
+    }
+    setPaymentAssessment(result.assessment)
+    setPaymentPlanKey(result.assessment?.selectedPlan?.id || '')
+  }
+
+  async function savePaymentPlan() {
+    if (!paymentPlanKey || paymentSaving || !paymentAssessment) return
+    setPaymentSaving(true)
+    setPaymentError('')
+    const result = await apiFetch('/api/students/me/payment-plan', {
+      method: 'POST',
+      body: JSON.stringify({ planId: paymentPlanKey }),
+    })
+    setPaymentSaving(false)
+    if (result.error) {
+      setPaymentError(result.error)
+      return
+    }
+    setPaymentAssessment(result.assessment)
+    setData((current) =>
+      current
+        ? {
+            ...current,
+            paymentAssessment: result.assessment,
+            cashierConfirmation: result.cashierConfirmation,
+          }
+        : current
+    )
+    showToast('Payment plan saved. Present your Cashier code when paying.', 'success')
   }
 
   const checkEmailVerification = useCallback(async () => {
@@ -233,7 +331,9 @@ export default function StudentDashboard() {
   const groupedCurriculum = useMemo(() => {
     const dirtySet = new Set(dirtyCodes)
     const filtered = (data?.curriculum || []).filter((item) => {
-      if (checklistFilter === 'pending') return item.status === 'PENDING'
+      if (checklistFilter === 'pending') {
+        return ['PENDING', 'NOT_MARKED', 'GRADE_REVIEW_PENDING', 'GRADE_REJECTED'].includes(item.status)
+      }
       if (checklistFilter === 'passed') return item.status === 'PASSED'
       if (checklistFilter === 'unsaved') return dirtySet.has(item.subjectCode)
       return true
@@ -269,28 +369,191 @@ export default function StudentDashboard() {
     () => finalizedEnrollments.reduce((sum, e) => sum + Number(e.units || 0), 0),
     [finalizedEnrollments]
   )
+  const activePaymentAssessment = paymentAssessment || data?.paymentAssessment || null
+  const activePaymentPlanKey =
+    paymentPlanKey || activePaymentAssessment?.selectedPlan?.id || ''
+  const isRegularScheduling = String(data?.profile?.studentType || '').toUpperCase() === 'REGULAR'
+  const checklistGatePending =
+    data?.profile?.checklistComplete === false ||
+    data?.profile?.checklistGradeReviewPending === true
+  const requiredBatchSubjects = (data?.curriculum || []).filter(
+    (item) =>
+      Number(item.semester) === Number(data?.currentPeriod?.semester) &&
+      Number(item.year) === Number(data?.profile?.yearLevel) &&
+      !['PASSED', 'ENROLLED'].includes(item.status)
+  )
+  const requiredBatchCodes = requiredBatchSubjects.map((item) =>
+    String(item.subjectCode || '').toUpperCase()
+  )
+  const existingActiveBatchCodes = new Set(
+    activeEnrollments.map((enrollment) => String(enrollment.batchCode || '').trim().toUpperCase()).filter(Boolean)
+  )
+  const activeOfferings = activeEnrollments
+    .map((enrollment) => (data?.offerings || []).find((offering) => offering.id === enrollment.offeringId))
+    .filter(Boolean)
+  const batchGroups = [...new Set(
+    (data?.offerings || []).map((offering) => String(offering.batchCode || '').trim().toUpperCase()).filter(Boolean)
+  )].map((batchCode) => {
+    const allOfferings = (data?.offerings || []).filter(
+      (offering) => String(offering.batchCode || '').trim().toUpperCase() === batchCode
+    )
+    const offerings = allOfferings.filter((offering) =>
+      requiredBatchCodes.includes(String(offering.subjectCode || '').toUpperCase())
+    )
+    const subjectCounts = new Map()
+    allOfferings.forEach((offering) => {
+      const subjectCode = String(offering.subjectCode || '').toUpperCase()
+      subjectCounts.set(subjectCode, (subjectCounts.get(subjectCode) || 0) + 1)
+    })
+    const complete =
+      requiredBatchCodes.length > 0 &&
+      existingActiveBatchCodes.size <= 1 &&
+      (existingActiveBatchCodes.size === 0 || existingActiveBatchCodes.has(batchCode)) &&
+      requiredBatchCodes.every(
+        (subjectCode) =>
+          offerings.some((offering) => String(offering.subjectCode || '').toUpperCase() === subjectCode) &&
+          subjectCounts.get(subjectCode) === 1 &&
+          allOfferings.find((offering) => String(offering.subjectCode || '').toUpperCase() === subjectCode)
+            ?.eligibility === 'ELIGIBLE'
+      )
+    const scheduleConflict = offerings.some((offering) =>
+      findStudentScheduleConflict(
+        offering,
+          [
+            ...activeOfferings,
+            ...offerings.filter((otherOffering) => otherOffering.id !== offering.id),
+          ]
+      )
+    )
+    const units = requiredBatchSubjects.reduce(
+      (total, subject) => total + Number(subject.units || 0),
+      0
+    )
+    return { batchCode, offerings, complete: complete && !scheduleConflict, units }
+  })
+  const selectedBatchGroup = batchGroups.find((group) => group.batchCode === selectedBatchCode) || null
+  const selectedOfferings = (data?.offerings || []).filter((offering) =>
+    selectedIds.includes(offering.id)
+  )
+  const selectedScheduleConflicts = selectedOfferings
+    .map((offering) =>
+      findStudentScheduleConflict(
+        offering,
+        [
+          ...activeOfferings,
+          ...selectedOfferings.filter((otherOffering) => otherOffering.id !== offering.id),
+        ]
+      )
+    )
+    .filter(Boolean)
+  const uniqueSelectedConflicts = [
+    ...new Map(
+      selectedScheduleConflicts.map((conflict) => {
+        const codes = [
+          conflict.candidateOffering.subjectCode,
+          conflict.selectedOffering.subjectCode,
+        ].sort()
+        return [`${codes.join('__')}__${conflict.day}`, conflict]
+      })
+    ).values(),
+  ]
+  const displayedOfferings = visibleOfferings.filter((offering) => {
+    const isSelected = selectedIds.includes(offering.id)
+    const conflict = findStudentScheduleConflict(
+      offering,
+      [
+        ...activeOfferings,
+        ...selectedOfferings.filter((otherOffering) => otherOffering.id !== offering.id),
+      ]
+    )
+    const excludedByFit = conflictsWithScheduleFit(offering, excludeSaturday, excludeSevenAm)
+    return (isSelected || !conflict) && (isSelected || !excludedByFit)
+  })
+  const selectedSubjectUnits = selectedOfferings.reduce(
+    (total, offering) => total + Number(offering.units || 0),
+    0
+  )
+  const proposedLoadUnits =
+    totalUnits +
+    (isRegularScheduling
+      ? Number(selectedBatchGroup?.units || 0)
+      : selectedSubjectUnits)
+  const hasAvailableFitOfferings = visibleOfferings.some(
+    (offering) => !conflictsWithScheduleFit(offering, excludeSaturday, excludeSevenAm)
+  )
 
   function toggleOffering(id) {
-    setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
-    )
+    if (submitting) return
+    if (selectedIds.includes(id)) {
+      setSelectedIds((previousIds) => previousIds.filter((item) => item !== id))
+      return
+    }
+
+    const offering = (data?.offerings || []).find((item) => item.id === id)
+    if (!offering) return
+    const conflict = findStudentScheduleConflict(offering, [
+      ...activeOfferings,
+      ...selectedOfferings,
+    ])
+    if (conflict) {
+      showToast(
+        `${offering.subjectCode} conflicts with ${conflict.selectedOffering.subjectCode} on ${conflict.day}.`,
+        'error'
+      )
+      return
+    }
+    if (totalUnits + selectedSubjectUnits + Number(offering.units || 0) > 26) {
+      showToast('Your active load cannot exceed 26 units.', 'error')
+      return
+    }
+    setSelectedIds((previousIds) => [...previousIds, id])
   }
 
   async function handleEnrollSubmit(e) {
     e.preventDefault()
-    if (selectedIds.length === 0) {
-      showToast('Select at least one class offering first', 'error')
+    const requestBody = isRegularScheduling
+      ? selectedBatchGroup?.complete
+        ? { batchCode: selectedBatchGroup.batchCode }
+        : null
+      : selectedIds.length > 0
+        ? { offeringIds: selectedIds }
+        : null
+    if (!requestBody) {
+      showToast(
+        isRegularScheduling
+          ? 'Choose a complete batch schedule before submitting.'
+          : 'Select at least one class offering first.',
+        'error'
+      )
+      return
+    }
+    if (checklistGatePending) {
+      showToast('Complete the prior-term checklist and wait for Faculty grade review before enrolling.', 'error')
+      return
+    }
+    if (proposedLoadUnits > 26) {
+      showToast('Your active load cannot exceed 26 units.', 'error')
+      return
+    }
+    if (!isRegularScheduling && uniqueSelectedConflicts.length > 0) {
+      showToast('Remove or change the conflicting subject selections before submitting.', 'error')
       return
     }
     setSubmitting(true)
     try {
       const result = await apiFetch('/api/students/me/enroll', {
         method: 'POST',
-        body: JSON.stringify({ offeringIds: selectedIds }),
+        body: JSON.stringify(requestBody),
       })
       if (result.error) throw new Error(result.error)
-      showToast('Submitted subjects for final faculty check', 'success')
+      showToast(
+        isRegularScheduling
+          ? `Submitted batch ${selectedBatchGroup.batchCode} for Faculty review.`
+          : 'Submitted subjects for final Faculty review.',
+        'success'
+      )
       setSelectedIds([])
+      setSelectedBatchCode('')
       await loadPortal()
       setTab('enrollment')
     } catch (err) {
@@ -306,10 +569,11 @@ export default function StudentDashboard() {
     setConfirmDrop(null)
     setDroppingId(target.id)
     try {
-      await apiFetch('/api/students/me/drop', {
+      const result = await apiFetch('/api/students/me/drop', {
         method: 'POST',
         body: JSON.stringify({ enrollmentId: target.id }),
       })
+      if (result.error) throw new Error(result.error)
       showToast(`Dropped ${target.subjectCode}`, 'success')
       await loadPortal()
     } catch (err) {
@@ -333,10 +597,11 @@ export default function StudentDashboard() {
 
     setSavingCode(subjectCode)
     try {
-      await apiFetch('/api/students/me/grades', {
+      const result = await apiFetch('/api/students/me/grades', {
         method: 'POST',
         body: JSON.stringify({ subjectCode, rawGrade: rawVal }),
       })
+      if (result.error) throw new Error(result.error)
       showToast(`Saved ${subjectCode} (${preview.gradePoint.toFixed(2)}) — pending faculty check`, 'success')
       await loadPortal()
     } catch (err) {
@@ -369,10 +634,11 @@ export default function StudentDashboard() {
 
     setSavingBatch(true)
     try {
-      await apiFetch('/api/students/me/grades', {
+      const result = await apiFetch('/api/students/me/grades', {
         method: 'POST',
         body: JSON.stringify({ grades: payload }),
       })
+      if (result.error) throw new Error(result.error)
       showToast(`Saved ${payload.length} subject grade(s) — pending faculty check`, 'success')
       await loadPortal()
     } catch (err) {
@@ -385,9 +651,10 @@ export default function StudentDashboard() {
   async function handleRemoveGrade(subjectCode) {
     setDeletingCode(subjectCode)
     try {
-      await apiFetch(`/api/students/me/grades/${encodeURIComponent(subjectCode)}`, {
+      const result = await apiFetch(`/api/students/me/grades/${encodeURIComponent(subjectCode)}`, {
         method: 'DELETE',
       })
+      if (result.error) throw new Error(result.error)
       showToast(`Cleared grade for ${subjectCode}`, 'success')
       setRawInputs((prev) => {
         const next = { ...prev }
@@ -404,6 +671,27 @@ export default function StudentDashboard() {
       showToast(err.message || `Could not clear grade for ${subjectCode}`, 'error')
     } finally {
       setDeletingCode('')
+    }
+  }
+
+  async function handleMarkNotTaken(subjectCode) {
+    if (savingCode || savingBatch) return
+    setSavingCode(subjectCode)
+    try {
+      const result = await apiFetch(
+        `/api/students/me/checklist/${encodeURIComponent(subjectCode)}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ status: 'NOT_TAKEN' }),
+        }
+      )
+      if (result.error) throw new Error(result.error)
+      showToast(`${subjectCode} marked Not Taken.`, 'success')
+      await loadPortal()
+    } catch (err) {
+      showToast(err.message || `Could not update ${subjectCode}`, 'error')
+    } finally {
+      setSavingCode('')
     }
   }
 
@@ -511,6 +799,22 @@ export default function StudentDashboard() {
             </div>
           )}
 
+          {profile.emailVerified && !classificationPending && checklistGatePending && (
+            <div role="status" className="mt-4 rounded-2xl border border-amber-200 bg-amber-50/80 p-4 text-sm text-amber-900">
+              <p className="font-semibold">Complete your prior-term checklist before scheduling.</p>
+              <p className="mt-1 text-xs">
+                Mark each prior subject Not Taken or report its grade. Unverified grades do not count as credit or satisfy prerequisites; Faculty must review reported grades before scheduling unlocks.
+              </p>
+              <button
+                type="button"
+                onClick={() => setTab('checklist')}
+                className="mt-3 rounded-full border border-amber-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+              >
+                Open curriculum checklist
+              </button>
+            </div>
+          )}
+
           {profile.emailVerified && <div className="mt-4 rounded-2xl border border-white/80 bg-white/55 px-4 py-2.5 text-xs text-slate-700 backdrop-blur-md">
             {currentPeriod ? (
               <>
@@ -525,6 +829,44 @@ export default function StudentDashboard() {
               <span className="text-slate-500">No active academic period set</span>
             )}
           </div>}
+
+          {profile.emailVerified && data.cashierConfirmation?.status === 'READY' && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-4 py-3">
+              <div>
+                <p className="text-sm font-semibold text-emerald-900">Cashier confirmation code</p>
+                <p className="mt-1 text-xs text-emerald-800">
+                  {data.paymentAssessment?.selectedPlan?.label
+                    ? `${data.paymentAssessment.selectedPlan.label} selected. Show this code to the Cashier with your payment.`
+                    : 'Show this code to the Cashier for your current-period enrollment.'}
+                </p>
+                <p className="mt-2 font-mono text-lg font-bold tracking-[0.2em] text-slate-900">
+                  {data.cashierConfirmation.code}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleCopyCashierCode(data.cashierConfirmation.code)}
+                className="rounded-full border border-emerald-300 bg-white px-4 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+              >
+                Copy code
+              </button>
+            </div>
+          )}
+          {profile.emailVerified && data.cashierConfirmation?.status === 'PENDING_FACULTY_REVIEW' && (
+            <div role="status" className="mt-4 rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-sm text-amber-900">
+              Your Cashier confirmation code will be available after Faculty finishes reviewing all class requests for this period.
+            </div>
+          )}
+          {profile.emailVerified && data.cashierConfirmation?.status === 'PENDING_PAYMENT_PLAN' && (
+            <div role="status" className="mt-4 rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-sm text-amber-900">
+              Faculty has finalized your load. Choose a down-payment option in the Payment plan tab to receive your Cashier code.
+            </div>
+          )}
+          {profile.emailVerified && data.cashierConfirmation?.status === 'PAID' && (
+            <div role="status" className="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-sm text-emerald-900">
+              Your payment is recorded. Your RAF is available in Schedule / RAF.
+            </div>
+          )}
         </div>
 
         {profile.emailVerified && (isApplicantOnboarding ? (
@@ -576,103 +918,308 @@ export default function StudentDashboard() {
               >
                 Schedule / RAF
               </button>
+              <button
+                type="button"
+                onClick={() => setTab('payment')}
+                className={`rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
+                  tab === 'payment'
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
+                }`}
+              >
+                Payment plan
+              </button>
             </div>
 
             {tab === 'enroll' && (
               <form onSubmit={handleEnrollSubmit} className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="inline-flex rounded-full border border-white/80 bg-white/65 p-1 backdrop-blur-xl">
-                    <button
-                      type="button"
-                      onClick={() => setOfferingScope('curriculum')}
-                      className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
-                        activeOfferingScope === 'curriculum'
-                          ? 'bg-[#007AFF] text-white shadow-sm'
-                          : 'text-slate-700 hover:text-slate-900'
-                      }`}
-                    >
-                      My curriculum
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setOfferingScope('all')}
-                      className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
-                        activeOfferingScope === 'all'
-                          ? 'bg-[#007AFF] text-white shadow-sm'
-                          : 'text-slate-700 hover:text-slate-900'
-                      }`}
-                    >
-                      All open offerings
-                    </button>
+                <div className="rounded-[24px] border border-white/85 bg-white/75 p-4 shadow-[0_10px_30px_rgba(15,23,42,0.05)] backdrop-blur-2xl">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-base font-semibold text-slate-900">
+                        {isRegularScheduling ? 'Choose a fixed batch schedule' : 'Choose individual subject offerings'}
+                      </h2>
+                      <p className="mt-1 text-xs text-slate-600">
+                        {isRegularScheduling
+                          ? 'A regular batch is submitted as one schedule. Subjects cannot be mixed across batches.'
+                          : 'Select eligible subjects from your year level and earlier years in the active semester.'}
+                      </p>
+                    </div>
+                    <p className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                      proposedLoadUnits > 26 ? 'bg-red-50 text-red-700' : 'bg-slate-100 text-slate-800'
+                    }`}>
+                      Load: {isRegularScheduling ? totalUnits + (selectedBatchGroup?.units || 0) : totalUnits + selectedSubjectUnits}/26 units
+                    </p>
                   </div>
 
-                  <button
-                    type="submit"
-                    disabled={submitting || classificationPending || !currentPeriod?.enrollmentOpen || selectedIds.length === 0}
-                    className="rounded-full bg-[#007AFF] px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-600 disabled:opacity-45 sm:text-sm"
-                  >
-                    {submitting ? 'Submitting...' : `Submit ${selectedIds.length} for faculty check`}
-                  </button>
+                  {!isRegularScheduling && (
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                      <div className="inline-flex rounded-full border border-white/80 bg-white/65 p-1 backdrop-blur-xl">
+                        <button
+                          type="button"
+                          onClick={() => setOfferingScope('curriculum')}
+                          className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
+                            activeOfferingScope === 'curriculum'
+                              ? 'bg-[#007AFF] text-white shadow-sm'
+                              : 'text-slate-700 hover:text-slate-900'
+                          }`}
+                        >
+                          My curriculum
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setOfferingScope('all')}
+                          className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
+                            activeOfferingScope === 'all'
+                              ? 'bg-[#007AFF] text-white shadow-sm'
+                              : 'text-slate-700 hover:text-slate-900'
+                          }`}
+                        >
+                          All open offerings
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-4 text-xs text-slate-700">
+                        <label className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={excludeSaturday}
+                            onChange={(event) => setExcludeSaturday(event.target.checked)}
+                            className="h-4 w-4 accent-[#007AFF]"
+                          />
+                          Exclude Saturday
+                        </label>
+                        <label className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={excludeSevenAm}
+                            onChange={(event) => setExcludeSevenAm(event.target.checked)}
+                            className="h-4 w-4 accent-[#007AFF]"
+                          />
+                          Exclude 7:00 AM
+                        </label>
+                      </div>
+                    </div>
+                  )}
+
+                  {isRegularScheduling ? (
+                    <div className="mt-4">
+                      <label className="flex max-w-md flex-col gap-1.5 text-sm font-medium text-slate-800">
+                        Available batch
+                        <select
+                          value={selectedBatchCode}
+                          disabled={submitting || classificationPending}
+                          onChange={(event) => {
+                            setSelectedBatchCode(event.target.value)
+                            setSelectedIds([])
+                          }}
+                          className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60"
+                        >
+                          <option value="">Choose a complete batch</option>
+                          {batchGroups.map((group) => (
+                            <option
+                              key={group.batchCode}
+                              value={group.batchCode}
+                              disabled={!group.complete || totalUnits + group.units > 26}
+                            >
+                              Batch {group.batchCode}
+                              {!group.complete ? ' — incomplete or conflicting schedule' : ''}
+                              {group.complete && totalUnits + group.units > 26 ? ' — exceeds 26-unit limit' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      {existingActiveBatchCodes.size === 1 && (
+                        <p className="mt-2 text-xs text-slate-600">
+                          Your active enrollment is already assigned to batch {[...existingActiveBatchCodes][0]}.
+                        </p>
+                      )}
+                      {requiredBatchCodes.length === 0 ? (
+                        <p role="status" className="mt-3 rounded-xl bg-slate-100 px-3.5 py-2.5 text-sm text-slate-700">
+                          There are no remaining batch subjects to submit for this term.
+                        </p>
+                      ) : batchGroups.length === 0 ? (
+                        <p role="status" className="mt-3 rounded-xl bg-amber-50 px-3.5 py-2.5 text-sm text-amber-800">
+                          No batch-coded schedules are available. Contact the Registrar to assign batch codes to this term&apos;s offerings.
+                        </p>
+                      ) : !batchGroups.some((group) => group.complete) ? (
+                        <p role="status" className="mt-3 rounded-xl bg-amber-50 px-3.5 py-2.5 text-sm text-amber-800">
+                          No complete, conflict-free batch is available for your remaining subjects. Contact the Registrar for help.
+                        </p>
+                      ) : null}
+                      {selectedBatchGroup && (
+                        <div className="mt-4 overflow-x-auto rounded-2xl border border-slate-200 bg-white/75">
+                          <table className="w-full text-left text-sm">
+                            <thead className="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                              <tr>
+                                <th className="p-3">Subject</th>
+                                <th className="p-3">Section</th>
+                                <th className="p-3">Schedule</th>
+                                <th className="p-3">Units</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200/70">
+                              {selectedBatchGroup.offerings.map((offering) => (
+                                <tr key={offering.id}>
+                                  <td className="p-3">
+                                    <div className="font-semibold text-slate-900">{offering.subjectCode}</div>
+                                    <div className="text-xs text-slate-600">{offering.subjectTitle}</div>
+                                  </td>
+                                  <td className="p-3">{offering.section}</td>
+                                  <td className="p-3">
+                                    {offering.scheduleSlots?.length
+                                      ? offering.scheduleSlots.map((slot) =>
+                                          `${slot.day} ${slot.startTime}–${slot.endTime}`
+                                        ).join(' · ')
+                                      : offering.schedule || 'To be announced'}
+                                  </td>
+                                  <td className="p-3">{offering.units}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      {uniqueSelectedConflicts.length > 0 && (
+                        <div role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800">
+                          <p className="font-semibold">Selected schedules conflict</p>
+                          <ul className="mt-1 list-inside list-disc">
+                            {uniqueSelectedConflicts.map((conflict, index) => (
+                              <li key={`${conflict.candidateOffering.id}-${index}`}>
+                                {conflict.candidateOffering.subjectCode} conflicts with {conflict.selectedOffering.subjectCode} on {conflict.day}.
+                              </li>
+                            ))}
+                          </ul>
+                          <p className="mt-1 text-xs">Remove or change a selected subject to continue.</p>
+                        </div>
+                      )}
+                      {(excludeSaturday || excludeSevenAm) && !hasAvailableFitOfferings && (
+                        <p role="status" className="mt-3 rounded-xl bg-amber-50 px-3.5 py-2.5 text-sm text-amber-800">
+                          No offerings match these schedule-fit filters. Change your filters to see more options.
+                        </p>
+                      )}
+                      <div className="mt-4 flex flex-wrap gap-2 text-xs text-slate-700">
+                        <span className="rounded-full bg-slate-100 px-3 py-1.5">Active load: {totalUnits} units</span>
+                        <span className="rounded-full bg-slate-100 px-3 py-1.5">Selected: {selectedSubjectUnits} units</span>
+                        <span className="rounded-full bg-slate-100 px-3 py-1.5">Maximum: 26 units</span>
+                      </div>
+                      <div className="mt-4 overflow-x-auto rounded-[24px] border border-white/85 bg-white/75 shadow-[0_10px_30px_rgba(15,23,42,0.05)] backdrop-blur-2xl">
+                        <table className="w-full text-left text-sm">
+                          <thead className="border-b border-slate-200/70 bg-white/50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                            <tr>
+                              <th className="p-3.5">Pick</th>
+                              <th className="p-3.5">Subject</th>
+                              <th className="p-3.5">Section</th>
+                              <th className="p-3.5">Schedule</th>
+                              <th className="p-3.5">Units</th>
+                              <th className="p-3.5">Availability</th>
+                              <th className="p-3.5">Status / Notes</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200/60">
+                            {displayedOfferings.length === 0 ? (
+                              <tr>
+                                <td colSpan={7} className="p-5 text-center text-slate-500">
+                                  {visibleOfferings.length === 0
+                                    ? 'No class offerings found for this filter.'
+                                    : !hasAvailableFitOfferings
+                                      ? 'No schedules remain after applying the selected fit filters.'
+                                      : 'All remaining schedules conflict with an active or selected class. Remove a conflicting selection to see more.'}
+                                </td>
+                              </tr>
+                            ) : (
+                              displayedOfferings.map((offering) => {
+                                const eligible = offering.eligibility === 'ELIGIBLE'
+                                const checked = selectedIds.includes(offering.id)
+                                const conflict = findStudentScheduleConflict(
+                                  offering,
+                                  [
+                                    ...activeOfferings,
+                                    ...selectedOfferings.filter((otherOffering) => otherOffering.id !== offering.id),
+                                  ]
+                                )
+                                return (
+                                  <tr
+                                    key={offering.id}
+                                    className={conflict && checked ? 'bg-red-50' : !eligible ? 'bg-white/35 text-slate-400' : 'hover:bg-white/45'}
+                                  >
+                                    <td className="p-3.5">
+                                      <input
+                                        type="checkbox"
+                                        disabled={
+                                          (!eligible && !checked) ||
+                                          classificationPending ||
+                                          submitting ||
+                                          (!checked && totalUnits + selectedSubjectUnits + Number(offering.units || 0) > 26)
+                                        }
+                                        checked={checked}
+                                        onChange={() => toggleOffering(offering.id)}
+                                        className="h-4 w-4 rounded accent-[#007AFF]"
+                                      />
+                                    </td>
+                                    <td className="p-3.5">
+                                      <div className="font-semibold text-slate-900">{offering.subjectCode}</div>
+                                      <div className="text-xs text-slate-600">{offering.subjectTitle}</div>
+                                    </td>
+                                    <td className="p-3.5 text-slate-800">{offering.section}</td>
+                                    <td className="p-3.5 text-xs text-slate-700">
+                                      {offering.scheduleSlots?.length
+                                        ? offering.scheduleSlots.map((slot) =>
+                                            `${slot.day} ${slot.startTime}–${slot.endTime}`
+                                          ).join(' · ')
+                                        : offering.schedule || 'To be announced'}
+                                    </td>
+                                    <td className="p-3.5 text-slate-800">{offering.units}</td>
+                                    <td className="p-3.5 text-slate-700">
+                                      {offering.enrolledCount}/{offering.maxSlots}
+                                    </td>
+                                    <td className="p-3.5 text-xs">
+                                      {conflict && checked ? (
+                                        <span className="font-semibold text-red-700">
+                                          Conflicts with {conflict.selectedOffering.subjectCode}
+                                        </span>
+                                      ) : eligible ? (
+                                        <span className="font-medium text-slate-800">Eligible</span>
+                                      ) : (
+                                        <span className="text-slate-500">{offering.blockReason}</span>
+                                      )}
+                                    </td>
+                                  </tr>
+                                )
+                              })
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  )}
                 </div>
 
-                <div className="overflow-x-auto rounded-[24px] border border-white/85 bg-white/75 shadow-[0_10px_30px_rgba(15,23,42,0.05)] backdrop-blur-2xl">
-                  <table className="w-full text-left text-sm">
-                    <thead className="border-b border-slate-200/70 bg-white/50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                      <tr>
-                        <th className="p-3.5">Pick</th>
-                        <th className="p-3.5">Subject</th>
-                        <th className="p-3.5">Section</th>
-                        <th className="p-3.5">Units</th>
-                        <th className="p-3.5">Slots</th>
-                        <th className="p-3.5">Status / Notes</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200/60">
-                      {visibleOfferings.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="p-5 text-center text-slate-500">
-                            No class offerings found for this filter.
-                          </td>
-                        </tr>
-                      ) : (
-                        visibleOfferings.map((o) => {
-                          const eligible = o.eligibility === 'ELIGIBLE'
-                          const checked = selectedIds.includes(o.id)
-                          return (
-                            <tr key={o.id} className={!eligible ? 'bg-white/35 text-slate-400' : 'hover:bg-white/45'}>
-                              <td className="p-3.5">
-                                <input
-                                  type="checkbox"
-                                  disabled={!eligible || classificationPending}
-                                  checked={checked}
-                                  onChange={() => toggleOffering(o.id)}
-                                  className="h-4 w-4 rounded accent-[#007AFF]"
-                                />
-                              </td>
-                              <td className="p-3.5">
-                                <div className="font-semibold text-slate-900">{o.subjectCode}</div>
-                                <div className="text-xs text-slate-600">{o.subjectTitle}</div>
-                              </td>
-                              <td className="p-3.5 text-slate-800">{o.section}</td>
-                              <td className="p-3.5 text-slate-800">{o.units}</td>
-                              <td className="p-3.5 text-slate-700">
-                                {o.enrolledCount}/{o.maxSlots}
-                              </td>
-                              <td className="p-3.5 text-xs">
-                                {eligible ? (
-                                  <span className="font-medium text-slate-800">
-                                    Eligible{o.usesUnverifiedPrereq ? ' • unverified prior grade' : ''}
-                                  </span>
-                                ) : (
-                                  <span className="text-slate-500">{o.blockReason}</span>
-                                )}
-                              </td>
-                            </tr>
-                          )
-                        })
-                      )}
-                    </tbody>
-                  </table>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={
+                      submitting ||
+                      classificationPending ||
+                      checklistGatePending ||
+                      !currentPeriod?.enrollmentOpen ||
+                      proposedLoadUnits > 26 ||
+                      (isRegularScheduling
+                        ? !selectedBatchGroup?.complete
+                        : selectedIds.length === 0 || uniqueSelectedConflicts.length > 0)
+                    }
+                    className="rounded-full bg-[#007AFF] px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-600 disabled:opacity-45"
+                  >
+                    {submitting
+                      ? 'Submitting...'
+                      : isRegularScheduling
+                        ? selectedBatchGroup
+                          ? `Submit batch ${selectedBatchGroup.batchCode} for Faculty review`
+                          : 'Choose a batch schedule'
+                        : `Submit ${selectedIds.length} subject${selectedIds.length === 1 ? '' : 's'} for Faculty review`}
+                  </button>
                 </div>
               </form>
             )}
@@ -767,50 +1314,161 @@ export default function StudentDashboard() {
                       {profile.firstName} {profile.middleName} {profile.lastName} · Enrollment No. {profile.enrollmentNumber || 'Pending'}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => window.print()}
-                    className="rounded-full bg-[#007AFF] px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-600 print:hidden"
-                  >
-                    Print / Save as PDF
-                  </button>
+                  {data.rafRecord?.status === 'GENERATED' && data.cashierConfirmation?.status === 'PAID' && (
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="rounded-full bg-[#007AFF] px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-600 print:hidden"
+                    >
+                      Print / Save as PDF
+                    </button>
+                  )}
                 </div>
-                <div className="mb-3 text-xs font-semibold text-slate-800">
-                  Approved load: {finalizedUnits} units
-                </div>
-                {finalizedEnrollments.length === 0 ? (
+                {data.rafRecord?.status !== 'GENERATED' || data.cashierConfirmation?.status !== 'PAID' ? (
                   <p className="rounded-2xl bg-white/70 p-4 text-sm text-slate-600">
-                    Your softcopy RAF will appear here after Faculty approves your submitted class load.
+                    The RAF will be generated and made available here after the Cashier records your selected down payment.
                   </p>
                 ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-sm">
-                      <thead className="border-b border-slate-200/70 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                        <tr>
-                          <th className="p-3">Subject</th>
-                          <th className="p-3">Section</th>
-                          <th className="p-3">Schedule</th>
-                          <th className="p-3">Room</th>
-                          <th className="p-3">Instructor</th>
-                          <th className="p-3">Units</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200/60">
-                        {finalizedEnrollments.map((enrollment) => (
-                          <tr key={enrollment.id}>
-                            <td className="p-3">
-                              <div className="font-semibold text-slate-900">{enrollment.subjectCode}</div>
-                              <div className="text-xs text-slate-600">{enrollment.subjectTitle}</div>
-                            </td>
-                            <td className="p-3">{enrollment.section}</td>
-                            <td className="p-3">{enrollment.schedule || 'To be announced'}</td>
-                            <td className="p-3">{enrollment.room || 'To be announced'}</td>
-                            <td className="p-3">{enrollment.instructor || 'To be announced'}</td>
-                            <td className="p-3">{enrollment.units}</td>
+                  <>
+                    <div className="mb-3 text-xs font-semibold text-slate-800">
+                      Approved load: {data.rafRecord.units ?? finalizedUnits} units · Down payment received:{' '}
+                      {formatCurrency(data.paymentAssessment?.selectedPlan?.downPaymentCents)}
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-sm">
+                        <thead className="border-b border-slate-200/70 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          <tr>
+                            <th className="p-3">Subject</th>
+                            <th className="p-3">Section</th>
+                            <th className="p-3">Schedule</th>
+                            <th className="p-3">Room</th>
+                            <th className="p-3">Instructor</th>
+                            <th className="p-3">Units</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200/60">
+                          {(data.rafRecord.approvedEnrollments || []).map((enrollment) => (
+                            <tr key={enrollment.id}>
+                              <td className="p-3">
+                                <div className="font-semibold text-slate-900">{enrollment.subjectCode}</div>
+                                <div className="text-xs text-slate-600">{enrollment.subjectTitle}</div>
+                              </td>
+                              <td className="p-3">{enrollment.section}</td>
+                              <td className="p-3">{enrollment.schedule || 'To be announced'}</td>
+                              <td className="p-3">{enrollment.room || 'To be announced'}</td>
+                              <td className="p-3">{enrollment.instructor || 'To be announced'}</td>
+                              <td className="p-3">{enrollment.units}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </section>
+            )}
+
+            {tab === 'payment' && (
+              <section className="rounded-[24px] border border-white/85 bg-white/75 p-5 shadow-[0_10px_30px_rgba(15,23,42,0.05)] backdrop-blur-2xl sm:p-6">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-lg font-semibold text-slate-900">Tuition assessment and payment plan</h2>
+                    <p className="mt-1 text-sm text-slate-600">
+                      Choose a down-payment option after Faculty has finalized your approved class load.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={loadPaymentAssessment}
+                    disabled={paymentLoading || paymentSaving || !profile.emailVerified}
+                    className="rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    {paymentLoading ? 'Loading assessment...' : 'Refresh assessment'}
+                  </button>
+                </div>
+
+                {paymentError && (
+                  <p role="alert" className="mt-4 rounded-xl bg-red-50 px-3.5 py-2.5 text-sm text-red-700">
+                    {paymentError}
+                  </p>
+                )}
+
+                {activePaymentAssessment ? (
+                  <>
+                    <div className="mt-5 grid gap-3 sm:grid-cols-3">
+                      <div className="rounded-2xl bg-white/80 p-4">
+                        <p className="text-xs text-slate-500">Approved units</p>
+                        <p className="mt-1 text-lg font-semibold text-slate-900">{activePaymentAssessment.units}</p>
+                      </div>
+                      <div className="rounded-2xl bg-white/80 p-4">
+                        <p className="text-xs text-slate-500">Tuition and fixed fees</p>
+                        <p className="mt-1 text-lg font-semibold text-slate-900">
+                          {formatCurrency(activePaymentAssessment.totalCents)}
+                        </p>
+                      </div>
+                      <div className="rounded-2xl bg-white/80 p-4">
+                        <p className="text-xs text-slate-500">Period</p>
+                        <p className="mt-1 text-sm font-semibold text-slate-900">
+                          {activePaymentAssessment.periodLabel}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="mt-5 grid gap-3 md:grid-cols-2">
+                      {activePaymentAssessment.paymentOptions?.map((option) => (
+                        <button
+                          key={option.id}
+                          type="button"
+                          disabled={paymentSaving || data.cashierConfirmation?.status === 'PAID'}
+                          onClick={() => setPaymentPlanKey(option.id)}
+                          aria-pressed={activePaymentPlanKey === option.id}
+                          className={`rounded-2xl border p-4 text-left transition disabled:opacity-60 ${
+                            activePaymentPlanKey === option.id
+                              ? 'border-ios-blue bg-blue-50 ring-2 ring-blue-100'
+                              : 'border-slate-200 bg-white/75 hover:bg-white'
+                          }`}
+                        >
+                          <span className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-900">{option.label}</span>
+                            <span className="text-xs font-medium text-slate-500">{option.percentage}% down</span>
+                          </span>
+                          <span className="mt-3 block text-xl font-bold text-slate-900">
+                            {formatCurrency(option.downPaymentCents)}
+                          </span>
+                          <span className="mt-1 block text-xs text-slate-600">
+                            Remaining assessed balance: {formatCurrency(option.remainingCents)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                    {activePaymentAssessment.selectedPlan && (
+                      <p role="status" className="mt-4 rounded-xl bg-emerald-50 px-3.5 py-2.5 text-sm text-emerald-900">
+                        Saved plan: <strong>{activePaymentAssessment.selectedPlan.label}</strong>. Your Cashier code is ready.
+                      </p>
+                    )}
+                    <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+                      <p className="text-xs text-slate-600">
+                        The selected down payment must be received by the Cashier before your RAF is issued.
+                      </p>
+                      <button
+                        type="button"
+                        disabled={
+                          paymentSaving ||
+                          paymentLoading ||
+                          !activePaymentPlanKey ||
+                          data.cashierConfirmation?.status === 'PAID'
+                        }
+                        onClick={savePaymentPlan}
+                        className="rounded-full bg-ios-blue px-5 py-2.5 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
+                      >
+                        {paymentSaving ? 'Saving...' : 'Save payment plan'}
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="mt-5 rounded-2xl bg-white/80 p-4 text-sm text-slate-600">
+                    {finalizedEnrollments.length === 0
+                      ? 'A payment assessment will appear after at least one class is approved by Faculty.'
+                      : 'Load your assessment after Faculty has completed review of all class requests.'}
                   </div>
                 )}
               </section>
@@ -890,7 +1548,9 @@ export default function StudentDashboard() {
                                 String(draftRaw).trim() !== '' &&
                                 String(draftRaw).trim() !== String(savedRawMap[code] ?? '').trim()
 
-                              const displayGrade = preview.valid
+                              const displayGrade = item.checklistStatus === 'NOT_TAKEN'
+                                ? 'Not Taken'
+                                : preview.valid
                                 ? preview.gradePoint.toFixed(2)
                                 : item.grade !== null && item.grade !== undefined
                                   ? Number(item.grade).toFixed(2)
@@ -978,6 +1638,30 @@ export default function StudentDashboard() {
                                           {deletingCode === code ? 'Clearing...' : 'Clear'}
                                         </button>
                                       )}
+                                      {!isVerified && item.status !== 'PASSED' && (
+                                        <button
+                                          type="button"
+                                          disabled={
+                                            savingCode === code ||
+                                            savingBatch ||
+                                            deletingCode === code ||
+                                            isDirty
+                                          }
+                                          onClick={() =>
+                                            setConfirmNotTaken({
+                                              subjectCode: code,
+                                              replacingGrade: item.checklistStatus === 'GRADE_REPORTED',
+                                            })
+                                          }
+                                          className="rounded-full border border-slate-300/80 bg-white/75 px-2.5 py-1 text-xs text-slate-700 transition hover:bg-white disabled:opacity-50"
+                                        >
+                                          {savingCode === code
+                                            ? 'Saving...'
+                                            : item.checklistStatus === 'NOT_TAKEN'
+                                              ? 'Not Taken'
+                                              : 'Mark Not Taken'}
+                                        </button>
+                                      )}
                                     </div>
                                   </td>
                                 </tr>
@@ -1002,6 +1686,23 @@ export default function StudentDashboard() {
             danger
             onConfirm={handleConfirmDrop}
             onCancel={() => setConfirmDrop(null)}
+          />
+        )}
+        {confirmNotTaken && (
+          <ConfirmDialog
+            title="Mark subject Not Taken?"
+            message={
+              confirmNotTaken.replacingGrade
+                ? `This replaces your unverified grade entry for ${confirmNotTaken.subjectCode}. You can enter a grade again later.`
+                : `${confirmNotTaken.subjectCode} will be recorded as Not Taken on your checklist.`
+            }
+            confirmLabel="Mark Not Taken"
+            onConfirm={async () => {
+              const { subjectCode } = confirmNotTaken
+              setConfirmNotTaken(null)
+              await handleMarkNotTaken(subjectCode)
+            }}
+            onCancel={() => setConfirmNotTaken(null)}
           />
         )}
       </div>

@@ -2,6 +2,9 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { signOut } from 'firebase/auth'
 import { auth } from '../firebase'
+import ErrorBoundary from '../components/ErrorBoundary'
+import { useToast } from '../components/toastContext'
+import shared from 'edugate-shared'
 import AcademicPeriods from '../components/AcademicPeriods'
 import ProgramsManager from '../components/ProgramsManager'
 import SubjectsManager from '../components/SubjectsManager'
@@ -9,6 +12,8 @@ import CurriculumManager from '../components/CurriculumManager'
 import FacultyManagement from '../components/FacultyManagement'
 import EnrollmentPersonnel from '../components/EnrollmentPersonnel'
 import OfferingsManager from '../components/OfferingsManager'
+import AdminAuditLog from '../components/AdminAuditLog'
+import TuitionFeesManager from '../components/TuitionFeesManager'
 
 const tabs = [
   { id: 'periods', label: 'Academic periods' },
@@ -18,15 +23,27 @@ const tabs = [
   { id: 'faculty', label: 'Faculty' },
   { id: 'personnel', label: 'Enrollment personnel' },
   { id: 'offerings', label: 'Offerings' },
+  { id: 'tuition-fees', label: 'Tuition & Fees' },
+  { id: 'audit-log', label: 'Audit Log' },
 ]
 
 export default function AdminDashboard() {
   const navigate = useNavigate()
+  const toast = useToast()
   const [tab, setTab] = useState('periods')
+  const [signingOut, setSigningOut] = useState(false)
 
   async function handleSignOut() {
-    await signOut(auth)
-    navigate('/login')
+    if (signingOut) return
+    setSigningOut(true)
+    try {
+      await signOut(auth)
+      navigate('/login')
+    } catch (error) {
+      console.error('Could not sign out of the Admin portal:', error)
+      toast.error(shared.MESSAGES.misunderstood)
+      setSigningOut(false)
+    }
   }
 
   return (
@@ -39,9 +56,10 @@ export default function AdminDashboard() {
         <button
           type="button"
           onClick={handleSignOut}
-          className="rounded-full border border-line bg-white px-5 py-2 text-sm font-medium text-ink hover:bg-surface"
+          disabled={signingOut}
+          className="rounded-full border border-line bg-white px-5 py-2 text-sm font-medium text-ink hover:bg-surface disabled:opacity-50"
         >
-          Sign out
+          {signingOut ? 'Signing out...' : 'Sign out'}
         </button>
       </div>
 
@@ -51,11 +69,13 @@ export default function AdminDashboard() {
             key={t.id}
             type="button"
             onClick={() => setTab(t.id)}
+            disabled={signingOut}
             className={
               'pb-2.5 text-sm font-medium transition-colors ' +
               (tab === t.id
                 ? 'border-b-2 border-ios-blue text-ios-blue'
-                : 'text-muted hover:text-ink')
+                : 'text-muted hover:text-ink') +
+              (signingOut ? ' opacity-50' : '')
             }
           >
             {t.label}
@@ -63,13 +83,21 @@ export default function AdminDashboard() {
         ))}
       </nav>
 
-      {tab === 'periods' && <AcademicPeriods />}
-      {tab === 'courses' && <ProgramsManager />}
-      {tab === 'subjects' && <SubjectsManager />}
-      {tab === 'curriculum' && <CurriculumManager />}
-      {tab === 'faculty' && <FacultyManagement />}
-      {tab === 'personnel' && <EnrollmentPersonnel />}
-      {tab === 'offerings' && <OfferingsManager />}
+      <ErrorBoundary
+        key={tab}
+        title="This Admin tab could not be displayed."
+        recoveryLabel="Try this tab again"
+      >
+        {tab === 'periods' && <AcademicPeriods />}
+        {tab === 'courses' && <ProgramsManager />}
+        {tab === 'subjects' && <SubjectsManager />}
+        {tab === 'curriculum' && <CurriculumManager />}
+        {tab === 'faculty' && <FacultyManagement />}
+        {tab === 'personnel' && <EnrollmentPersonnel />}
+        {tab === 'offerings' && <OfferingsManager />}
+        {tab === 'tuition-fees' && <TuitionFeesManager />}
+        {tab === 'audit-log' && <AdminAuditLog />}
+      </ErrorBoundary>
     </div>
   )
 }

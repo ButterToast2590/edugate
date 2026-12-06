@@ -68,6 +68,7 @@ export default function FacultyManagement() {
   }, [])
 
   function openDrawer(f) {
+    if (busy) return
     const inDomain = f ? f.email.endsWith(SUFFIX) : false
     const initial = f
       ? {
@@ -176,7 +177,14 @@ export default function FacultyManagement() {
     if (busy) return
     setFormError('')
     setFieldErrors({})
-    const result = buildPayload()
+    let result
+    try {
+      result = buildPayload()
+    } catch (error) {
+      console.error('Could not validate faculty form:', error)
+      setFormError(shared.MESSAGES.misunderstood)
+      return
+    }
     if (result.error) {
       if (result.field) setFieldErrors((current) => ({ ...current, [result.field]: result.error }))
       else setFormError(result.error)
@@ -296,11 +304,26 @@ export default function FacultyManagement() {
         <button
           type="button"
           onClick={() => openDrawer(null)}
-          className="rounded-full bg-ios-blue px-5 py-2 text-sm font-semibold text-white hover:bg-ios-blue-dark"
+          disabled={busy}
+          className="rounded-full bg-ios-blue px-5 py-2 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
         >
           Add faculty
         </button>
       </div>
+
+      {!loading && loadError && (
+        <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {loadError}{' '}
+          <button
+            type="button"
+            onClick={load}
+            disabled={busy}
+            className="font-medium text-ios-blue hover:underline disabled:opacity-50"
+          >
+            Try again
+          </button>
+        </p>
+      )}
 
       <div className="mt-6 flex flex-wrap items-center gap-3">
         <input
@@ -380,16 +403,6 @@ export default function FacultyManagement() {
                 <td colSpan="7" className="px-4 py-6 text-muted">Loading...</td>
               </tr>
             )}
-            {!loading && loadError && (
-              <tr>
-                <td colSpan="7" className="px-4 py-6 text-red-600">
-                  {loadError}{' '}
-                  <button type="button" onClick={load} className="font-medium text-ios-blue hover:underline">
-                    Try again
-                  </button>
-                </td>
-              </tr>
-            )}
             {!loading && !loadError && faculty.length === 0 && (
               <tr>
                 <td colSpan="7" className="px-4 py-6 text-muted">
@@ -448,6 +461,7 @@ export default function FacultyManagement() {
                 value={form.firstName}
                 onChange={set('firstName')}
                 maxLength={50}
+                disabled={busy}
                 aria-invalid={Boolean(fieldErrors.firstName)}
                 aria-describedby={fieldErrors.firstName ? 'faculty-first-name-error' : undefined}
                 required
@@ -465,6 +479,7 @@ export default function FacultyManagement() {
                 value={form.lastName}
                 onChange={set('lastName')}
                 maxLength={50}
+                disabled={busy}
                 aria-invalid={Boolean(fieldErrors.lastName)}
                 aria-describedby={fieldErrors.lastName ? 'faculty-last-name-error' : undefined}
                 required
@@ -486,6 +501,7 @@ export default function FacultyManagement() {
                   value={form.username}
                   onChange={set('username')}
                   maxLength={40}
+                  disabled={busy}
                   aria-invalid={Boolean(fieldErrors.email)}
                   aria-describedby={fieldErrors.email ? 'faculty-email-error' : undefined}
                   required={!drawer.editing}
@@ -509,6 +525,7 @@ export default function FacultyManagement() {
                 value={form.department}
                 onChange={set('department')}
                 maxLength={80}
+                disabled={busy}
                 aria-invalid={Boolean(fieldErrors.department)}
                 aria-describedby={fieldErrors.department ? 'faculty-department-error' : undefined}
               />
@@ -528,6 +545,7 @@ export default function FacultyManagement() {
                 value={form.contactNumber}
                 onChange={set('contactNumber')}
                 maxLength={11}
+                disabled={busy}
                 aria-invalid={Boolean(fieldErrors.contactNumber)}
                 aria-describedby={fieldErrors.contactNumber ? 'faculty-contact-error' : undefined}
               />

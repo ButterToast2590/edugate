@@ -282,9 +282,13 @@ export default function EnrollmentPersonnel() {
       {loadingPeriods ? (
         <p className="mt-4 text-sm text-muted">Loading...</p>
       ) : periodsError ? (
-        <p className="mt-4 text-sm text-red-600">
+        <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           {periodsError}{' '}
-          <button type="button" onClick={loadPeriods} className="font-medium text-ios-blue hover:underline">
+          <button
+            type="button"
+            onClick={loadPeriods}
+            className="font-medium text-ios-blue hover:underline"
+          >
             Try again
           </button>
         </p>
@@ -317,6 +321,19 @@ export default function EnrollmentPersonnel() {
           {noOneOnDuty && (
             <p className="mt-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
               Nobody is on duty today for the current period. Assign professors below so enrollment has staff.
+            </p>
+          )}
+          {!loadingData && loadError && (
+            <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+              {loadError}{' '}
+              <button
+                type="button"
+                onClick={() => load()}
+                disabled={busy || loadingData}
+                className="font-medium text-ios-blue hover:underline disabled:opacity-50"
+              >
+                Try again
+              </button>
             </p>
           )}
 
@@ -374,16 +391,6 @@ export default function EnrollmentPersonnel() {
                 {loadingData && (
                   <tr>
                     <td colSpan="6" className="px-4 py-6 text-muted">Loading...</td>
-                  </tr>
-                )}
-                {!loadingData && loadError && (
-                  <tr>
-                    <td colSpan="6" className="px-4 py-6 text-red-600">
-                      {loadError}{' '}
-                      <button type="button" onClick={() => load()} className="font-medium text-ios-blue hover:underline">
-                        Try again
-                      </button>
-                    </td>
                   </tr>
                 )}
                 {!loadingData && !loadError && data.assigned.length === 0 && (
@@ -602,6 +609,7 @@ export default function EnrollmentPersonnel() {
                   setEditFieldErrors((current) => ({ ...current, startDate: '' }))
                   setEditError('')
                 }}
+                disabled={busy}
                 aria-invalid={Boolean(editFieldErrors.startDate)}
                 aria-describedby={editFieldErrors.startDate ? 'edit-start-error' : undefined}
                 required
@@ -624,6 +632,7 @@ export default function EnrollmentPersonnel() {
                   setEditFieldErrors((current) => ({ ...current, endDate: '' }))
                   setEditError('')
                 }}
+                disabled={busy}
                 aria-invalid={Boolean(editFieldErrors.endDate)}
                 aria-describedby={editFieldErrors.endDate ? 'edit-end-error' : undefined}
                 required

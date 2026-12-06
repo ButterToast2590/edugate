@@ -2,6 +2,7 @@ const express = require('express')
 const { getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
 const { isYearOver } = require('../lib/dates')
+const { recordAuditLog } = require('../lib/auditLog')
 const {
   HttpError,
   sendError,
@@ -62,6 +63,14 @@ function readOfferingPayload(body, { requireSubjectAndSection = true } = {}) {
     out.periodKey = periodKey
     out.subjectCode = subjectCode
     out.section = section
+  }
+
+  if (requireSubjectAndSection || Object.prototype.hasOwnProperty.call(body, 'batchCode')) {
+    const batchCode = String(body.batchCode ?? '').trim().toUpperCase()
+    if (batchCode && !/^[A-Z0-9][A-Z0-9-]{0,19}$/.test(batchCode)) {
+      throw new HttpError(400, 'Batch code can contain only letters, numbers, and dashes.', 'batchCode')
+    }
+    out.batchCode = batchCode
   }
 
   if (requireSubjectAndSection || Object.prototype.hasOwnProperty.call(body, 'instructor')) {
@@ -202,6 +211,7 @@ router.get('/', requireRole('admin', 'faculty', 'cashier', 'student'), async (re
         subjectTitle: s?.title || o.subjectCode,
         units: s?.units ?? 0,
         section: o.section,
+        batchCode: o.batchCode || '',
         instructor: o.instructor || '',
         instructorUid: o.instructorUid || '',
         schedule: o.schedule || '',
@@ -284,6 +294,12 @@ router.post('/', requireRole('admin'), async (req, res) => {
       })
     })
 
+    await recordAuditLog(db, req.user, {
+      action: 'offering.created',
+      targetType: 'offering',
+      targetId: docId,
+      summary: 'Created offering for ' + payload.subjectCode + ' section ' + payload.section + '.',
+    })
     res.status(201).json({ ok: true, id: docId })
   } catch (err) {
     sendError(res, err)
@@ -360,6 +376,7 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
         ...selectedInstructor,
         updatedAt: new Date(),
       }
+      if (payload.batchCode !== undefined) update.batchCode = payload.batchCode
       if (payload.scheduleSlots !== undefined) {
         update.scheduleSlots = payload.scheduleSlots
         update.schedule = payload.schedule
@@ -371,6 +388,12 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
       t.update(ref, update)
     })
 
+    await recordAuditLog(db, req.user, {
+      action: 'offering.updated',
+      targetType: 'offering',
+      targetId: id,
+      summary: 'Updated offering ' + id + '.',
+    })
     res.json({ ok: true })
   } catch (err) {
     sendError(res, err)
@@ -394,6 +417,12 @@ router.patch('/:id/status', requireRole('admin'), async (req, res) => {
       t.update(ref, { status: req.body.open ? 'OPEN' : 'CLOSED', updatedAt: new Date() })
     })
 
+    await recordAuditLog(db, req.user, {
+      action: req.body.open ? 'offering.opened' : 'offering.closed',
+      targetType: 'offering',
+      targetId: id,
+      summary: (req.body.open ? 'Opened' : 'Closed') + ' offering ' + id + '.',
+    })
     res.json({ ok: true })
   } catch (err) {
     sendError(res, err)
@@ -422,6 +451,12 @@ router.delete('/:id', requireRole('admin'), async (req, res) => {
       t.delete(ref)
     })
 
+    await recordAuditLog(db, req.user, {
+      action: 'offering.deleted',
+      targetType: 'offering',
+      targetId: id,
+      summary: 'Deleted offering ' + id + '.',
+    })
     res.json({ ok: true })
   } catch (err) {
     sendError(res, err)

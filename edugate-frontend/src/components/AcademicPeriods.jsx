@@ -271,6 +271,20 @@ export default function AcademicPeriods() {
         </button>
       </div>
 
+      {!loading && loadError && (
+        <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {loadError}{' '}
+          <button
+            type="button"
+            onClick={() => load()}
+            disabled={busy}
+            className="font-medium text-ios-blue hover:underline disabled:opacity-50"
+          >
+            Try again
+          </button>
+        </p>
+      )}
+
       {noCurrent && (
         <p className="mt-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
           No academic period is set as current, so enrollment is closed for everyone. Use
@@ -377,16 +391,6 @@ export default function AcademicPeriods() {
             {loading && (
               <tr>
                 <td colSpan="5" className="px-4 py-6 text-muted">Loading...</td>
-              </tr>
-            )}
-            {!loading && loadError && (
-              <tr>
-                <td colSpan="5" className="px-4 py-6 text-red-600">
-                  {loadError}{' '}
-                  <button type="button" onClick={() => load()} className="font-medium text-ios-blue hover:underline">
-                    Try again
-                  </button>
-                </td>
               </tr>
             )}
             {!loading && !loadError && periods.length === 0 && (

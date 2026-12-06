@@ -114,6 +114,7 @@ export default function SubjectsManager() {
   }, [formError])
 
   function openDrawer(subject) {
+    if (busy) return
     const initial = subject
       ? {
           code: subject.code,
@@ -368,8 +369,10 @@ export default function SubjectsManager() {
           </p>
         </div>
         <button
+          type="button"
           onClick={() => openDrawer(null)}
-          className="rounded-full bg-ios-blue px-5 py-2 text-sm font-semibold text-white hover:bg-ios-blue-dark"
+          disabled={busy}
+          className="rounded-full bg-ios-blue px-5 py-2 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
         >
           Add subject
         </button>
@@ -418,7 +421,12 @@ export default function SubjectsManager() {
       ) : loadError ? (
         <p role="alert" className="mt-4 rounded-card border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           {loadError}{' '}
-          <button onClick={load} className="font-medium text-ios-blue hover:underline">
+          <button
+            type="button"
+            onClick={load}
+            disabled={busy || loading}
+            className="font-medium text-ios-blue hover:underline disabled:opacity-50"
+          >
             Try again
           </button>
         </p>
@@ -528,7 +536,7 @@ export default function SubjectsManager() {
                   onChange={set('code')}
                   maxLength={15}
                   minLength={2}
-                  disabled={drawer.editing !== null}
+                  disabled={drawer.editing !== null || busy}
                   aria-invalid={Boolean(fieldErrors.code)}
                   aria-describedby={fieldErrors.code ? 'subject-code-error' : undefined}
                   required
@@ -555,6 +563,7 @@ export default function SubjectsManager() {
                   placeholder="e.g. 3"
                   value={form.units}
                   onChange={set('units')}
+                  disabled={busy}
                   aria-invalid={Boolean(fieldErrors.units)}
                   aria-describedby={fieldErrors.units ? 'subject-units-error' : undefined}
                   required
@@ -577,6 +586,7 @@ export default function SubjectsManager() {
                 maxLength={120}
                 minLength={3}
                 autoFocus={drawer.editing !== null}
+                disabled={busy}
                 aria-invalid={Boolean(fieldErrors.title)}
                 aria-describedby={fieldErrors.title ? 'subject-title-error' : undefined}
                 required
@@ -605,6 +615,7 @@ export default function SubjectsManager() {
                   className={fieldBase + ' min-w-0 flex-1'}
                   value={pick.code}
                   onChange={(e) => setPick({ ...pick, code: e.target.value })}
+                  disabled={busy}
                   aria-label="Prerequisite subject"
                 >
                   <option value="">
@@ -620,6 +631,7 @@ export default function SubjectsManager() {
                   className={fieldBase}
                   value={pick.minGrade}
                   onChange={(e) => setPick({ ...pick, minGrade: e.target.value })}
+                  disabled={busy}
                   aria-label="Required grade"
                 >
                   {gradeScale.options.map((g) => (
@@ -631,7 +643,8 @@ export default function SubjectsManager() {
                 <button
                   type="button"
                   onClick={addPrerequisite}
-                  className="rounded-full border border-ios-blue px-4 py-2 text-sm font-medium text-ios-blue hover:bg-ios-blue/10"
+                  disabled={busy}
+                  className="rounded-full border border-ios-blue px-4 py-2 text-sm font-medium text-ios-blue hover:bg-ios-blue/10 disabled:opacity-50"
                 >
                   Add prerequisite
                 </button>
@@ -649,7 +662,8 @@ export default function SubjectsManager() {
                       <button
                         type="button"
                         onClick={() => removePrerequisite(p.code)}
-                        className="text-red-600 hover:underline"
+                        disabled={busy}
+                        className="text-red-600 hover:underline disabled:opacity-50"
                       >
                         Remove
                       </button>

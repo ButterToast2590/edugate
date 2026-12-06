@@ -1,6 +1,7 @@
 const express = require('express')
 const { getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
+const { recordAuditLog } = require('../lib/auditLog')
 const {
   HttpError,
   sendError,
@@ -162,6 +163,12 @@ router.post('/', requireRole('admin'), async (req, res) => {
         updatedAt: now,
       })
     })
+    await recordAuditLog(db, req.user, {
+      action: 'subject.created',
+      targetType: 'subject',
+      targetId: code,
+      summary: 'Created subject ' + code + '.',
+    })
     res.status(201).json({ ok: true })
   } catch (err) {
     sendError(res, err)
@@ -209,6 +216,12 @@ router.patch('/:code', requireRole('admin'), async (req, res) => {
         updatedAt: new Date(),
       })
     })
+    await recordAuditLog(db, req.user, {
+      action: 'subject.updated',
+      targetType: 'subject',
+      targetId: code,
+      summary: 'Updated subject ' + code + '.',
+    })
     res.json({ ok: true })
   } catch (err) {
     sendError(res, err)
@@ -224,11 +237,11 @@ router.patch('/:code/status', requireRole('admin'), async (req, res) => {
     const activate = req.body.active
 
     const db = getFirestore()
-    await db.runTransaction(async (t) => {
+    const changed = await db.runTransaction(async (t) => {
       const subjects = await loadAll(t, db)
       const current = subjects.get(code)
       if (!current) throw new HttpError(404, 'Subject not found')
-      if (isActive(current) === activate) return // already in that state
+      if (isActive(current) === activate) return false // already in that state
 
       if (!activate) {
         const { curricula, offerings } = await loadSubjectReferenceRecords(t, db)
@@ -263,7 +276,16 @@ router.patch('/:code/status', requireRole('admin'), async (req, res) => {
         status: activate ? 'ACTIVE' : 'INACTIVE',
         updatedAt: new Date(),
       })
+      return true
     })
+    if (changed) {
+      await recordAuditLog(db, req.user, {
+        action: activate ? 'subject.activated' : 'subject.deactivated',
+        targetType: 'subject',
+        targetId: code,
+        summary: (activate ? 'Activated' : 'Deactivated') + ' subject ' + code + '.',
+      })
+    }
     res.json({ ok: true })
   } catch (err) {
     sendError(res, err)
@@ -298,6 +320,12 @@ router.delete('/:code', requireRole('admin'), async (req, res) => {
       }
 
       t.delete(db.collection('subjects').doc(code))
+    })
+    await recordAuditLog(db, req.user, {
+      action: 'subject.deleted',
+      targetType: 'subject',
+      targetId: code,
+      summary: 'Deleted subject ' + code + '.',
     })
     res.json({ ok: true })
   } catch (err) {

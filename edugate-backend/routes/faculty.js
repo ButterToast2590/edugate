@@ -3,6 +3,7 @@ const express = require('express')
 const { getAuth } = require('firebase-admin/auth')
 const { getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
+const { recordAuditLog } = require('../lib/auditLog')
 const {
   HttpError,
   sendError,
@@ -108,6 +109,12 @@ router.post('/', requireRole('admin'), async (req, res) => {
       createdAt: new Date(),
     })
 
+    await recordAuditLog(getFirestore(), req.user, {
+      action: 'faculty_account.created',
+      targetType: 'faculty_account',
+      targetId: user.uid,
+      summary: 'Created a faculty account.',
+    })
     res.set('Cache-Control', 'no-store')
     res.status(201).json({ ok: true, uid: user.uid, temporaryPassword: password })
   } catch (err) {
@@ -156,6 +163,12 @@ router.patch('/:uid', requireRole('admin'), async (req, res) => {
     }
 
     if (emailChanged) await auth.revokeRefreshTokens(req.params.uid)
+    await recordAuditLog(getFirestore(), req.user, {
+      action: 'faculty_account.updated',
+      targetType: 'faculty_account',
+      targetId: req.params.uid,
+      summary: 'Updated a faculty account.',
+    })
     res.json({ ok: true })
   } catch (err) {
     sendError(res, err)
@@ -172,6 +185,12 @@ router.patch('/:uid/status', requireRole('admin'), async (req, res) => {
     await getAuth().updateUser(req.params.uid, { disabled: !req.body.active })
     if (!req.body.active) await getAuth().revokeRefreshTokens(req.params.uid)
     await ref.update({ status: req.body.active ? 'ACTIVE' : 'INACTIVE', updatedAt: new Date() })
+    await recordAuditLog(getFirestore(), req.user, {
+      action: req.body.active ? 'faculty_account.activated' : 'faculty_account.deactivated',
+      targetType: 'faculty_account',
+      targetId: req.params.uid,
+      summary: (req.body.active ? 'Activated' : 'Deactivated') + ' a faculty account.',
+    })
     res.json({ ok: true })
   } catch (err) {
     sendError(res, err)
@@ -189,6 +208,12 @@ router.post('/:uid/reset-password', requireRole('admin'), async (req, res) => {
     await getAuth().updateUser(req.params.uid, { password })
     await getAuth().revokeRefreshTokens(req.params.uid)
 
+    await recordAuditLog(getFirestore(), req.user, {
+      action: 'faculty_account.password_reset',
+      targetType: 'faculty_account',
+      targetId: req.params.uid,
+      summary: 'Reset a faculty account password.',
+    })
     res.set('Cache-Control', 'no-store')
     res.json({ ok: true, temporaryPassword: password })
   } catch (err) {

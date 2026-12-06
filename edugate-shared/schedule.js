@@ -209,6 +209,39 @@ function findScheduleConflict(candidateOffering, existingOfferings) {
   return null
 }
 
+function findStudentScheduleConflict(candidateOffering, selectedOfferings) {
+  const candidateSlots = usableScheduleSlots(candidateOffering.scheduleSlots)
+
+  for (const selectedOffering of selectedOfferings) {
+    if (selectedOffering.id === candidateOffering.id) continue
+    const selectedSlots = usableScheduleSlots(selectedOffering.scheduleSlots)
+
+    for (const candidateSlot of candidateSlots) {
+      for (const selectedSlot of selectedSlots) {
+        if (
+          candidateSlot.day === selectedSlot.day &&
+          timeRangesOverlap(
+            candidateSlot.startTime,
+            candidateSlot.endTime,
+            selectedSlot.startTime,
+            selectedSlot.endTime
+          )
+        ) {
+          return {
+            candidateOffering,
+            selectedOffering,
+            day: candidateSlot.day,
+            candidateSlot,
+            selectedSlot,
+          }
+        }
+      }
+    }
+  }
+
+  return null
+}
+
 module.exports = {
   SCHEDULE_DAYS,
   normalizeScheduleDay,
@@ -216,4 +249,5 @@ module.exports = {
   formatScheduleSummary,
   formatRoomSummary,
   findScheduleConflict,
+  findStudentScheduleConflict,
 }

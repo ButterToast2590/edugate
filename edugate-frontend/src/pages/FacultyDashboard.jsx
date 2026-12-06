@@ -53,10 +53,12 @@ export default function FacultyDashboard() {
   const [followUpDeadline, setFollowUpDeadline] = useState('')
   const [creditedUnits, setCreditedUnits] = useState('')
   const [classificationSaving, setClassificationSaving] = useState(false)
+  const [reviewingChecklistCode, setReviewingChecklistCode] = useState('')
   const [reviewingEnrollmentId, setReviewingEnrollmentId] = useState('')
   const [loadReviewNotes, setLoadReviewNotes] = useState('')
   const [notes, setNotes] = useState('')
   const [formError, setFormError] = useState('')
+  const [gradeReviewError, setGradeReviewError] = useState('')
   const [saving, setSaving] = useState(false)
   const [confirmAction, setConfirmAction] = useState(null) // { type: 'save' | 'signout' | 'clear' }
 
@@ -82,7 +84,7 @@ export default function FacultyDashboard() {
       Boolean(newDeadline) ||
       followUpDeadline !== String(appt?.followUpDeadlines?.FORM_137 || '').slice(0, 10) ||
       Boolean(loadReviewNotes.trim()) ||
-      creditedUnits !== String(appt?.academicCreditedUnits ?? ''))
+      (!appt?.isNewApplicant && creditedUnits !== String(appt?.academicCreditedUnits ?? '')))
 
   function hydrateAuditForm(data) {
     setRecord(data)
@@ -103,12 +105,15 @@ export default function FacultyDashboard() {
     setNewDeadline('')
     setFollowUpDeadline(String(data?.appointment?.followUpDeadlines?.FORM_137 || '').slice(0, 10))
     setCreditedUnits(
-      data?.appointment?.academicCreditedUnits === null ||
-      data?.appointment?.academicCreditedUnits === undefined
+      data?.appointment?.isNewApplicant
+        ? String(data?.verifiedCreditedUnits ?? 0)
+        : data?.appointment?.academicCreditedUnits === null ||
+          data?.appointment?.academicCreditedUnits === undefined
         ? ''
         : String(data.appointment.academicCreditedUnits)
     )
     setFormError('')
+    setGradeReviewError('')
   }
 
   function resetLookupView() {
@@ -119,6 +124,7 @@ export default function FacultyDashboard() {
     setNewDeadline('')
     setFollowUpDeadline('')
     setCreditedUnits('')
+    setGradeReviewError('')
     setToFollowDocIds(new Set())
     setCheckedDocs(new Set())
     setLoadReviewNotes('')
@@ -266,8 +272,12 @@ export default function FacultyDashboard() {
   async function saveCreditedUnits(e) {
     e.preventDefault()
     if (!appt?.uid || classificationSaving) return
-    const units = Number(creditedUnits)
-    if (!Number.isFinite(units) || units < 0 || creditedUnits.trim() === '') {
+    const units = Number(appt.isNewApplicant ? record?.verifiedCreditedUnits ?? 0 : creditedUnits)
+    if (
+      !Number.isFinite(units) ||
+      units < 0 ||
+      (!appt.isNewApplicant && creditedUnits.trim() === '')
+    ) {
       setFormError('Enter a credited-unit total of zero or more.')
       return
     }
@@ -297,6 +307,65 @@ export default function FacultyDashboard() {
     )
     setFormError('')
     toast.success(`Assigned ${res.studentType} based on ${res.creditedUnits} credited units.`)
+  }
+
+  async function reviewChecklistGrade(subjectCode, gradeDecision) {
+    if (!appt?.uid || reviewingChecklistCode) return
+    setReviewingChecklistCode(subjectCode)
+    const res = await apiFetch(
+      `/api/faculty-appointments/students/${encodeURIComponent(appt.uid)}/checklist/${encodeURIComponent(subjectCode)}/review`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ decision: gradeDecision }),
+      }
+    )
+    setReviewingChecklistCode('')
+    if (res.error) {
+      setGradeReviewError(res.error)
+      return
+    }
+
+    const checklistGrades = (record?.checklistGrades || []).map((grade) =>
+      grade.subjectCode === subjectCode
+        ? { ...grade, status: res.status, reviewNotes: res.reviewNotes || '' }
+        : grade
+    )
+    const verifiedCreditedUnits = checklistGrades.reduce(
+      (total, grade) => {
+        const isThroughCurrentTerm =
+          Number(grade.year) < Number(appt.yearLevel) ||
+          (Number(grade.year) === Number(appt.yearLevel) &&
+            Number(grade.semester) <= Number(record?.currentSemester))
+        return isThroughCurrentTerm &&
+          grade.status === 'VERIFIED' &&
+          Number(grade.grade) >= 1 &&
+          Number(grade.grade) <= 3
+          ? total + Number(grade.units || 0)
+          : total
+      },
+      0
+    )
+    setRecord((previousRecord) =>
+      previousRecord
+        ? {
+            ...previousRecord,
+            checklistGrades,
+            verifiedCreditedUnits,
+            checklistComplete:
+              res.status === 'REJECTED' ? false : previousRecord.checklistComplete,
+            checklistGradeReviewPending: checklistGrades.some((grade) => {
+              const isPriorTerm =
+                Number(grade.year) < Number(appt.yearLevel) ||
+                (Number(grade.year) === Number(appt.yearLevel) &&
+                  Number(grade.semester) < Number(previousRecord.currentSemester))
+              return isPriorTerm && ['UNVERIFIED', 'REJECTED'].includes(grade.status)
+            }),
+          }
+        : previousRecord
+    )
+    setCreditedUnits(String(verifiedCreditedUnits))
+    setGradeReviewError('')
+    toast.success(gradeDecision === 'VERIFIED' ? 'Checklist grade verified.' : 'Checklist grade rejected.')
   }
 
   async function reviewEnrollment(enrollmentId, reviewDecision) {
@@ -485,26 +554,139 @@ export default function FacultyDashboard() {
             </dl>
           </section>
 
+          {(record.checklistGrades?.length > 0 || appt.isNewApplicant) && (
+            <section className="rounded-card border border-line bg-white p-4 sm:p-6">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-lg font-semibold text-ink">Prior-term grade checklist</h3>
+                  <p className="mt-1 text-sm text-muted">
+                    Student-reported grades do not count as credit or satisfy prerequisites until verified.
+                  </p>
+                </div>
+                <span className="rounded-full bg-surface px-3 py-1 text-xs font-semibold text-ink">
+                  {record.checklistComplete ? 'Prior checklist complete' : 'Prior checklist incomplete'}
+                </span>
+              </div>
+              {record.checklistGradeReviewPending && (
+                <p className="mt-3 rounded-xl bg-amber-50 px-3.5 py-2.5 text-sm text-amber-800">
+                  Review or reject the pending prior-term grades before assigning an academic path.
+                </p>
+              )}
+              {gradeReviewError && (
+                <p role="alert" className="mt-3 rounded-xl bg-red-50 px-3.5 py-2.5 text-sm text-red-700">
+                  {gradeReviewError}
+                </p>
+              )}
+              {record.checklistGrades?.length > 0 ? (
+                <div className="mt-4 overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-line text-[11px] font-semibold uppercase tracking-wide text-muted">
+                      <tr>
+                        <th className="p-3">Subject</th>
+                        <th className="p-3">Term</th>
+                        <th className="p-3">Reported grade</th>
+                        <th className="p-3">Review status</th>
+                        <th className="p-3">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {record.checklistGrades.map((grade) => (
+                        <tr key={grade.subjectCode}>
+                          <td className="p-3">
+                            <div className="font-semibold text-ink">{grade.subjectCode}</div>
+                            <div className="text-xs text-muted">
+                              {grade.subjectTitle} · {grade.units} units
+                            </div>
+                          </td>
+                          <td className="p-3">Year {grade.year}, Semester {grade.semester}</td>
+                          <td className="p-3">
+                            {grade.grade === null
+                              ? 'Not taken'
+                              : `${Number(grade.grade).toFixed(2)} (${grade.rawGrade ?? '—'}%)`}
+                          </td>
+                          <td className="p-3">
+                            <div>{grade.status}</div>
+                            {grade.reviewNotes && (
+                              <div className="max-w-xs text-xs text-muted">{grade.reviewNotes}</div>
+                            )}
+                          </td>
+                          <td className="p-3">
+                            {['UNVERIFIED', 'REJECTED'].includes(grade.status) ? (
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  disabled={Boolean(reviewingChecklistCode)}
+                                  onClick={() => reviewChecklistGrade(grade.subjectCode, 'VERIFIED')}
+                                  className="rounded-full bg-ios-blue px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                                >
+                                  {reviewingChecklistCode === grade.subjectCode ? 'Saving...' : 'Verify grade'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(reviewingChecklistCode)}
+                                  onClick={() =>
+                                    setConfirmAction({
+                                      type: 'reject-checklist-grade',
+                                      subjectCode: grade.subjectCode,
+                                    })
+                                  }
+                                  className="rounded-full border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 disabled:opacity-50"
+                                >
+                                  Reject
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="text-xs text-muted">No review needed</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="mt-3 text-sm text-muted">
+                  No prior-term checklist grades have been reported yet.
+                </p>
+              )}
+              <p className="mt-3 text-sm text-ink">
+                Verified passing credits: <strong>{record.verifiedCreditedUnits ?? 0} units</strong>
+              </p>
+            </section>
+          )}
+
           {['TRANSFEREE', 'SHIFTEE'].includes(String(appt.applicantType || '').toUpperCase()) && (
             <section className="rounded-card border border-line bg-white p-4 sm:p-6">
               <h3 className="text-lg font-semibold text-ink">Academic classification</h3>
               {appt.academicCredentialsReceived && appt.documentSubmissionStatus === 'RECEIVED' ? (
                 <form onSubmit={saveCreditedUnits} className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-end">
                   <label className="flex flex-1 flex-col gap-1.5 text-sm font-medium text-ink">
-                    Credited units after credential evaluation
+                    {appt.isNewApplicant
+                      ? 'Faculty-verified credits from checklist'
+                      : 'Credited units after credential evaluation'}
                     <input
                       type="number"
                       min="0"
                       step="0.01"
-                      value={creditedUnits}
-                      disabled={classificationSaving || saving}
+                      value={
+                        appt.isNewApplicant
+                          ? String(record.verifiedCreditedUnits ?? 0)
+                          : creditedUnits
+                      }
+                      readOnly={appt.isNewApplicant}
+                      disabled={classificationSaving || saving || appt.isNewApplicant}
                       onChange={(e) => setCreditedUnits(e.target.value)}
                       className="rounded-xl bg-surface px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60"
                     />
                   </label>
                   <button
                     type="submit"
-                    disabled={classificationSaving || saving}
+                    disabled={
+                      classificationSaving ||
+                      saving ||
+                      (appt.isNewApplicant &&
+                        (!record.checklistComplete || record.checklistGradeReviewPending))
+                    }
                     className="rounded-full bg-ios-blue px-5 py-2.5 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
                   >
                     {classificationSaving ? 'Saving...' : 'Assign classification'}
@@ -746,6 +928,23 @@ export default function FacultyDashboard() {
             reviewEnrollment(enrollmentId, 'REJECTED')
           }}
           onCancel={() => setConfirmAction(null)}
+        />
+      )}
+
+      {confirmAction?.type === 'reject-checklist-grade' && (
+        <ConfirmDialog
+          title="Reject this reported grade?"
+          message="The grade will not count toward credit or prerequisites. The student can correct and resubmit it."
+          confirmLabel={reviewingChecklistCode ? 'Rejecting...' : 'Reject reported grade'}
+          danger
+          onConfirm={() => {
+            const subjectCode = confirmAction.subjectCode
+            setConfirmAction(null)
+            reviewChecklistGrade(subjectCode, 'REJECTED')
+          }}
+          onCancel={() => {
+            if (!reviewingChecklistCode) setConfirmAction(null)
+          }}
         />
       )}
 

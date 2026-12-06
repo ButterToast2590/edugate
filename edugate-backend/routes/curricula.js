@@ -1,6 +1,7 @@
 const express = require('express')
 const { getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
+const { recordAuditLog } = require('../lib/auditLog')
 const {
   HttpError,
   sendError,
@@ -346,6 +347,12 @@ router.post('/:courseCode/items', requireRole('admin'), async (req, res) => {
       )
     })
 
+    await recordAuditLog(db, req.user, {
+      action: 'curriculum.subject_added',
+      targetType: 'curriculum',
+      targetId: courseCode,
+      summary: 'Added subject ' + subjectCode + ' to ' + courseCode + ' curriculum.',
+    })
     res.status(201).json({ ok: true })
   } catch (err) {
     sendError(res, err)
@@ -385,6 +392,12 @@ router.patch('/:courseCode/items/:subjectCode', requireRole('admin'), async (req
       t.update(curriculumRef, { items: nextItems, updatedAt: new Date() })
     })
 
+    await recordAuditLog(db, req.user, {
+      action: 'curriculum.subject_placement_updated',
+      targetType: 'curriculum',
+      targetId: courseCode,
+      summary: 'Updated the placement of subject ' + subjectCode + ' in ' + courseCode + ' curriculum.',
+    })
     res.json({ ok: true })
   } catch (err) {
     sendError(res, err)
@@ -432,6 +445,12 @@ router.delete('/:courseCode/items/:subjectCode', requireRole('admin'), async (re
       t.update(curriculumRef, { items: nextItems, updatedAt: new Date() })
     })
 
+    await recordAuditLog(db, req.user, {
+      action: 'curriculum.subject_removed',
+      targetType: 'curriculum',
+      targetId: courseCode,
+      summary: 'Removed subject ' + subjectCode + ' from ' + courseCode + ' curriculum.',
+    })
     res.json({ ok: true })
   } catch (err) {
     sendError(res, err)

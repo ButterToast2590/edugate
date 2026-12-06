@@ -1,0 +1,5 @@
+{
+  "firestore": {
+    "indexes": "edugate-backend/firestore.indexes.json"
+  }
+}

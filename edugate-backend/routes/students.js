@@ -12,6 +12,21 @@ const {
 const { isEnrollmentOpen } = require('./academicPeriods')
 const freshmanAppointmentsRouter = require('./freshmanAppointments')
 const { studentNameKey } = require('../lib/studentName')
+const { findCourseDocumentByCode } = require('../lib/courseRecordLookup')
+const { calculateAssessment, findPaymentOption } = require('../lib/paymentAssessment')
+const {
+  MAX_STUDENT_LOAD_UNITS,
+  checklistEntryState,
+  hasPendingPriorGradeReviews,
+  isCurriculumItemThroughTerm,
+  isPriorChecklistComplete,
+  studentTypeFromVerifiedCredits,
+} = require('../lib/studentFlow')
+const {
+  CASHIER_HANDOFF_COLLECTION,
+  cashierHandoffDocumentId,
+  synchronizeCashierHandoff,
+} = require('../lib/cashierHandoff')
 const {
   HTTP,
   HttpError,
@@ -27,6 +42,8 @@ const {
   readMobile,
   squash,
   normalizeStatus,
+  normalizeCourseKey,
+  findStudentScheduleConflict,
 } = require('edugate-shared')
 
 const router = express.Router()
@@ -176,28 +193,29 @@ function buildEffectiveGrades(enrollments, priorGradeDocs) {
 
   for (const doc of priorGradeDocs) {
     const pg = doc.data()
-    if (!pg?.subjectCode || pg.status === 'REJECTED') continue
+    if (!pg?.subjectCode || pg.status !== 'VERIFIED') continue
     const g = Number(pg.grade)
     if (!Number.isFinite(g)) continue
-    gradeMap.set(pg.subjectCode, {
+    gradeMap.set(normalizeCourseKey(pg.subjectCode), {
       grade: g,
       rawGrade: pg.rawGrade ?? null,
       source: pg.source || 'STUDENT_SELF_INPUT',
-      verificationStatus: pg.status || 'UNVERIFIED',
+      verificationStatus: 'VERIFIED',
     })
   }
 
-  // Official enrollment grades take precedence over unverified self-input
+  // Faculty-approved enrollment grades are the only enrollment grades that count.
   for (const enr of enrollments) {
+    if (enr.facultyCheckStatus !== 'APPROVED') continue
     const g = Number(enr.grade)
     if (!Number.isFinite(g) || g < 1.0 || g > 5.0) continue
     const prev = gradeMap.get(enr.subjectCode)
-    if (!prev || prev.verificationStatus === 'UNVERIFIED' || g < prev.grade) {
+    if (!prev || g < prev.grade) {
       gradeMap.set(enr.subjectCode, {
         grade: g,
         rawGrade: enr.rawGrade ?? null,
         source: 'ENROLLMENT',
-        verificationStatus: enr.facultyCheckStatus === 'APPROVED' ? 'VERIFIED' : 'UNVERIFIED',
+        verificationStatus: 'VERIFIED',
       })
     }
   }
@@ -205,14 +223,101 @@ function buildEffectiveGrades(enrollments, priorGradeDocs) {
   return gradeMap
 }
 
+function recordsBySubject(snapshot) {
+  return new Map(
+    snapshot.docs.map((document) => [
+      normalizeCourseKey(document.data().subjectCode),
+      document.data(),
+    ])
+  )
+}
+
+function assertStudentChecklistAccess(profile, emailVerified) {
+  if (!emailVerified) {
+    throw new HttpError(403, 'Verify your email address before completing the curriculum checklist')
+  }
+  if (
+    (String(profile.enrollmentType || '').toUpperCase() === 'NEW' ||
+      String(profile.lifecycleStatus || '').startsWith('APPLICANT_')) &&
+    profile.documentSubmissionStatus !== 'RECEIVED'
+  ) {
+    throw new HttpError(403, 'Complete the two core document requirements before using the curriculum checklist')
+  }
+}
+
+function curriculumItemsOf(snapshot) {
+  return snapshot?.exists && Array.isArray(snapshot.data().items) ? snapshot.data().items : []
+}
+
+function readBatchCode(value) {
+  const batchCode = String(value ?? '').trim().toUpperCase()
+  if (!batchCode) return ''
+  if (!/^[A-Z0-9][A-Z0-9-]{0,19}$/.test(batchCode)) {
+    throw new HttpError(400, 'Choose a valid batch code.', 'batchCode')
+  }
+  return batchCode
+}
+
+function buildApprovedLoadAssessment(student, periodKey, periodLabel, periodEnrollments, feeSchedule) {
+  const pendingRequests = periodEnrollments.filter(
+    (enrollment) => !['APPROVED', 'REJECTED', 'DROPPED'].includes(enrollment.status)
+  )
+  const approvedEnrollments = periodEnrollments.filter(
+    (enrollment) => enrollment.status === 'APPROVED'
+  )
+  if (pendingRequests.length > 0) {
+    throw new HttpError(409, 'Wait for Faculty to finish reviewing your class requests before choosing a payment plan')
+  }
+  if (approvedEnrollments.length === 0) {
+    throw new HttpError(409, 'At least one Faculty-approved class is required before an assessment can be created')
+  }
+  if (!feeSchedule) {
+    throw new HttpError(404, 'A tuition and fee schedule is not configured for this program and period')
+  }
+
+  const units = approvedEnrollments.reduce(
+    (total, enrollment) => total + Number(enrollment.units || 0),
+    0
+  )
+  const assessment = calculateAssessment(
+    units,
+    feeSchedule.tuitionRateCents,
+    feeSchedule.fixedFees
+  )
+  return {
+    ...assessment,
+    studentUid: student.uid,
+    enrollmentNumber: student.enrollmentNumber || '',
+    studentName: [student.firstName, student.middleName, student.lastName].filter(Boolean).join(' '),
+    programCode: student.programCode || '',
+    programName: student.programName || student.programCode || '',
+    yearLevel: Number(student.yearLevel || 1),
+    periodKey,
+    periodLabel,
+    approvedEnrollments: approvedEnrollments.map((enrollment) => ({
+      id: enrollment.id,
+      subjectCode: enrollment.subjectCode,
+      subjectTitle: enrollment.subjectTitle || enrollment.subjectCode,
+      section: enrollment.section || '',
+      schedule: enrollment.schedule || '',
+      room: enrollment.room || '',
+      instructor: enrollment.instructor || '',
+      units: Number(enrollment.units || 0),
+    })),
+  }
+}
+
 // Public active courses list for /register
 router.get('/programs', async (req, res) => {
   try {
     const snap = await db.collection('programs').get()
     const list = snap.docs
-      .map((d) => ({ code: d.id, ...d.data() }))
+      .map((d) => ({ ...d.data(), id: d.id }))
       .filter((p) => normalizeStatus(p.status) !== 'INACTIVE')
-      .map((p) => ({ code: p.code, name: p.name || p.code, years: p.years || 4 }))
+      .map((p) => {
+        const code = normalizeCourseKey(p.code || p.id)
+        return { code, name: p.name || code, years: p.years || 4 }
+      })
     list.sort((a, b) => a.code.localeCompare(b.code))
     res.json(list)
   } catch (err) {
@@ -304,11 +409,12 @@ router.post('/register', async (req, res) => {
       )
     }
 
-    const progSnap = await db.collection('programs').doc(programCode).get()
-    if (!progSnap.exists || normalizeStatus(progSnap.data().status) === 'INACTIVE') {
+    const programsSnapshot = await db.collection('programs').get()
+    const programDocument = findCourseDocumentByCode(programsSnapshot, programCode)
+    if (!programDocument || normalizeStatus(programDocument.data().status) === 'INACTIVE') {
       throw new HttpError(400, 'Selected course is not available for enrollment', 'programCode')
     }
-    const programYears = Number(progSnap.data().years || 4)
+    const programYears = Number(programDocument.data().years || 4)
     if (yearLevel > programYears) {
       throw new HttpError(400, `Year level must be between 1 and ${programYears} for the selected program`, 'yearLevel')
     }
@@ -358,7 +464,7 @@ router.post('/register', async (req, res) => {
       middleName,
       lastName,
       programCode,
-      programName: progSnap.data().name || programCode,
+      programName: programDocument.data().name || programCode,
       applicantType,
       studentType: 'PENDING',
       classificationStatus,
@@ -503,55 +609,150 @@ router.post('/me/grades', requireRole('student'), async (req, res) => {
     }
 
     const uid = req.user.uid
-    const existingSnap = await db.collection('studentGrades').where('studentUid', '==', uid).get()
-    const existingByCode = new Map()
-    existingSnap.forEach((doc) => {
-      existingByCode.set(doc.data().subjectCode, doc.data())
-    })
+    const authUser = await getAuth().getUser(uid)
+    if (!authUser.emailVerified) {
+      throw new HttpError(403, 'Verify your email address before entering grades')
+    }
+    const now = new Date()
+    const saved = await db.runTransaction(async (transaction) => {
+      const userSnapshot = await transaction.get(db.collection('users').doc(uid))
+      if (!userSnapshot.exists || userSnapshot.data().role !== 'student') {
+        throw new HttpError(404, 'Student profile not found')
+      }
 
-    let totalAfterSave = existingByCode.size
-    for (const code of uniqueByCode.keys()) {
-      const prev = existingByCode.get(code)
-      if (prev?.status === 'VERIFIED') {
+      const student = userSnapshot.data()
+      assertStudentChecklistAccess(student, true)
+      const [periodsSnapshot, curriculumSnapshot, existingSnapshot] = await Promise.all([
+        transaction.get(db.collection('academicPeriods').where('isCurrent', '==', true)),
+        transaction.get(db.collection('curricula').doc(student.programCode || '')),
+        transaction.get(db.collection('studentGrades').where('studentUid', '==', uid)),
+      ])
+      const currentPeriod = periodsSnapshot.docs[0]
+      const currentSemester = currentPeriod ? Number(currentPeriod.data().semester) || 0 : 0
+      const yearLevel = Number(student.yearLevel || 1)
+      const eligibleCodes = new Set(
+        curriculumItemsOf(curriculumSnapshot)
+          .filter((item) => isCurriculumItemThroughTerm(item, yearLevel, currentSemester))
+          .map((item) => normalizeCourseKey(item.subjectCode))
+      )
+      if (eligibleCodes.size === 0) {
+        throw new HttpError(409, 'The curriculum checklist is unavailable until your program curriculum is set')
+      }
+
+      const existingByCode = recordsBySubject(existingSnapshot)
+      let totalAfterSave = existingByCode.size
+      for (const code of uniqueByCode.keys()) {
+        if (!eligibleCodes.has(normalizeCourseKey(code))) {
+          throw new HttpError(400, `${code} is outside your current year and semester checklist`, 'subjectCode')
+        }
+        const previous = existingByCode.get(normalizeCourseKey(code))
+        if (previous?.status === 'VERIFIED') {
+          throw new HttpError(409, `${code} is already verified by Faculty and cannot be changed`)
+        }
+        if (!previous) totalAfterSave += 1
+      }
+      if (totalAfterSave > MAX_SELF_REPORTED_GRADES) {
         throw new HttpError(
-          409,
-          `${code} is already verified by faculty and cannot be changed by a student`
+          400,
+          `You can keep at most ${MAX_SELF_REPORTED_GRADES} self-reported subject grades on your record`
         )
       }
-      if (!prev) totalAfterSave += 1
+
+      const records = []
+      for (const entry of uniqueByCode.values()) {
+        const previous = existingByCode.get(normalizeCourseKey(entry.subjectCode))
+        const record = {
+          studentUid: uid,
+          subjectCode: entry.subjectCode,
+          rawGrade: entry.rawGrade,
+          grade: entry.grade,
+          passed: entry.passed,
+          status: 'UNVERIFIED',
+          checklistStatus: 'GRADE_REPORTED',
+          source: 'STUDENT_SELF_INPUT',
+          createdAt: previous?.createdAt || now,
+          updatedAt: now,
+        }
+        transaction.set(
+          db.collection('studentGrades').doc(`${uid}__${entry.subjectCode}`),
+          record,
+          { merge: true }
+        )
+        records.push(record)
+      }
+      return records
+    })
+    res.json({ ok: true, count: saved.length, grades: saved })
+  } catch (err) {
+    sendError(res, err)
+  }
+})
+
+router.put('/me/checklist/:subjectCode', requireRole('student'), async (req, res) => {
+  try {
+    const subjectCode = readSubjectCode(req.params.subjectCode, { field: 'subjectCode' })
+    if (String(req.body?.status || '').toUpperCase() !== 'NOT_TAKEN') {
+      throw new HttpError(400, 'Choose Not Taken for this checklist item.', 'status')
     }
 
-    if (totalAfterSave > MAX_SELF_REPORTED_GRADES) {
-      throw new HttpError(
-        400,
-        `You can keep at most ${MAX_SELF_REPORTED_GRADES} self-reported subject grades on your record`
-      )
+    const uid = req.user.uid
+    const authUser = await getAuth().getUser(uid)
+    if (!authUser.emailVerified) {
+      throw new HttpError(403, 'Verify your email address before updating the curriculum checklist')
     }
-
     const now = new Date()
-    const batch = db.batch()
-    const saved = []
 
-    for (const entry of uniqueByCode.values()) {
-      const prev = existingByCode.get(entry.subjectCode)
-      const docRef = db.collection('studentGrades').doc(`${uid}__${entry.subjectCode}`)
+    const result = await db.runTransaction(async (transaction) => {
+      const userRef = db.collection('users').doc(uid)
+      const userSnapshot = await transaction.get(userRef)
+      if (!userSnapshot.exists || userSnapshot.data().role !== 'student') {
+        throw new HttpError(404, 'Student profile not found')
+      }
+      const student = userSnapshot.data()
+      assertStudentChecklistAccess(student, true)
+
+      const [periodsSnapshot, curriculumSnapshot, gradeSnapshot] = await Promise.all([
+        transaction.get(db.collection('academicPeriods').where('isCurrent', '==', true)),
+        transaction.get(db.collection('curricula').doc(student.programCode || '')),
+        transaction.get(db.collection('studentGrades').doc(`${uid}__${subjectCode}`)),
+      ])
+      const currentPeriod = periodsSnapshot.docs[0]
+      const currentSemester = currentPeriod ? Number(currentPeriod.data().semester) : 0
+      const curriculumItem = curriculumItemsOf(curriculumSnapshot).find(
+        (item) => normalizeCourseKey(item.subjectCode) === normalizeCourseKey(subjectCode)
+      )
+      if (!curriculumItem || !isCurriculumItemThroughTerm(
+        curriculumItem,
+        Number(student.yearLevel || 1),
+        currentSemester
+      )) {
+        throw new HttpError(400, `${subjectCode} is outside your current year and semester checklist`, 'subjectCode')
+      }
+      if (gradeSnapshot.exists && gradeSnapshot.data().status === 'VERIFIED') {
+        throw new HttpError(409, 'A Faculty-verified grade cannot be changed to Not Taken')
+      }
+
       const record = {
         studentUid: uid,
-        subjectCode: entry.subjectCode,
-        rawGrade: entry.rawGrade,
-        grade: entry.grade,
-        passed: entry.passed,
-        status: 'UNVERIFIED',
+        subjectCode: curriculumItem.subjectCode,
+        rawGrade: null,
+        grade: null,
+        passed: false,
+        status: 'NOT_TAKEN',
+        checklistStatus: 'NOT_TAKEN',
         source: 'STUDENT_SELF_INPUT',
-        createdAt: prev?.createdAt || now,
+        createdAt: gradeSnapshot.exists ? gradeSnapshot.data().createdAt || now : now,
         updatedAt: now,
       }
-      batch.set(docRef, record, { merge: true })
-      saved.push(record)
-    }
+      transaction.set(
+        db.collection('studentGrades').doc(`${uid}__${curriculumItem.subjectCode}`),
+        record,
+        { merge: true }
+      )
+      return record
+    })
 
-    await batch.commit()
-    res.json({ ok: true, count: saved.length, grades: saved })
+    res.json({ ok: true, checklistEntry: result })
   } catch (err) {
     sendError(res, err)
   }
@@ -623,6 +824,8 @@ router.get('/me', requireRole('student'), async (req, res) => {
           id: currentDoc.id,
           periodKey: currentDoc.id,
           label: periodLabelOf(currentDoc),
+          academicYear: currentPeriodData.academicYear || '',
+          semester: Number(currentPeriodData.semester) || 0,
           enrollmentOpen,
           enrollmentStart: currentPeriodData.enrollmentStart || null,
           enrollmentEnd: currentPeriodData.enrollmentEnd || null,
@@ -631,48 +834,92 @@ router.get('/me', requireRole('student'), async (req, res) => {
 
     const subjectMap = new Map(subjectsSnap.docs.map((d) => [d.id, { code: d.id, ...d.data() }]))
 
-    const [currSnap, offSnap] = await Promise.all([
+    const [currSnap, offSnap, cashierHandoffSnap, assessmentSnap, rafSnap] = await Promise.all([
       rawProfile.programCode
         ? db.collection('curricula').doc(rawProfile.programCode).get()
         : Promise.resolve(null),
       currentPeriod
         ? db.collection('offerings').where('periodKey', '==', currentPeriod.periodKey).get()
         : Promise.resolve({ docs: [] }),
+      currentPeriod
+        ? db
+            .collection(CASHIER_HANDOFF_COLLECTION)
+            .doc(cashierHandoffDocumentId(uid, currentPeriod.periodKey))
+            .get()
+        : Promise.resolve(null),
+      currentPeriod
+        ? db.collection('studentAssessments').doc(`${uid}__${currentPeriod.periodKey}`).get()
+        : Promise.resolve(null),
+      currentPeriod
+        ? db.collection('rafRecords').doc(`${uid}__${currentPeriod.periodKey}`).get()
+        : Promise.resolve(null),
     ])
+    const rawCurrItems = curriculumItemsOf(currSnap)
 
     const allEnrollments = enrollmentsSnap.docs.map((d) => ({ id: d.id, ...d.data() }))
     const effectiveGrades = buildEffectiveGrades(allEnrollments, priorGradesSnap.docs)
+    const checklistRecords = recordsBySubject(priorGradesSnap)
+    const yearLevel = Number(rawProfile.yearLevel || 1)
+    const currentSemester = currentPeriod?.semester || 0
+    const historicalChecklistComplete = isPriorChecklistComplete(
+      rawCurrItems,
+      checklistRecords,
+      yearLevel,
+      currentSemester
+    )
+    const historicalGradeReviewPending = hasPendingPriorGradeReviews(
+      rawCurrItems,
+      checklistRecords,
+      yearLevel,
+      currentSemester
+    )
 
     const currentEnrollments = currentPeriod
       ? allEnrollments.filter((e) => e.periodKey === currentPeriod.periodKey)
       : []
     const activeSubjectCodes = new Set(
-      currentEnrollments.filter((e) => !['DROPPED', 'REJECTED'].includes(e.status)).map((e) => e.subjectCode)
+      currentEnrollments
+        .filter((e) => !['DROPPED', 'REJECTED'].includes(e.status))
+        .map((e) => normalizeCourseKey(e.subjectCode))
     )
 
-    const rawCurrItems =
-      currSnap && currSnap.exists && Array.isArray(currSnap.data().items)
-        ? currSnap.data().items
-        : []
-
     const curriculum = rawCurrItems
+      .filter((item) => isCurriculumItemThroughTerm(item, yearLevel, currentSemester))
       .map((item) => {
-        const subj = subjectMap.get(item.subjectCode)
-        const rec = effectiveGrades.get(item.subjectCode)
-        const isPassed = rec !== undefined && rec.grade >= 1.0 && rec.grade <= 3.0
-        const isCurrent = activeSubjectCodes.has(item.subjectCode)
+        const subjectCode = normalizeCourseKey(item.subjectCode)
+        const subject = subjectMap.get(subjectCode)
+        const record = checklistRecords.get(subjectCode)
+        const verifiedGrade = effectiveGrades.get(subjectCode)
+        const isPassed =
+          verifiedGrade !== undefined && verifiedGrade.grade >= 1.0 && verifiedGrade.grade <= 3.0
+        const isCurrent = activeSubjectCodes.has(subjectCode)
+        const status = isPassed
+          ? 'PASSED'
+          : record?.status === 'NOT_TAKEN'
+            ? 'NOT_TAKEN'
+            : record?.status === 'UNVERIFIED'
+              ? 'GRADE_REVIEW_PENDING'
+              : record?.status === 'REJECTED'
+                ? 'GRADE_REJECTED'
+                : verifiedGrade
+                  ? 'FAILED'
+                  : isCurrent
+                    ? 'ENROLLED'
+                    : 'NOT_MARKED'
         return {
-          subjectCode: item.subjectCode,
-          subjectTitle: subj?.title || item.subjectCode,
-          units: subj?.units ?? 0,
+          subjectCode,
+          subjectTitle: subject?.title || subjectCode,
+          units: subject?.units ?? 0,
           year: Number(item.year) || 1,
           semester: Number(item.semester) || 1,
-          prerequisites: subj?.prerequisites || [],
-          status: isPassed ? 'PASSED' : isCurrent ? 'ENROLLED' : 'PENDING',
-          grade: rec ? rec.grade : null,
-          rawGrade: rec ? rec.rawGrade : null,
-          gradeSource: rec ? rec.source : null,
-          verificationStatus: rec ? rec.verificationStatus : null,
+          prerequisites: subject?.prerequisites || [],
+          status,
+          checklistStatus: checklistEntryState(record),
+          grade: verifiedGrade?.grade ?? (record?.status === 'UNVERIFIED' ? record.grade : null),
+          rawGrade: record?.rawGrade ?? verifiedGrade?.rawGrade ?? null,
+          gradeSource: record?.source || verifiedGrade?.source || null,
+          verificationStatus: record?.status || verifiedGrade?.verificationStatus || null,
+          gradeEntryAllowed: true,
         }
       })
       .sort(
@@ -682,29 +929,41 @@ router.get('/me', requireRole('student'), async (req, res) => {
           a.subjectCode.localeCompare(b.subjectCode)
       )
 
-    const curriculumCodes = new Set(curriculum.map((c) => c.subjectCode))
+    const curriculumPlacements = new Map(
+      rawCurrItems.map((item) => [normalizeCourseKey(item.subjectCode), item])
+    )
+    const eligiblePlacements = new Set(
+      curriculum
+        .filter((item) => item.semester === currentSemester)
+        .filter((item) =>
+          String(rawProfile.studentType || '').toUpperCase() === 'IRREGULAR'
+            ? item.year <= yearLevel
+            : item.year === yearLevel
+        )
+        .map((item) => item.subjectCode)
+    )
 
     const offerings = offSnap.docs
       .map((d) => {
         const o = d.data()
-        const subj = subjectMap.get(o.subjectCode)
+        const subjectCode = normalizeCourseKey(o.subjectCode)
+        const subj = subjectMap.get(subjectCode)
+        const placement = curriculumPlacements.get(subjectCode)
+        if (!placement || !eligiblePlacements.has(subjectCode)) return null
         const prereqs = subj?.prerequisites || []
         const missingPrereqs = []
-        let usesUnverifiedPrereq = false
 
         for (const p of prereqs) {
-          const rec = effectiveGrades.get(p.code)
+          const rec = effectiveGrades.get(normalizeCourseKey(p.code))
           const required = Number(p.minGrade ?? 3.0)
           if (!rec || rec.grade < 1.0 || rec.grade > required) {
             missingPrereqs.push(`${p.code} (${required.toFixed(2)} or better)`)
-          } else if (rec.verificationStatus === 'UNVERIFIED') {
-            usesUnverifiedPrereq = true
           }
         }
 
-        const selfRec = effectiveGrades.get(o.subjectCode)
+        const selfRec = effectiveGrades.get(subjectCode)
         const alreadyPassed = Boolean(selfRec && selfRec.grade >= 1.0 && selfRec.grade <= 3.0)
-        const alreadyEnrolled = activeSubjectCodes.has(o.subjectCode)
+        const alreadyEnrolled = activeSubjectCodes.has(subjectCode)
         const isFull = (o.enrolledCount ?? 0) >= (o.maxSlots ?? 40)
         const isClosed = normalizeStatus(o.status, 'OPEN') === 'CLOSED'
 
@@ -734,21 +993,26 @@ router.get('/me', requireRole('student'), async (req, res) => {
           id: d.id,
           periodKey: o.periodKey,
           periodLabel: o.periodLabel || currentPeriod.label,
-          subjectCode: o.subjectCode,
-          subjectTitle: subj?.title || o.subjectCode,
+          subjectCode,
+          subjectTitle: subj?.title || subjectCode,
           units: subj?.units ?? 0,
           section: o.section,
+          batchCode: o.batchCode || '',
+          curriculumYear: Number(placement.year),
+          curriculumSemester: Number(placement.semester),
           instructor: o.instructor || '',
           schedule: o.schedule || '',
           room: o.room || '',
+          scheduleSlots: Array.isArray(o.scheduleSlots) ? o.scheduleSlots : [],
           maxSlots: o.maxSlots ?? 40,
           enrolledCount: o.enrolledCount ?? 0,
-          inCurriculum: curriculumCodes.has(o.subjectCode),
+          inCurriculum: true,
           eligibility,
           blockReason,
-          usesUnverifiedPrereq,
+          usesUnverifiedPrereq: false,
         }
       })
+      .filter(Boolean)
       .sort(
         (a, b) =>
           a.subjectCode.localeCompare(b.subjectCode) || a.section.localeCompare(b.section)
@@ -797,13 +1061,234 @@ router.get('/me', requireRole('student'), async (req, res) => {
         followUpDeadlines: rawProfile.followUpDeadlines || {},
         yearLevel: rawProfile.yearLevel || 1,
         contactNumber: rawProfile.contactNumber || '',
+        checklistComplete: historicalChecklistComplete,
+        checklistGradeReviewPending: historicalGradeReviewPending,
+        scheduleMode:
+          String(rawProfile.studentType || '').toUpperCase() === 'IRREGULAR'
+            ? 'SUBJECT_BASED'
+            : 'BATCH',
       },
       currentPeriod,
       priorGrades,
       curriculum,
       currentEnrollments,
       offerings,
+      paymentAssessment: assessmentSnap?.exists ? assessmentSnap.data() : null,
+      rafRecord: rafSnap?.exists ? rafSnap.data() : null,
+      cashierConfirmation: cashierHandoffSnap?.exists
+        ? cashierHandoffSnap.data().status === 'READY' &&
+          cashierHandoffSnap.data().paymentPlanKey
+          ? {
+              status: 'READY',
+              code: cashierHandoffSnap.data().confirmationCode || '',
+              paymentPlanKey: cashierHandoffSnap.data().paymentPlanKey,
+            }
+          : {
+              status:
+                cashierHandoffSnap.data().status === 'READY'
+                  ? 'PENDING_PAYMENT_PLAN'
+                  : cashierHandoffSnap.data().status || 'INACTIVE',
+              code: null,
+            }
+        : null,
     })
+  } catch (err) {
+    sendError(res, err)
+  }
+})
+
+router.post('/me/cashier-confirmation', requireRole('student'), async (req, res) => {
+  try {
+    const uid = req.user.uid
+    const cashierConfirmation = await db.runTransaction(async (transaction) => {
+      const [userSnapshot, currentPeriodsSnapshot, enrollmentsSnapshot] = await Promise.all([
+        transaction.get(db.collection('users').doc(uid)),
+        transaction.get(db.collection('academicPeriods').where('isCurrent', '==', true)),
+        transaction.get(db.collection('enrollments').where('studentUid', '==', uid)),
+      ])
+      if (!userSnapshot.exists || userSnapshot.data().role !== 'student') {
+        throw new HttpError(404, 'Student profile not found')
+      }
+
+      const currentPeriod = currentPeriodsSnapshot.docs[0]
+      if (!currentPeriod) return null
+
+      const periodEnrollments = enrollmentsSnapshot.docs
+        .map((document) => ({ id: document.id, ...document.data() }))
+        .filter((enrollment) => enrollment.periodKey === currentPeriod.id)
+      const result = await synchronizeCashierHandoff(transaction, db, {
+        studentUid: uid,
+        periodKey: currentPeriod.id,
+        enrollments: periodEnrollments,
+      })
+
+      return result.status === 'READY'
+        ? { status: 'READY', code: result.code, paymentPlanKey: result.paymentPlanKey }
+        : ['PENDING_FACULTY_REVIEW', 'PENDING_PAYMENT_PLAN', 'PAID'].includes(result.status)
+          ? { status: result.status, code: null, paymentPlanKey: result.paymentPlanKey }
+          : null
+    })
+
+    res.json({ cashierConfirmation })
+  } catch (err) {
+    sendError(res, err)
+  }
+})
+
+router.get('/me/payment-assessment', requireRole('student'), async (req, res) => {
+  try {
+    const uid = req.user.uid
+    const [userSnapshot, periodsSnapshot, enrollmentsSnapshot, authUser] = await Promise.all([
+      db.collection('users').doc(uid).get(),
+      db.collection('academicPeriods').where('isCurrent', '==', true).get(),
+      db.collection('enrollments').where('studentUid', '==', uid).get(),
+      getAuth().getUser(uid),
+    ])
+    if (!userSnapshot.exists || userSnapshot.data().role !== 'student') {
+      throw new HttpError(404, 'Student profile not found')
+    }
+    if (!authUser.emailVerified) {
+      throw new HttpError(403, 'Verify your email address before reviewing a payment assessment')
+    }
+
+    const currentPeriod = periodsSnapshot.docs[0]
+    if (!currentPeriod) throw new HttpError(409, 'No active academic period is available')
+    const student = { ...userSnapshot.data(), uid }
+    if (!['REGULAR', 'IRREGULAR'].includes(String(student.studentType || '').toUpperCase())) {
+      throw new HttpError(403, 'Complete academic classification before reviewing a payment assessment')
+    }
+    const periodEnrollments = enrollmentsSnapshot.docs
+      .map((document) => ({ id: document.id, ...document.data() }))
+      .filter((enrollment) => enrollment.periodKey === currentPeriod.id)
+    const [feeScheduleSnapshot, handoffSnapshot] = await Promise.all([
+      db.collection('tuitionFeeSchedules').doc(`${currentPeriod.id}__${student.programCode}`).get(),
+      db
+        .collection(CASHIER_HANDOFF_COLLECTION)
+        .doc(cashierHandoffDocumentId(uid, currentPeriod.id))
+        .get(),
+    ])
+    if (
+      handoffSnapshot.exists &&
+      handoffSnapshot.data().status === 'PAID'
+    ) {
+      throw new HttpError(409, 'This enrollment has already been paid and completed')
+    }
+
+    const assessment = buildApprovedLoadAssessment(
+      student,
+      currentPeriod.id,
+      periodLabelOf(currentPeriod),
+      periodEnrollments,
+      feeScheduleSnapshot.exists ? feeScheduleSnapshot.data() : null
+    )
+    const selectedPlanKey = handoffSnapshot.exists
+      ? handoffSnapshot.data().paymentPlanKey || null
+      : null
+    res.json({
+      assessment: {
+        ...assessment,
+        selectedPlan: selectedPlanKey
+          ? findPaymentOption(assessment, selectedPlanKey)
+          : null,
+      },
+    })
+  } catch (err) {
+    sendError(res, err)
+  }
+})
+
+router.post('/me/payment-plan', requireRole('student'), async (req, res) => {
+  try {
+    const planId = String(req.body?.planId || '').trim().toUpperCase()
+    if (!['LOW', 'HIGH'].includes(planId)) {
+      throw new HttpError(400, 'Choose the Low or High down-payment option.', 'planId')
+    }
+
+    const uid = req.user.uid
+    const authUser = await getAuth().getUser(uid)
+    if (!authUser.emailVerified) {
+      throw new HttpError(403, 'Verify your email address before selecting a payment plan')
+    }
+    const now = new Date()
+    const result = await db.runTransaction(async (transaction) => {
+      const [userSnapshot, periodsSnapshot, enrollmentsSnapshot] = await Promise.all([
+        transaction.get(db.collection('users').doc(uid)),
+        transaction.get(db.collection('academicPeriods').where('isCurrent', '==', true)),
+        transaction.get(db.collection('enrollments').where('studentUid', '==', uid)),
+      ])
+      if (!userSnapshot.exists || userSnapshot.data().role !== 'student') {
+        throw new HttpError(404, 'Student profile not found')
+      }
+
+      const currentPeriod = periodsSnapshot.docs[0]
+      if (!currentPeriod) throw new HttpError(409, 'No active academic period is available')
+      const student = { ...userSnapshot.data(), uid }
+      if (!['REGULAR', 'IRREGULAR'].includes(String(student.studentType || '').toUpperCase())) {
+        throw new HttpError(403, 'Complete academic classification before choosing a payment plan')
+      }
+      const periodEnrollments = enrollmentsSnapshot.docs
+        .map((document) => ({ id: document.id, ...document.data() }))
+        .filter((enrollment) => enrollment.periodKey === currentPeriod.id)
+      const handoffRef = db
+        .collection(CASHIER_HANDOFF_COLLECTION)
+        .doc(cashierHandoffDocumentId(uid, currentPeriod.id))
+      const assessmentRef = db
+        .collection('studentAssessments')
+        .doc(`${uid}__${currentPeriod.id}`)
+      const [feeScheduleSnapshot, handoffSnapshot, previousAssessmentSnapshot] = await Promise.all([
+        transaction.get(
+          db.collection('tuitionFeeSchedules').doc(`${currentPeriod.id}__${student.programCode}`)
+        ),
+        transaction.get(handoffRef),
+        transaction.get(assessmentRef),
+      ])
+      if (handoffSnapshot.exists && handoffSnapshot.data().status === 'PAID') {
+        throw new HttpError(409, 'This enrollment has already been paid and completed')
+      }
+
+      const assessment = buildApprovedLoadAssessment(
+        student,
+        currentPeriod.id,
+        periodLabelOf(currentPeriod),
+        periodEnrollments,
+        feeScheduleSnapshot.exists ? feeScheduleSnapshot.data() : null
+      )
+      const selectedPlan = findPaymentOption(assessment, planId)
+      if (!selectedPlan) throw new HttpError(400, 'Choose a valid payment plan.')
+
+      const handoff = await synchronizeCashierHandoff(transaction, db, {
+        studentUid: uid,
+        periodKey: currentPeriod.id,
+        enrollments: periodEnrollments,
+        paymentPlanKey: selectedPlan.id,
+      })
+      if (handoff.status !== 'READY') {
+        throw new HttpError(409, 'Finish Faculty review before displaying a Cashier confirmation code')
+      }
+
+      transaction.set(
+        assessmentRef,
+        {
+          ...assessment,
+          selectedPlan,
+          createdAt: previousAssessmentSnapshot.exists
+            ? previousAssessmentSnapshot.data().createdAt || now
+            : now,
+          updatedAt: now,
+        },
+        { merge: true }
+      )
+
+      return {
+        assessment: { ...assessment, selectedPlan },
+        cashierConfirmation: {
+          status: 'READY',
+          code: handoff.code,
+          paymentPlanKey: selectedPlan.id,
+        },
+      }
+    })
+    res.json(result)
   } catch (err) {
     sendError(res, err)
   }
@@ -818,12 +1303,13 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
       throw new HttpError(403, 'Verify your email address before enrolling in classes')
     }
 
+    const batchCode = readBatchCode(req.body.batchCode)
     const offeringIds = Array.isArray(req.body.offeringIds)
       ? [...new Set(req.body.offeringIds.map((id) => squash(id)).filter(Boolean))]
       : []
 
-    if (offeringIds.length === 0) {
-      throw new HttpError(400, 'Select at least one subject offering to enroll')
+    if ((!batchCode && offeringIds.length === 0) || (batchCode && offeringIds.length > 0)) {
+      throw new HttpError(400, 'Choose one batch or select subject offerings, not both')
     }
     if (offeringIds.length > 15) {
       throw new HttpError(400, 'You can enroll in at most 15 subjects at once')
@@ -831,7 +1317,7 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
 
     const now = new Date()
 
-    await db.runTransaction(async (t) => {
+    const enrolledCount = await db.runTransaction(async (t) => {
       const [userSnap, currentPeriodsSnap] = await Promise.all([
         t.get(db.collection('users').doc(uid)),
         t.get(db.collection('academicPeriods').where('isCurrent', '==', true)),
@@ -843,6 +1329,12 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
       const student = userSnap.data()
       if (student.studentType !== 'REGULAR' && student.studentType !== 'IRREGULAR') {
         throw new HttpError(403, 'Your academic classification is pending faculty review')
+      }
+      if (student.studentType === 'REGULAR' && !batchCode) {
+        throw new HttpError(400, 'Regular students must choose a batch schedule')
+      }
+      if (student.studentType === 'IRREGULAR' && batchCode) {
+        throw new HttpError(400, 'Subject-based students must select individual offerings')
       }
       if (
         (String(student.enrollmentType || '').toUpperCase() === 'NEW' ||
@@ -858,27 +1350,142 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
       }
       const currentPeriodId = currentDoc.id
       const currentPeriodLabel = periodLabelOf(currentDoc)
+      const currentSemester = Number(currentDoc.data().semester)
+      const yearLevel = Number(student.yearLevel || 1)
+      const cashierHandoffRef = db
+        .collection(CASHIER_HANDOFF_COLLECTION)
+        .doc(cashierHandoffDocumentId(uid, currentPeriodId))
+      const assessmentRef = db
+        .collection('studentAssessments')
+        .doc(`${uid}__${currentPeriodId}`)
+      const [
+        curriculumSnapshot,
+        periodOfferingsSnapshot,
+        cashierHandoffSnapshot,
+        existingEnrollmentsSnapshot,
+        priorGradesSnapshot,
+        assessmentSnapshot,
+      ] = await Promise.all([
+        t.get(db.collection('curricula').doc(student.programCode || '')),
+        t.get(db.collection('offerings').where('periodKey', '==', currentPeriodId)),
+        t.get(cashierHandoffRef),
+        t.get(db.collection('enrollments').where('studentUid', '==', uid)),
+        t.get(db.collection('studentGrades').where('studentUid', '==', uid)),
+        t.get(assessmentRef),
+      ])
+      if (cashierHandoffSnapshot.exists && cashierHandoffSnapshot.data().status === 'PAID') {
+        throw new HttpError(409, 'Enrollment is complete and cannot be changed after payment and RAF release')
+      }
 
-      const offeringRefs = offeringIds.map((id) => db.collection('offerings').doc(id))
-      const offeringSnaps = await Promise.all(offeringRefs.map((ref) => t.get(ref)))
+      const curriculumItems = curriculumItemsOf(curriculumSnapshot)
+      if (curriculumItems.length === 0) {
+        throw new HttpError(409, 'The curriculum checklist is unavailable until your program curriculum is set')
+      }
+      const checklistRecords = recordsBySubject(priorGradesSnapshot)
+      if (!isPriorChecklistComplete(curriculumItems, checklistRecords, yearLevel, currentSemester)) {
+        throw new HttpError(409, 'Complete the prior-term checklist before selecting classes')
+      }
 
-      const offerings = offeringSnaps.map((snap, i) => {
-        if (!snap.exists) {
-          throw new HttpError(404, 'One of the selected offerings no longer exists')
+      const allEnrollments = existingEnrollmentsSnapshot.docs.map((document) => ({
+        id: document.id,
+        ...document.data(),
+      }))
+      const effectiveGrades = buildEffectiveGrades(allEnrollments, priorGradesSnapshot.docs)
+      const activeEnrollments = allEnrollments.filter(
+        (enrollment) =>
+          enrollment.periodKey === currentPeriodId &&
+          !['DROPPED', 'REJECTED'].includes(enrollment.status)
+      )
+      const activeSubjectCodes = new Set(
+        activeEnrollments.map((enrollment) => normalizeCourseKey(enrollment.subjectCode))
+      )
+      const termPlacements = curriculumItems.filter(
+        (item) =>
+          Number(item.semester) === currentSemester &&
+          (student.studentType === 'IRREGULAR'
+            ? Number(item.year) <= yearLevel
+            : Number(item.year) === yearLevel)
+      )
+      const termPlacementByCode = new Map(
+        termPlacements.map((item) => [normalizeCourseKey(item.subjectCode), item])
+      )
+      const periodOfferings = periodOfferingsSnapshot.docs.map((document) => ({
+        id: document.id,
+        ref: document.ref,
+        data: document.data(),
+      }))
+      const offeringsById = new Map(periodOfferings.map((offering) => [offering.id, offering]))
+      if (batchCode) {
+        const existingBatchCodes = new Set(
+          activeEnrollments
+            .map((enrollment) => {
+              const activeOffering = offeringsById.get(enrollment.offeringId)
+              return String(
+                activeOffering?.data.batchCode || enrollment.batchCode || ''
+              ).trim().toUpperCase()
+            })
+            .filter(Boolean)
+        )
+        if (existingBatchCodes.size > 1 || (existingBatchCodes.size === 1 && !existingBatchCodes.has(batchCode))) {
+          throw new HttpError(409, 'Choose the same batch as your existing active enrollment')
         }
-        return { id: offeringIds[i], ref: offeringRefs[i], data: snap.data() }
-      })
+      }
+      const offerings = batchCode
+        ? (() => {
+            if (student.studentType !== 'REGULAR') {
+              throw new HttpError(400, 'Subject-based students must select individual offerings')
+            }
+            const requiredSubjectCodes = [...termPlacementByCode.keys()].filter(
+              (subjectCode) =>
+                !activeSubjectCodes.has(subjectCode) &&
+                !(
+                  effectiveGrades.get(subjectCode)?.grade >= 1.0 &&
+                  effectiveGrades.get(subjectCode)?.grade <= 3.0
+                )
+            )
+            const batchOfferings = periodOfferings.filter(
+              (offering) =>
+                String(offering.data.batchCode || '').trim().toUpperCase() === batchCode &&
+                termPlacementByCode.has(normalizeCourseKey(offering.data.subjectCode))
+            )
+            const bySubject = new Map()
+            for (const offering of batchOfferings) {
+              const subjectCode = normalizeCourseKey(offering.data.subjectCode)
+              if (bySubject.has(subjectCode)) {
+                throw new HttpError(409, `Batch ${batchCode} has more than one offering for ${subjectCode}`)
+              }
+              bySubject.set(subjectCode, offering)
+            }
+            const missingSubjectCodes = requiredSubjectCodes.filter((code) => !bySubject.has(code))
+            if (missingSubjectCodes.length > 0) {
+              throw new HttpError(
+                409,
+                `Batch ${batchCode} is missing required offerings: ${missingSubjectCodes.join(', ')}`
+              )
+            }
+            return requiredSubjectCodes.map((code) => bySubject.get(code))
+          })()
+        : offeringIds.map((id) => {
+            const offering = offeringsById.get(id)
+            if (!offering) throw new HttpError(404, 'One of the selected offerings is no longer available')
+            return offering
+          })
 
-      const subjectCodes = [...new Set(offerings.map((o) => o.data.subjectCode))]
+      if (offerings.length === 0) {
+        throw new HttpError(400, 'There are no required offerings to submit for this term')
+      }
+      if (offerings.length > 15) {
+        throw new HttpError(400, 'You can enroll in at most 15 subjects at once')
+      }
+
+      const subjectCodes = [...new Set(offerings.map((offering) => normalizeCourseKey(offering.data.subjectCode)))]
       if (subjectCodes.length !== offerings.length) {
         throw new HttpError(400, 'You cannot pick two sections of the same subject')
       }
 
-      const [subjectSnaps, existingEnrSnap, priorGradesSnap] = await Promise.all([
-        Promise.all(subjectCodes.map((code) => t.get(db.collection('subjects').doc(code)))),
-        t.get(db.collection('enrollments').where('studentUid', '==', uid)),
-        t.get(db.collection('studentGrades').where('studentUid', '==', uid)),
-      ])
+      const subjectSnaps = await Promise.all(
+        subjectCodes.map((code) => t.get(db.collection('subjects').doc(code)))
+      )
 
       const subjectMap = new Map()
       subjectSnaps.forEach((snap, i) => {
@@ -886,49 +1493,80 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
         subjectMap.set(subjectCodes[i], snap.data())
       })
 
-      const allEnrollments = existingEnrSnap.docs.map((d) => ({ id: d.id, ...d.data() }))
-      const effectiveGrades = buildEffectiveGrades(allEnrollments, priorGradesSnap.docs)
+      let totalUnits = activeEnrollments.reduce(
+        (total, enrollment) => total + Number(enrollment.units || 0),
+        0
+      )
+      for (const off of offerings) {
+        const o = off.data
+        const subjectCode = normalizeCourseKey(o.subjectCode)
+        const subj = subjectMap.get(subjectCode)
+        const placement = termPlacementByCode.get(subjectCode)
 
-      const activeInPeriod = new Set()
-      for (const enr of allEnrollments) {
-        if (enr.periodKey === currentPeriodId && !['DROPPED', 'REJECTED'].includes(enr.status)) {
-          activeInPeriod.add(enr.subjectCode)
+        if (o.periodKey !== currentPeriodId) {
+          throw new HttpError(400, `${subjectCode} (${o.section}) does not belong to the current academic period`)
+        }
+        if (!placement) {
+          throw new HttpError(400, `${subjectCode} is not available in your year and active semester`)
+        }
+        if (normalizeStatus(o.status, 'OPEN') === 'CLOSED') {
+          throw new HttpError(400, `${subjectCode} (${o.section}) is closed`)
+        }
+        if ((o.enrolledCount ?? 0) >= (o.maxSlots ?? 40)) {
+          throw new HttpError(400, `${subjectCode} (${o.section}) has no slots left`)
+        }
+
+        const selfRec = effectiveGrades.get(subjectCode)
+        if (selfRec && selfRec.grade >= 1.0 && selfRec.grade <= 3.0) {
+          throw new HttpError(400, `You have already passed ${subjectCode}`)
+        }
+        if (activeSubjectCodes.has(subjectCode)) {
+          throw new HttpError(400, `You are already enrolled in ${subjectCode} for this period`)
+        }
+
+        for (const prerequisite of subj.prerequisites || []) {
+          const rec = effectiveGrades.get(normalizeCourseKey(prerequisite.code))
+          const required = Number(prerequisite.minGrade ?? 3.0)
+          if (!rec || rec.grade < 1.0 || rec.grade > required) {
+            throw new HttpError(
+              400,
+              `${subjectCode} requires ${prerequisite.code} with a Faculty-verified grade of ${required.toFixed(2)} or better`
+            )
+          }
+        }
+
+        totalUnits += Number(subj.units || 0)
+        if (!Number.isFinite(totalUnits) || totalUnits > MAX_STUDENT_LOAD_UNITS) {
+          throw new HttpError(400, `Your active load cannot exceed ${MAX_STUDENT_LOAD_UNITS} units`)
+        }
+
+        const alreadySelected = []
+        for (const activeEnrollment of activeEnrollments) {
+          const activeOffering = offeringsById.get(activeEnrollment.offeringId)
+          if (activeOffering) alreadySelected.push({ id: activeOffering.id, ...activeOffering.data })
+        }
+        const conflict = findStudentScheduleConflict(
+          { id: off.id, ...o },
+          [
+            ...alreadySelected,
+            ...offerings
+            .filter((selectedOffering) => selectedOffering.id !== off.id)
+              .map((selectedOffering) => ({ id: selectedOffering.id, ...selectedOffering.data })),
+          ]
+        )
+        if (conflict) {
+          throw new HttpError(
+            409,
+            `${subjectCode} conflicts with ${normalizeCourseKey(conflict.selectedOffering.subjectCode)} on ${conflict.day}`
+          )
         }
       }
 
       for (const off of offerings) {
         const o = off.data
-        const subj = subjectMap.get(o.subjectCode)
-
-        if (o.periodKey !== currentPeriodId) {
-          throw new HttpError(400, `${o.subjectCode} (${o.section}) does not belong to the current academic period`)
-        }
-        if (normalizeStatus(o.status, 'OPEN') === 'CLOSED') {
-          throw new HttpError(400, `${o.subjectCode} (${o.section}) is closed`)
-        }
-        if ((o.enrolledCount ?? 0) >= (o.maxSlots ?? 40)) {
-          throw new HttpError(400, `${o.subjectCode} (${o.section}) has no slots left`)
-        }
-
-        const selfRec = effectiveGrades.get(o.subjectCode)
-        if (selfRec && selfRec.grade >= 1.0 && selfRec.grade <= 3.0) {
-          throw new HttpError(400, `You have already passed ${o.subjectCode}`)
-        }
-        if (activeInPeriod.has(o.subjectCode)) {
-          throw new HttpError(400, `You are already enrolled in ${o.subjectCode} for this period`)
-        }
-
-        for (const p of subj.prerequisites || []) {
-          const rec = effectiveGrades.get(p.code)
-          const required = Number(p.minGrade ?? 3.0)
-          if (!rec || rec.grade < 1.0 || rec.grade > required) {
-            throw new HttpError(
-              400,
-              `${o.subjectCode} requires ${p.code} with a grade of ${required.toFixed(2)} or better`
-            )
-          }
-        }
-
+        const subjectCode = normalizeCourseKey(o.subjectCode)
+        const subj = subjectMap.get(subjectCode)
+        const placement = termPlacementByCode.get(subjectCode)
         const enrId = `${uid}__${off.id}`
         const enrRef = db.collection('enrollments').doc(enrId)
         t.set(enrRef, {
@@ -941,10 +1579,13 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
           periodKey: currentPeriodId,
           periodLabel: currentPeriodLabel,
           offeringId: off.id,
-          subjectCode: o.subjectCode,
-          subjectTitle: subj.title || o.subjectCode,
-          units: subj.units ?? 0,
+          subjectCode,
+          subjectTitle: subj.title || subjectCode,
+          units: Number(subj.units || 0),
           section: o.section,
+          batchCode: o.batchCode || '',
+          curriculumYear: Number(placement.year),
+          curriculumSemester: Number(placement.semester),
           instructor: o.instructor || '',
           schedule: o.schedule || '',
           room: o.room || '',
@@ -960,9 +1601,29 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
           updatedAt: now,
         })
       }
+
+      if (cashierHandoffSnapshot.exists) {
+        t.update(cashierHandoffRef, {
+          status: 'PENDING_FACULTY_REVIEW',
+          paymentPlanKey: FieldValue.delete(),
+          updatedAt: now,
+        })
+      }
+      if (assessmentSnapshot.exists) {
+        t.set(
+          assessmentRef,
+          {
+            selectedPlan: null,
+            paymentStatus: 'PENDING_FACULTY_REVIEW',
+            updatedAt: now,
+          },
+          { merge: true }
+        )
+      }
+      return offerings.length
     })
 
-    res.status(201).json({ ok: true, count: offeringIds.length })
+    res.status(201).json({ ok: true, count: enrolledCount })
   } catch (err) {
     sendError(res, err)
   }
@@ -992,8 +1653,20 @@ router.post('/me/drop', requireRole('student'), async (req, res) => {
       }
 
       const offRef = db.collection('offerings').doc(enr.offeringId)
-      const offSnap = await t.get(offRef)
+      const [offSnap, studentEnrollmentsSnapshot] = await Promise.all([
+        t.get(offRef),
+        t.get(db.collection('enrollments').where('studentUid', '==', uid)),
+      ])
       const now = new Date()
+      await synchronizeCashierHandoff(t, db, {
+        studentUid: uid,
+        periodKey: enr.periodKey,
+        enrollments: studentEnrollmentsSnapshot.docs.map((document) => ({
+          id: document.id,
+          ...document.data(),
+        })),
+        removedEnrollmentId: enrollmentId,
+      })
 
       t.delete(enrRef)
       if (offSnap.exists && (offSnap.data().enrolledCount ?? 0) > 0) {
