@@ -7,9 +7,52 @@ const {
   readCourseCode,
   readSubjectCode,
   normalizeStatus,
+  normalizeCourseKey,
+  findCourseRecordByCode,
+  findCurriculumByCourseCode,
+  groupCurriculumPlacements,
 } = require('edugate-shared')
 
 const router = express.Router()
+
+function recordsFromSnapshot(snapshot) {
+  return snapshot.docs.map((document) => ({ ...document.data(), id: document.id }))
+}
+
+function findCourseContext(programs, curricula, requestedCourseCode) {
+  const program = findCourseRecordByCode(programs, requestedCourseCode)
+  if (!program) throw new HttpError(404, 'Course not found')
+  return {
+    program: { ...program, code: program.code || program.id },
+    curriculum: findCurriculumByCourseCode(curricula, requestedCourseCode),
+  }
+}
+
+async function loadCourseContext(db, requestedCourseCode) {
+  const [programsSnapshot, curriculaSnapshot] = await Promise.all([
+    db.collection('programs').get(),
+    db.collection('curricula').get(),
+  ])
+  return findCourseContext(
+    recordsFromSnapshot(programsSnapshot),
+    recordsFromSnapshot(curriculaSnapshot),
+    requestedCourseCode
+  )
+}
+
+function courseReferences(db, courseContext) {
+  const programDocumentId = courseContext.program.id || courseContext.program.code
+  const curriculumDocumentId =
+    courseContext.curriculum?.id || programDocumentId
+  return {
+    programRef: db.collection('programs').doc(programDocumentId),
+    curriculumRef: db.collection('curricula').doc(curriculumDocumentId),
+    curriculumCourseCode:
+      courseContext.curriculum?.courseCode ||
+      courseContext.curriculum?.id ||
+      courseContext.program.code,
+  }
+}
 
 function readSlot(body, maxYears) {
   const year = Number(body.year)
@@ -26,12 +69,19 @@ function readSlot(body, maxYears) {
 const termIndex = (year, semester) => (year - 1) * 3 + semester
 
 const prereqCodesOf = (subjectMap, code) =>
-  (subjectMap.get(code)?.prerequisites || []).map((p) => p.code)
+  (subjectMap.get(normalizeCourseKey(code))?.prerequisites || []).map((prerequisite) =>
+    normalizeCourseKey(prerequisite.code)
+  )
 
 function checkPlacement(subjectCode, year, semester, items, subjectMap) {
   const term = termIndex(year, semester)
-  const others = items.filter((x) => x.subjectCode !== subjectCode)
-  const slot = new Map(others.map((x) => [x.subjectCode, termIndex(x.year, x.semester)]))
+  const normalizedSubjectCode = normalizeCourseKey(subjectCode)
+  const others = items.filter(
+    (item) => normalizeCourseKey(item.subjectCode) !== normalizedSubjectCode
+  )
+  const slot = new Map(
+    others.map((item) => [normalizeCourseKey(item.subjectCode), termIndex(item.year, item.semester)])
+  )
 
   for (const need of prereqCodesOf(subjectMap, subjectCode)) {
     if (!slot.has(need)) {
@@ -47,7 +97,7 @@ function checkPlacement(subjectCode, year, semester, items, subjectMap) {
 
   for (const other of others) {
     if (
-      prereqCodesOf(subjectMap, other.subjectCode).includes(subjectCode) &&
+      prereqCodesOf(subjectMap, other.subjectCode).includes(normalizedSubjectCode) &&
       termIndex(other.year, other.semester) <= term
     ) {
       throw new HttpError(
@@ -61,10 +111,10 @@ function checkPlacement(subjectCode, year, semester, items, subjectMap) {
 function buildCurriculumView(program, rawItems, subjectMap) {
   const enriched = (rawItems || [])
     .map((item) => {
-      const s = subjectMap.get(item.subjectCode)
+      const s = subjectMap.get(normalizeCourseKey(item.subjectCode))
       if (!s) return null
       return {
-        subjectCode: s.code,
+        subjectCode: s.code || item.subjectCode,
         title: s.title,
         units: s.units,
         prerequisites: s.prerequisites || [],
@@ -82,16 +132,22 @@ function buildCurriculumView(program, rawItems, subjectMap) {
       a.subjectCode.localeCompare(b.subjectCode)
   )
 
+  const groupedTerms = new Map(
+    groupCurriculumPlacements(
+      enriched.map((item) => ({ ...item, courseCode: program.code })),
+      program.code
+    ).map((group) => [`${group.year}-${group.semester}`, group])
+  )
   const grouped = []
   for (let y = 1; y <= program.years; y++) {
     for (const sem of [1, 2, 3]) {
-      const subjects = enriched.filter((x) => x.year === y && x.semester === sem)
+      const termGroup = groupedTerms.get(`${y}-${sem}`)
+      const subjects = termGroup?.placements || []
       if (subjects.length > 0 || sem !== 3) {
-        const totalUnits = subjects.reduce((sum, x) => sum + Number(x.units || 0), 0)
         grouped.push({
           year: y,
           semester: sem,
-          totalUnits,
+          totalUnits: termGroup?.totalUnits || 0,
           subjects,
         })
       }
@@ -133,11 +189,14 @@ router.get('/', requireRole('admin', 'faculty', 'cashier', 'student'), async (re
       db.collection('curricula').get(),
       db.collection('programs').get(),
     ])
-    const programs = new Map(programsSnap.docs.map((doc) => [doc.id, doc.data()]))
-    const placements = curriculaSnap.docs.flatMap((doc) => {
-      const curriculum = doc.data()
-      const courseCode = curriculum.courseCode || doc.id
-      const program = programs.get(courseCode)
+    const programs = recordsFromSnapshot(programsSnap).map((program) => ({
+      ...program,
+      code: program.code || program.id,
+    }))
+    const placements = recordsFromSnapshot(curriculaSnap).flatMap((curriculum) => {
+      const storedCourseCode = curriculum.courseCode || curriculum.id
+      const program = findCourseRecordByCode(programs, storedCourseCode)
+      const courseCode = program?.code || storedCourseCode
       return (curriculum.items || []).map((item) => ({
         courseCode,
         courseName: program?.name || courseCode,
@@ -166,17 +225,23 @@ router.get('/subject-lookup', requireRole('admin', 'faculty', 'cashier', 'studen
     if (!subjSnap.exists) throw new HttpError(404, 'Subject ' + code + ' not found')
 
     const subject = subjSnap.data()
-    const progMap = new Map(progSnap.docs.map((d) => [d.id, d.data()]))
+    const programs = recordsFromSnapshot(progSnap).map((program) => ({
+      ...program,
+      code: program.code || program.id,
+    }))
     const placements = []
 
-    currSnap.docs.forEach((doc) => {
-      const c = doc.data()
-      const found = (c.items || []).filter((item) => item.subjectCode === code)
+    recordsFromSnapshot(currSnap).forEach((curriculum) => {
+      const storedCourseCode = curriculum.courseCode || curriculum.id
+      const program = findCourseRecordByCode(programs, storedCourseCode)
+      const courseCode = program?.code || storedCourseCode
+      const found = (curriculum.items || []).filter(
+        (item) => normalizeCourseKey(item.subjectCode) === normalizeCourseKey(code)
+      )
       found.forEach((item) => {
-        const prog = progMap.get(c.courseCode)
         placements.push({
-          courseCode: c.courseCode,
-          courseName: prog?.name || c.courseCode,
+          courseCode,
+          courseName: program?.name || courseCode,
           year: item.year,
           semester: item.semester,
         })
@@ -203,19 +268,26 @@ router.get('/:courseCode', requireRole('admin', 'faculty', 'cashier', 'student')
     const courseCode = readCourseCode(req.params.courseCode, { status: 404 })
 
     const db = getFirestore()
-    const [progSnap, currSnap, subjSnap] = await Promise.all([
-      db.collection('programs').doc(courseCode).get(),
-      db.collection('curricula').doc(courseCode).get(),
+    const [programsSnapshot, curriculaSnapshot, subjSnap] = await Promise.all([
+      db.collection('programs').get(),
+      db.collection('curricula').get(),
       db.collection('subjects').get(),
     ])
 
-    if (!progSnap.exists) throw new HttpError(404, 'Course not found')
+    const courseContext = findCourseContext(
+      recordsFromSnapshot(programsSnapshot).map((program) => ({
+        ...program,
+        code: program.code || program.id,
+      })),
+      recordsFromSnapshot(curriculaSnapshot),
+      courseCode
+    )
+    const items = courseContext.curriculum?.items || []
+    const subjectMap = new Map(
+      subjSnap.docs.map((document) => [normalizeCourseKey(document.id), document.data()])
+    )
 
-    const program = progSnap.data()
-    const items = currSnap.exists ? currSnap.data().items || [] : []
-    const subjectMap = new Map(subjSnap.docs.map((d) => [d.id, d.data()]))
-
-    res.json(buildCurriculumView(program, items, subjectMap))
+    res.json(buildCurriculumView(courseContext.program, items, subjectMap))
   } catch (err) {
     sendError(res, err)
   }
@@ -227,13 +299,15 @@ router.post('/:courseCode/items', requireRole('admin'), async (req, res) => {
     const subjectCode = readSubjectCode(req.body.subjectCode, { field: 'subjectCode' })
 
     const db = getFirestore()
+    const courseContext = await loadCourseContext(db, courseCode)
+    const { programRef, curriculumRef, curriculumCourseCode } = courseReferences(
+      db,
+      courseContext
+    )
     await db.runTransaction(async (t) => {
-      const progRef = db.collection('programs').doc(courseCode)
-      const currRef = db.collection('curricula').doc(courseCode)
-
       const [progSnap, currSnap, subjectsSnap] = await Promise.all([
-        t.get(progRef),
-        t.get(currRef),
+        t.get(programRef),
+        t.get(curriculumRef),
         t.get(db.collection('subjects')),
       ])
 
@@ -242,8 +316,10 @@ router.post('/:courseCode/items', requireRole('admin'), async (req, res) => {
         throw new HttpError(400, courseCode + ' is inactive, so subjects cannot be added to its curriculum')
       }
 
-      const subjectMap = new Map(subjectsSnap.docs.map((d) => [d.id, d.data()]))
-      const subj = subjectMap.get(subjectCode)
+      const subjectMap = new Map(
+        subjectsSnap.docs.map((document) => [normalizeCourseKey(document.id), document.data()])
+      )
+      const subj = subjectMap.get(normalizeCourseKey(subjectCode))
       if (!subj) throw new HttpError(404, 'Subject not found')
       if (normalizeStatus(subj.status) === 'INACTIVE') {
         throw new HttpError(400, subjectCode + ' is inactive and cannot be added to a curriculum')
@@ -252,15 +328,17 @@ router.post('/:courseCode/items', requireRole('admin'), async (req, res) => {
       const { year, semester } = readSlot(req.body, progSnap.data().years)
       const currentItems = currSnap.exists ? currSnap.data().items || [] : []
 
-      if (currentItems.some((x) => x.subjectCode === subjectCode)) {
+      if (currentItems.some(
+        (item) => normalizeCourseKey(item.subjectCode) === normalizeCourseKey(subjectCode)
+      )) {
         throw new HttpError(409, subjectCode + ' is already in ' + courseCode + "'s curriculum")
       }
       checkPlacement(subjectCode, year, semester, currentItems, subjectMap)
 
       t.set(
-        currRef,
+        curriculumRef,
         {
-          courseCode,
+          courseCode: curriculumCourseCode,
           items: [...currentItems, { subjectCode, year, semester }],
           updatedAt: new Date(),
         },
@@ -280,12 +358,12 @@ router.patch('/:courseCode/items/:subjectCode', requireRole('admin'), async (req
     const subjectCode = readSubjectCode(req.params.subjectCode, { status: 404, field: 'subjectCode' })
 
     const db = getFirestore()
+    const courseContext = await loadCourseContext(db, courseCode)
+    const { programRef, curriculumRef } = courseReferences(db, courseContext)
     await db.runTransaction(async (t) => {
-      const progRef = db.collection('programs').doc(courseCode)
-      const currRef = db.collection('curricula').doc(courseCode)
       const [progSnap, currSnap, subjectsSnap] = await Promise.all([
-        t.get(progRef),
-        t.get(currRef),
+        t.get(programRef),
+        t.get(curriculumRef),
         t.get(db.collection('subjects')),
       ])
 
@@ -293,14 +371,18 @@ router.patch('/:courseCode/items/:subjectCode', requireRole('admin'), async (req
 
       const { year, semester } = readSlot(req.body, progSnap.data().years)
       const items = currSnap.data().items || []
-      const idx = items.findIndex((x) => x.subjectCode === subjectCode)
+      const idx = items.findIndex(
+        (item) => normalizeCourseKey(item.subjectCode) === normalizeCourseKey(subjectCode)
+      )
       if (idx === -1) throw new HttpError(404, subjectCode + ' is not in this curriculum')
 
-      const subjectMap = new Map(subjectsSnap.docs.map((d) => [d.id, d.data()]))
+      const subjectMap = new Map(
+        subjectsSnap.docs.map((document) => [normalizeCourseKey(document.id), document.data()])
+      )
       checkPlacement(subjectCode, year, semester, items, subjectMap)
 
       const nextItems = items.map((item, i) => (i === idx ? { ...item, year, semester } : item))
-      t.update(currRef, { items: nextItems, updatedAt: new Date() })
+      t.update(curriculumRef, { items: nextItems, updatedAt: new Date() })
     })
 
     res.json({ ok: true })
@@ -315,21 +397,26 @@ router.delete('/:courseCode/items/:subjectCode', requireRole('admin'), async (re
     const subjectCode = readSubjectCode(req.params.subjectCode, { status: 404, field: 'subjectCode' })
 
     const db = getFirestore()
+    const courseContext = await loadCourseContext(db, courseCode)
+    const { curriculumRef } = courseReferences(db, courseContext)
     await db.runTransaction(async (t) => {
-      const currRef = db.collection('curricula').doc(courseCode)
       const [currSnap, subjectsSnap] = await Promise.all([
-        t.get(currRef),
+        t.get(curriculumRef),
         t.get(db.collection('subjects')),
       ])
       if (!currSnap.exists) throw new HttpError(404, 'Curriculum not found')
 
       const items = currSnap.data().items || []
-      const nextItems = items.filter((x) => x.subjectCode !== subjectCode)
+      const nextItems = items.filter(
+        (item) => normalizeCourseKey(item.subjectCode) !== normalizeCourseKey(subjectCode)
+      )
       if (nextItems.length === items.length) {
         throw new HttpError(404, subjectCode + ' is not in this curriculum')
       }
 
-      const subjectMap = new Map(subjectsSnap.docs.map((d) => [d.id, d.data()]))
+      const subjectMap = new Map(
+        subjectsSnap.docs.map((document) => [normalizeCourseKey(document.id), document.data()])
+      )
       const dependents = nextItems
         .filter((x) => prereqCodesOf(subjectMap, x.subjectCode).includes(subjectCode))
         .map((x) => x.subjectCode)
@@ -342,7 +429,7 @@ router.delete('/:courseCode/items/:subjectCode', requireRole('admin'), async (re
         )
       }
 
-      t.update(currRef, { items: nextItems, updatedAt: new Date() })
+      t.update(curriculumRef, { items: nextItems, updatedAt: new Date() })
     })
 
     res.json({ ok: true })

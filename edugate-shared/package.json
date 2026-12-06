@@ -5,10 +5,14 @@
   "description": "Shared error replies and input checks for EduGate. No React and no database calls.",
   "type": "commonjs",
   "main": "./index.js",
+  "module": "./index.mjs",
   "exports": {
-    ".": "./index.js"
+    ".": {
+      "import": "./index.mjs",
+      "require": "./index.js"
+    }
   },
   "scripts": {
-    "check": "node self-check.js"
+    "check": "node self-check.js && node self-check-esm.mjs"
   }
 }

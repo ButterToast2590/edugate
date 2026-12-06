@@ -5,6 +5,7 @@ import Drawer from './Drawer'
 import PasswordDialog from './PasswordDialog'
 import { useToast } from './toastContext'
 import shared from 'edugate-shared'
+import { normalizeStatus } from '../lib/status'
 
 // Must match EMAIL_DOMAIN in the backend (routes/faculty.js)
 const EMAIL_DOMAIN = 'apso.edu.ph'
@@ -20,7 +21,6 @@ const {
   readDepartment,
   readMobile,
   readFacultyEmail,
-  normalizeStatus,
 } = shared
 
 const emptyForm = { firstName: '', lastName: '', username: '', department: '', contactNumber: '' }
@@ -44,17 +44,23 @@ export default function FacultyManagement() {
 
   async function load() {
     setLoading(true)
-    const data = await apiFetch('/api/faculty')
-    if (Array.isArray(data)) {
-      setFaculty(data.map((facultyMember) => ({
-        ...facultyMember,
-        status: normalizeStatus(facultyMember.status),
-      })))
-      setLoadError('')
-    } else {
-      setLoadError(data.error || 'Could not load faculty')
+    try {
+      const data = await apiFetch('/api/faculty')
+      if (Array.isArray(data)) {
+        setFaculty(data.map((facultyMember) => ({
+          ...facultyMember,
+          status: normalizeStatus(facultyMember.status),
+        })))
+        setLoadError('')
+      } else {
+        setLoadError(data?.error || 'Could not load faculty')
+      }
+    } catch (error) {
+      console.error('Could not load faculty:', error)
+      setLoadError(shared.MESSAGES.misunderstood)
+    } finally {
+      setLoading(false)
     }
-    setLoading(false)
   }
 
   useEffect(() => {

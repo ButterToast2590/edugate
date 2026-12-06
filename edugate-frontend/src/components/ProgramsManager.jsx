@@ -4,9 +4,10 @@ import ConfirmDialog from './ConfirmDialog'
 import Drawer from './Drawer'
 import { useToast } from './toastContext'
 import shared from 'edugate-shared'
+import { normalizeStatus } from '../lib/status'
 
 const emptyForm = { code: '', name: '', years: '4' }
-const { cleanCode, normalizeStatus } = shared
+const { cleanCode } = shared
 
 export default function ProgramsManager() {
   const toast = useToast()
@@ -21,14 +22,21 @@ export default function ProgramsManager() {
   const [confirm, setConfirm] = useState(null) // { kind: 'delete' | 'deactivate', item }
 
   async function load() {
-    const data = await apiFetch('/api/programs')
-    if (Array.isArray(data)) {
-      setPrograms(data.map((program) => ({ ...program, status: normalizeStatus(program.status) })))
-      setLoadError('')
-    } else {
-      setLoadError(data.error || 'Could not load courses')
+    setLoading(true)
+    try {
+      const data = await apiFetch('/api/programs')
+      if (Array.isArray(data)) {
+        setPrograms(data.map((program) => ({ ...program, status: normalizeStatus(program.status) })))
+        setLoadError('')
+      } else {
+        setLoadError(data?.error || 'Could not load courses')
+      }
+    } catch (error) {
+      console.error('Could not load courses:', error)
+      setLoadError(shared.MESSAGES.misunderstood)
+    } finally {
+      setLoading(false)
     }
-    setLoading(false)
   }
 
   useEffect(() => {
@@ -251,7 +259,7 @@ export default function ProgramsManager() {
                 placeholder="e.g. BSIT"
                 value={form.code}
                 onChange={set('code')}
-                maxLength={12}
+                maxLength={20}
                 minLength={2}
                 disabled={drawer.editing !== null}
                 aria-invalid={Boolean(fieldErrors.code)}

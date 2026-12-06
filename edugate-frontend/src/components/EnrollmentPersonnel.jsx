@@ -3,6 +3,7 @@ import { apiFetch } from '../api'
 import ConfirmDialog from './ConfirmDialog'
 import Drawer from './Drawer'
 import { useToast } from './toastContext'
+import shared from 'edugate-shared'
 
 const semesterName = { 1: '1st semester', 2: '2nd semester', 3: 'Summer' }
 const dutyLabel = { on: 'On duty now', upcoming: 'Upcoming', ended: 'Ended' }
@@ -56,31 +57,49 @@ export default function EnrollmentPersonnel() {
 
   async function loadPeriods() {
     setLoadingPeriods(true)
-    const list = await apiFetch('/api/academic-periods')
-    if (Array.isArray(list)) {
-      setPeriods(list)
-      setPeriodsError('')
-      const start = list.find((p) => p.isCurrent) || list[0]
-      if (start) setPeriodId((prev) => prev || start.id)
-    } else {
-      setPeriodsError(list.error || 'Could not load academic periods')
+    try {
+      const list = await apiFetch('/api/academic-periods')
+      if (Array.isArray(list)) {
+        setPeriods(list)
+        setPeriodsError('')
+        const start = list.find((periodRecord) => periodRecord.isCurrent) || list[0]
+        if (start) setPeriodId((previous) => previous || start.id)
+      } else {
+        setPeriodsError(list?.error || 'Could not load academic periods')
+      }
+    } catch (error) {
+      console.error('Could not load academic periods for enrollment personnel:', error)
+      setPeriodsError(shared.MESSAGES.misunderstood)
+    } finally {
+      setLoadingPeriods(false)
     }
-    setLoadingPeriods(false)
   }
 
   async function load(id = periodId) {
     if (!id) return
     setLoadingData(true)
-    const res = await apiFetch('/api/enrollment-personnel?periodId=' + encodeURIComponent(id))
-    if (res.assigned) {
-      setData(res)
-      setLoadError('')
-      // Drop anyone who is no longer in the unassigned list
-      setSelected((prev) => new Set([...prev].filter((uid) => res.unassigned.some((f) => f.uid === uid))))
-    } else {
-      setLoadError(res.error || 'Could not load enrollment personnel')
+    try {
+      const res = await apiFetch('/api/enrollment-personnel?periodId=' + encodeURIComponent(id))
+      if (Array.isArray(res?.assigned) && Array.isArray(res?.unassigned)) {
+        setData(res)
+        setLoadError('')
+        // Drop anyone who is no longer in the unassigned list
+        setSelected((previous) =>
+          new Set(
+            [...previous].filter((uid) =>
+              res.unassigned.some((facultyMember) => facultyMember.uid === uid)
+            )
+          )
+        )
+      } else {
+        setLoadError(res?.error || 'Could not load enrollment personnel')
+      }
+    } catch (error) {
+      console.error('Could not load enrollment personnel:', error)
+      setLoadError(shared.MESSAGES.misunderstood)
+    } finally {
+      setLoadingData(false)
     }
-    setLoadingData(false)
   }
 
   useEffect(() => {

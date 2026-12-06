@@ -45,7 +45,7 @@ function readCourseCode(value, options) {
   const raw = String(value ?? '').trim()
   const code = cleanCode(raw)
   const field = (options && options.field) || 'code'
-  if (raw.toUpperCase() !== code || !/^[A-Z0-9-]{2,12}$/.test(code)) {
+  if (raw.toUpperCase() !== code || !/^[A-Z0-9-]{2,20}$/.test(code)) {
     fail(MESSAGES.courseCode, field, options && options.status)
   }
   return code

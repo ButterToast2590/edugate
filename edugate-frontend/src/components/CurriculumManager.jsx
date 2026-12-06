@@ -4,10 +4,11 @@ import ConfirmDialog from './ConfirmDialog'
 import Drawer from './Drawer'
 import { useToast } from './toastContext'
 import shared from 'edugate-shared'
+import { normalizeStatus } from '../lib/status'
 
 const semesterLabel = { 1: '1st semester', 2: '2nd semester', 3: 'Summer' }
 const fmtGrade = (g) => Number(g).toFixed(2)
-const { cleanCode, normalizeStatus } = shared
+const { cleanCode } = shared
 
 export default function CurriculumManager() {
   const toast = useToast()
@@ -18,6 +19,7 @@ export default function CurriculumManager() {
   const [loadingBase, setLoadingBase] = useState(true)
   const [loadingCurr, setLoadingCurr] = useState(false)
   const [loadError, setLoadError] = useState('')
+  const [curriculumLoadError, setCurriculumLoadError] = useState('')
   const [busy, setBusy] = useState(false)
 
   // Add to curriculum form state
@@ -42,30 +44,57 @@ export default function CurriculumManager() {
 
   async function loadBase() {
     setLoadingBase(true)
-    const [progs, subjs] = await Promise.all([apiFetch('/api/programs'), apiFetch('/api/subjects')])
-    if (Array.isArray(progs) && Array.isArray(subjs)) {
-      setPrograms(progs.map((program) => ({ ...program, status: normalizeStatus(program.status) })))
-      setSubjects(subjs.map((subject) => ({ ...subject, status: normalizeStatus(subject.status) })))
-      setLoadError('')
-      const first = progs[0]?.code || ''
-      setSelectedCourse((prev) => prev || first)
-    } else {
-      setLoadError(progs.error || subjs.error || 'Could not load courses and subjects')
+    setCurriculumLoadError('')
+    setCurriculum(null)
+    try {
+      const [programData, subjectData] = await Promise.all([
+        apiFetch('/api/programs'),
+        apiFetch('/api/subjects'),
+      ])
+      if (Array.isArray(programData) && Array.isArray(subjectData)) {
+        setPrograms(
+          programData.map((program) => ({ ...program, status: normalizeStatus(program.status) }))
+        )
+        setSubjects(
+          subjectData.map((subject) => ({ ...subject, status: normalizeStatus(subject.status) }))
+        )
+        setLoadError('')
+        const firstCourseCode = programData[0]?.code || ''
+        setSelectedCourse((previous) => previous || firstCourseCode)
+      } else {
+        setLoadError(
+          programData?.error || subjectData?.error || 'Could not load courses and subjects'
+        )
+      }
+    } catch (error) {
+      console.error('Could not load curriculum setup data:', error)
+      setLoadError(shared.MESSAGES.misunderstood)
+    } finally {
+      setLoadingBase(false)
     }
-    setLoadingBase(false)
   }
 
   async function loadCurriculum(code = selectedCourse) {
+    setCurriculumLoadError('')
+    setCurriculum(null)
     if (!code) return
     setLoadingCurr(true)
-    const data = await apiFetch('/api/curricula/' + encodeURIComponent(code))
-    if (data && !data.error) {
-      setCurriculum(data)
-      setLoadError('')
-    } else {
-      setLoadError(data?.error || 'Could not load curriculum')
+    try {
+      const data = await apiFetch('/api/curricula/' + encodeURIComponent(code))
+      if (data?.httpStatus === 404) {
+        setCurriculum({ items: [], totalCurriculumUnits: 0 })
+      } else if (data && Array.isArray(data.items)) {
+        setCurriculum(data)
+        setCurriculumLoadError('')
+      } else {
+        setCurriculumLoadError(data?.error || 'Could not load curriculum')
+      }
+    } catch (error) {
+      console.error('Could not load curriculum for ' + code + ':', error)
+      setCurriculumLoadError(shared.MESSAGES.misunderstood)
+    } finally {
+      setLoadingCurr(false)
     }
-    setLoadingCurr(false)
   }
 
   useEffect(() => {
@@ -418,6 +447,17 @@ export default function CurriculumManager() {
 
           {loadingCurr ? (
             <p className="mt-6 text-sm text-muted">Loading curriculum...</p>
+          ) : curriculumLoadError ? (
+            <p role="alert" className="mt-6 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700">
+              {curriculumLoadError}{' '}
+              <button
+                type="button"
+                onClick={() => loadCurriculum(selectedCourse)}
+                className="font-medium text-ios-blue hover:underline"
+              >
+                Try again
+              </button>
+            </p>
           ) : !curriculum || curriculum.items.length === 0 ? (
             <div className="mt-6 rounded-card border border-line bg-white p-6 text-sm text-muted">
               No subjects added to {selectedCourse} yet. Add subjects above to build its year-by-year curriculum and checklist template.

@@ -1,12 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { apiFetch } from '../api'
 import ConfirmDialog from './ConfirmDialog'
 import Drawer from './Drawer'
 import { useToast } from './toastContext'
-import shared from 'edugate-shared'
-import { findOfferingCurriculumPlacement } from '../lib/offerings'
+import shared, { filterAndGroupOfferings } from 'edugate-shared'
+import { normalizeStatus } from '../lib/status'
 
-const { cleanCode, normalizeStatus } = shared
+const { cleanCode } = shared
 const semesterText = { 1: '1st semester', 2: '2nd semester', 3: 'Summer' }
 
 function periodKeyOf(p, idx) {
@@ -43,7 +43,6 @@ export default function OfferingsManager() {
   const [curriculumPlacements, setCurriculumPlacements] = useState([])
   const [selectedCourseCode, setSelectedCourseCode] = useState('ALL')
   const [curriculumCourse, setCurriculumCourse] = useState('')
-  const [curriculumItems, setCurriculumItems] = useState([])
 
   const [offerings, setOfferings] = useState([])
   const [loadingBase, setLoadingBase] = useState(true)
@@ -59,117 +58,134 @@ export default function OfferingsManager() {
   const [fieldErrors, setFieldErrors] = useState({})
   const [deleteTarget, setDeleteTarget] = useState(null)
 
-  async function loadBase() {
+  const loadBase = useCallback(async () => {
     setLoadingBase(true)
     setBaseReady(false)
     setLoadError('')
-    const [perData, subjData, progData, curriculumData] = await Promise.all([
-      apiFetch('/api/academic-periods'),
-      apiFetch('/api/subjects'),
-      apiFetch('/api/programs'),
-      apiFetch('/api/curricula'),
-    ])
+    try {
+      const [periodData, subjectData, programData, curriculumData] = await Promise.all([
+        apiFetch('/api/academic-periods'),
+        apiFetch('/api/subjects'),
+        apiFetch('/api/programs'),
+        apiFetch('/api/curricula'),
+      ])
 
-    if (!Array.isArray(subjData)) {
-      setLoadError(subjData?.error || 'Could not load subjects for offerings')
-      setLoadingBase(false)
-      return
-    }
-    if (!Array.isArray(progData)) {
-      setLoadError(progData?.error || 'Could not load courses for offerings')
-      setLoadingBase(false)
-      return
-    }
-    if (!Array.isArray(curriculumData)) {
-      setLoadError(curriculumData?.error || 'Could not load course curricula')
-      setLoadingBase(false)
-      return
-    }
+      if (!Array.isArray(subjectData)) {
+        setLoadError(subjectData?.error || 'Could not load subjects for offerings')
+        return
+      }
+      if (!Array.isArray(programData)) {
+        setLoadError(programData?.error || 'Could not load courses for offerings')
+        return
+      }
+      if (!Array.isArray(curriculumData)) {
+        setLoadError(curriculumData?.error || 'Could not load course curricula')
+        return
+      }
 
-    const placements = curriculumData.map((placement) => ({
-      ...placement,
-      year: Number(placement.year),
-      semester: Number(placement.semester),
-    }))
-    const list = Array.isArray(perData)
-      ? perData
-      : Array.isArray(perData?.periods)
-        ? perData.periods
-        : []
+      const list = Array.isArray(periodData)
+        ? periodData
+        : Array.isArray(periodData?.periods)
+          ? periodData.periods
+          : null
+      if (!list) {
+        setLoadError(periodData?.error || 'Could not load academic periods')
+        return
+      }
 
-    setSubjects(subjData.map((subject) => ({ ...subject, status: normalizeStatus(subject.status) })))
-    setPrograms(progData.map((program) => ({ ...program, status: normalizeStatus(program.status) })))
-    setCurriculumPlacements(placements)
-    setPeriods(list)
-    const current =
-      list.find((period) => String(period.status || '').toUpperCase() === 'CURRENT') || list[0]
-    if (current) {
-      const key = periodKeyOf(current, 0)
-      setSelectedPeriodKey((previous) => previous || key)
-    }
-    setBaseReady(true)
-    setLoadingBase(false)
-  }
-
-  async function loadOfferings(periodKey = selectedPeriodKey) {
-    setLoadingList(true)
-    const query = periodKey ? '?periodKey=' + encodeURIComponent(periodKey) : ''
-    const data = await apiFetch('/api/offerings' + query)
-    if (Array.isArray(data)) {
-      setOfferings(
-        data.map((offering) => ({
-          ...offering,
-          status: normalizeStatus(offering.status, 'OPEN'),
-        }))
+      const placements = curriculumData.map((placement) => ({
+        ...placement,
+        year: Number(placement.year),
+        semester: Number(placement.semester),
+      }))
+      setSubjects(
+        subjectData.map((subject) => ({ ...subject, status: normalizeStatus(subject.status) }))
       )
-      setLoadError('')
-    } else {
-      setLoadError(data?.error || 'Could not load subject offerings')
+      setPrograms(
+        programData.map((program) => ({ ...program, status: normalizeStatus(program.status) }))
+      )
+      setCurriculumPlacements(placements)
+      setPeriods(list)
+      const current =
+        list.find((period) => String(period.status || '').toUpperCase() === 'CURRENT') || list[0]
+      if (current) {
+        const key = periodKeyOf(current, 0)
+        setSelectedPeriodKey((previous) => previous || key)
+      }
+      setBaseReady(true)
+    } catch (error) {
+      console.error('Could not load offering setup data:', error)
+      setLoadError(shared.MESSAGES.misunderstood)
+    } finally {
+      setLoadingBase(false)
     }
-    setLoadingList(false)
-  }
-
-  useEffect(() => {
-    loadBase()
   }, [])
 
-  useEffect(() => {
-    if (!loadingBase && baseReady) {
-      loadOfferings(selectedPeriodKey)
+  const loadOfferings = useCallback(async (periodKey = selectedPeriodKey) => {
+    setLoadingList(true)
+    try {
+      const query = periodKey ? '?periodKey=' + encodeURIComponent(periodKey) : ''
+      const data = await apiFetch('/api/offerings' + query)
+      if (Array.isArray(data)) {
+        setOfferings(data)
+        setLoadError('')
+      } else {
+        setLoadError(data?.error || 'Could not load subject offerings')
+      }
+    } catch (error) {
+      console.error('Could not load subject offerings:', error)
+      setLoadError(shared.MESSAGES.misunderstood)
+    } finally {
+      setLoadingList(false)
     }
-  }, [selectedPeriodKey, loadingBase, baseReady])
+  }, [selectedPeriodKey])
 
   useEffect(() => {
-    if (!curriculumCourse) {
-      setCurriculumItems([])
-      return
+    async function initializeOfferingData() {
+      await loadBase()
     }
-    let active = true
-    apiFetch('/api/curricula/' + encodeURIComponent(curriculumCourse)).then((data) => {
-      if (!active) return
-      setCurriculumItems(Array.isArray(data?.items) ? data.items : [])
-    })
-    return () => {
-      active = false
+    initializeOfferingData()
+  }, [loadBase])
+
+  useEffect(() => {
+    async function loadSelectedPeriodOfferings() {
+      if (!loadingBase && baseReady) {
+        await loadOfferings(selectedPeriodKey)
+      }
     }
-  }, [curriculumCourse])
+    loadSelectedPeriodOfferings()
+  }, [selectedPeriodKey, loadingBase, baseReady, loadOfferings])
 
   const activePeriod = periods.find((p, i) => periodKeyOf(p, i) === selectedPeriodKey)
   const activePeriodLabel = activePeriod ? periodLabelOf(activePeriod) : selectedPeriodKey || 'Current period'
-  const activeSubjects = subjects.filter((s) => s.status !== 'INACTIVE')
+  const activeSubjects = useMemo(
+    () => subjects.filter((subject) => subject.status !== 'INACTIVE'),
+    [subjects]
+  )
+  const curriculumItems = useMemo(
+    () =>
+      curriculumCourse
+        ? curriculumPlacements.filter((placement) => placement.courseCode === curriculumCourse)
+        : [],
+    [curriculumCourse, curriculumPlacements]
+  )
 
-  const subjectOptions = curriculumCourse
-    ? curriculumItems
-        .map((item) => {
-          const s = subjects.find((sub) => sub.code === item.subjectCode)
-          if (!s || s.status === 'INACTIVE') return null
-          return {
-            ...s,
-            hint: `Year ${item.year}, ${semesterText[item.semester] || item.semester}`,
-          }
-        })
-        .filter(Boolean)
-    : activeSubjects.map((s) => ({ ...s, hint: '' }))
+  const subjectOptions = useMemo(
+    () =>
+      curriculumCourse
+        ? curriculumItems
+            .map((placement) => {
+              const subject = subjects.find((subjectRecord) => subjectRecord.code === placement.subjectCode)
+              if (!subject || subject.status === 'INACTIVE') return null
+              return {
+                ...subject,
+                hint: `Year ${placement.year}, ${semesterText[placement.semester] || placement.semester}`,
+              }
+            })
+            .filter(Boolean)
+        : activeSubjects.map((subject) => ({ ...subject, hint: '' })),
+    [curriculumCourse, curriculumItems, subjects, activeSubjects]
+  )
 
   function openDrawer(offering) {
     const initial = offering
@@ -283,84 +299,14 @@ export default function OfferingsManager() {
     loadOfferings(selectedPeriodKey)
   }
 
-  const q = search.trim().toLowerCase()
-  const placementsBySubjectCode = new Map()
-  curriculumPlacements.forEach((placement) => {
-    if (!placementsBySubjectCode.has(placement.subjectCode)) {
-      placementsBySubjectCode.set(placement.subjectCode, [])
-    }
-    placementsBySubjectCode.get(placement.subjectCode).push(placement)
-  })
-
-  const classifiedOfferings = offerings.map((offering) => {
-    return {
-      ...offering,
-      curriculumPlacement: findOfferingCurriculumPlacement(
-        offering,
-        programs,
-        placementsBySubjectCode.get(offering.subjectCode) || []
-      ),
-    }
-  })
-
-  const filteredOfferings = classifiedOfferings.filter((offering) => {
-    const matchesSearch =
-      !q ||
-      String(offering.subjectCode || '').toLowerCase().includes(q) ||
-      String(offering.subjectTitle || '').toLowerCase().includes(q) ||
-      String(offering.section || '').toLowerCase().includes(q) ||
-      String(offering.instructor || '').toLowerCase().includes(q)
-    const matchesCourse =
-      selectedCourseCode === 'ALL' ||
-      (selectedCourseCode === 'UNMAPPED'
-        ? !offering.curriculumPlacement
-        : offering.curriculumPlacement?.courseCode === selectedCourseCode)
-    return matchesSearch && matchesCourse
-  })
-
-  const groupedCourseCodes =
-    selectedCourseCode === 'ALL'
-      ? programs.map((program) => program.code)
-      : selectedCourseCode === 'UNMAPPED'
-        ? []
-        : [selectedCourseCode]
-
-  const groupedCourses = groupedCourseCodes
-    .map((courseCode) => {
-      const program = programs.find((item) => item.code === courseCode)
-      const courseOfferings = filteredOfferings.filter(
-        (offering) => offering.curriculumPlacement?.courseCode === courseCode
-      )
-      const yearLevels = [
-        ...new Set(courseOfferings.map((offering) => offering.curriculumPlacement.year)),
-      ].sort((first, second) => first - second)
-      const yearGroups = yearLevels
-        .map((year) => {
-          const semesterGroups = [1, 2, 3]
-            .map((semester) => ({
-              semester,
-              offerings: courseOfferings.filter(
-                (offering) =>
-                  offering.curriculumPlacement.year === year &&
-                  offering.curriculumPlacement.semester === semester
-              ),
-            }))
-            .filter((group) => group.offerings.length > 0)
-          return { year, semesterGroups }
-        })
-        .filter((group) => group.semesterGroups.length > 0)
-      return {
-        courseCode,
-        courseName: program?.name || courseCode,
-        yearGroups,
-      }
-    })
-    .filter((group) => group.yearGroups.length > 0)
-
-  const unmappedOfferings =
-    selectedCourseCode === 'ALL' || selectedCourseCode === 'UNMAPPED'
-      ? filteredOfferings.filter((offering) => !offering.curriculumPlacement)
-      : []
+  const { filteredOfferings, groupedCourses, unmappedOfferings } = useMemo(
+    () =>
+      filterAndGroupOfferings(offerings, programs, curriculumPlacements, {
+        search,
+        selectedCourseCode,
+      }),
+    [offerings, programs, curriculumPlacements, search, selectedCourseCode]
+  )
 
   const field =
     'w-full rounded-xl bg-surface px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60'
@@ -600,6 +546,18 @@ export default function OfferingsManager() {
                     </div>
                   </section>
                 ))}
+                {courseGroup.unplacedOfferings.length > 0 && (
+                  <section className="overflow-hidden rounded-xl border border-line">
+                    <div className="border-b border-line bg-surface px-4 py-2.5">
+                      <h4 className="text-sm font-semibold">No curriculum placement</h4>
+                      <p className="mt-1 text-xs text-muted">
+                        The section identifies this course, but these offerings have no single year
+                        and semester placement.
+                      </p>
+                    </div>
+                    {renderOfferingTable(courseGroup.unplacedOfferings)}
+                  </section>
+                )}
               </div>
             </section>
           ))}
@@ -609,7 +567,7 @@ export default function OfferingsManager() {
               <div className="border-b border-line px-4 py-3">
                 <h3 className="text-base font-semibold">Shared / Unmapped</h3>
                 <p className="mt-1 text-sm text-muted">
-                  These offerings do not have one clear course, year, and semester placement.
+                  The section and curriculum data do not identify a course for these offerings.
                 </p>
               </div>
               {renderOfferingTable(unmappedOfferings)}

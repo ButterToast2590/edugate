@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { apiFetch } from '../api'
 import ConfirmDialog from './ConfirmDialog'
 import Drawer from './Drawer'
 import { useToast } from './toastContext'
-import shared from 'edugate-shared'
+import shared, { filterAndGroupSubjects } from 'edugate-shared'
+import { normalizeStatus } from '../lib/status'
 
 const MAX_PREREQUISITES = 10
 const emptyForm = { code: '', title: '', units: '', prerequisites: [] }
-const { cleanCode, normalizeStatus } = shared
+const { cleanCode } = shared
 const semesterLabel = { 1: '1st Semester', 2: '2nd Semester', 3: 'Summer' }
 const grade = (g) => Number(g).toFixed(2)
 const prereqKey = (list) => list.map((p) => p.code + ':' + Number(p.minGrade)).join(',')
@@ -34,50 +35,74 @@ export default function SubjectsManager() {
 
   async function load() {
     setLoading(true)
-    const [subjectData, programData, curriculumData] = await Promise.all([
-      apiFetch('/api/subjects'),
-      apiFetch('/api/programs'),
-      apiFetch('/api/curricula'),
-    ])
+    try {
+      const [subjectData, programData, curriculumData] = await Promise.all([
+        apiFetch('/api/subjects'),
+        apiFetch('/api/programs'),
+        apiFetch('/api/curricula'),
+      ])
 
-    if (!Array.isArray(subjectData)) {
-      setLoadError(subjectData?.error || 'Could not load subjects')
-      setLoading(false)
-      return
-    }
-    if (!Array.isArray(programData)) {
-      setLoadError(programData?.error || 'Could not load courses')
-      setLoading(false)
-      return
-    }
+      if (!Array.isArray(subjectData)) {
+        setLoadError(subjectData?.error || 'Could not load subjects')
+        return
+      }
+      if (!Array.isArray(programData)) {
+        setLoadError(programData?.error || 'Could not load courses')
+        return
+      }
+      if (!Array.isArray(curriculumData)) {
+        setLoadError(curriculumData?.error || 'Could not load course curricula')
+        return
+      }
 
-    if (!Array.isArray(curriculumData)) {
-      setLoadError(curriculumData?.error || 'Could not load course curricula')
+      const placements = curriculumData.map((placement) => ({
+        ...placement,
+        year: Number(placement.year),
+        semester: Number(placement.semester),
+      }))
+      setSubjects(subjectData.map((subject) => ({ ...subject, status: normalizeStatus(subject.status) })))
+      setPrograms(programData.map((program) => ({ ...program, status: normalizeStatus(program.status) })))
+      setCurriculumPlacements(placements)
+      setLoadError('')
+    } catch (error) {
+      console.error('Could not load subjects and curricula:', error)
+      setLoadError(shared.MESSAGES.misunderstood)
+    } finally {
       setLoading(false)
-      return
     }
+  }
 
-    const placements = curriculumData.map((placement) => ({
-      ...placement,
-      year: Number(placement.year),
-      semester: Number(placement.semester),
-    }))
-    setSubjects(subjectData.map((subject) => ({ ...subject, status: normalizeStatus(subject.status) })))
-    setPrograms(programData.map((program) => ({ ...program, status: normalizeStatus(program.status) })))
-    setCurriculumPlacements(placements)
-    setLoadError('')
-    setLoading(false)
+  async function refreshSubjects() {
+    setLoading(true)
+    try {
+      const data = await apiFetch('/api/subjects')
+      if (Array.isArray(data)) {
+        setSubjects(data.map((subject) => ({ ...subject, status: normalizeStatus(subject.status) })))
+        setLoadError('')
+      } else {
+        setLoadError(data?.error || 'Could not load subjects')
+      }
+    } catch (error) {
+      console.error('Could not refresh subjects:', error)
+      setLoadError(shared.MESSAGES.misunderstood)
+    } finally {
+      setLoading(false)
+    }
   }
 
   useEffect(() => {
     async function init() {
-      // Ask for both at the same time, so the page waits for one round trip instead of two
-      const [scale] = await Promise.all([apiFetch('/api/subjects/grade-options'), load()])
-      if (scale.options) {
-        setGradeScale(scale)
-        setPick({ code: '', minGrade: String(scale.defaultGrade) })
-      } else {
-        toast.error(scale.error || 'Could not load the grading scale')
+      try {
+        const [scale] = await Promise.all([apiFetch('/api/subjects/grade-options'), load()])
+        if (scale?.options) {
+          setGradeScale(scale)
+          setPick({ code: '', minGrade: String(scale.defaultGrade) })
+        } else {
+          toast.error(scale?.error || 'Could not load the grading scale')
+        }
+      } catch (error) {
+        console.error('Could not load the subject grading scale:', error)
+        toast.error(shared.MESSAGES.misunderstood)
       }
     }
     init()
@@ -186,7 +211,7 @@ export default function SubjectsManager() {
     }
     toast.success(form.code + (editing ? ' updated.' : ' added.'))
     closeDrawer()
-    load()
+    refreshSubjects()
   }
 
   async function handleSubmit(e) {
@@ -222,7 +247,7 @@ export default function SubjectsManager() {
     setBusy(false)
     if (data.error) toast.error(data.error)
     else toast.success(s.code + (activate ? ' activated.' : ' deactivated.'))
-    load()
+    refreshSubjects()
   }
 
   function toggleStatus(s) {
@@ -237,7 +262,7 @@ export default function SubjectsManager() {
     setBusy(false)
     if (data.error) toast.error(data.error)
     else toast.success(s.code + ' deleted.')
-    load()
+    refreshSubjects()
   }
 
   async function handleConfirm() {
@@ -248,76 +273,15 @@ export default function SubjectsManager() {
     else if (kind === 'duplicateTitle') await saveSubject()
   }
 
-  const q = search.trim().toLowerCase()
-  const placementsBySubjectCode = new Map()
-  curriculumPlacements.forEach((placement) => {
-    if (!placementsBySubjectCode.has(placement.subjectCode)) {
-      placementsBySubjectCode.set(placement.subjectCode, [])
-    }
-    placementsBySubjectCode.get(placement.subjectCode).push(placement)
-  })
-
-  const filteredSubjects = subjects.filter((subject) => {
-    const matchesStatus = statusFilter === 'ALL' || subject.status === statusFilter
-    const matchesSearch =
-      !q || subject.code.toLowerCase().includes(q) || subject.title.toLowerCase().includes(q)
-    const placements = placementsBySubjectCode.get(subject.code) || []
-    const matchesCourse =
-      selectedCourseCode === 'ALL' ||
-      (selectedCourseCode === 'UNASSIGNED'
-        ? placements.length === 0
-        : placements.some((placement) => placement.courseCode === selectedCourseCode))
-    return matchesStatus && matchesSearch && matchesCourse
-  })
-  const filteredSubjectsByCode = new Map(filteredSubjects.map((subject) => [subject.code, subject]))
-
-  const courseCodes =
-    selectedCourseCode === 'ALL'
-      ? programs.map((program) => program.code)
-      : selectedCourseCode === 'UNASSIGNED'
-        ? []
-        : [selectedCourseCode]
-
-  const groupedCourses = courseCodes
-    .map((courseCode) => {
-      const program = programs.find((item) => item.code === courseCode)
-      const coursePlacements = curriculumPlacements.filter((item) => item.courseCode === courseCode)
-      const yearLevels = [...new Set(coursePlacements.map((item) => item.year))].sort((a, b) => a - b)
-      const yearGroups = yearLevels
-        .map((year) => {
-          const semesterGroups = [1, 2, 3]
-            .map((semester) => {
-              const subjectCodes = [
-                ...new Set(
-                  coursePlacements
-                    .filter((item) => item.year === year && item.semester === semester)
-                    .map((item) => item.subjectCode)
-                ),
-              ]
-              return {
-                semester,
-                subjects: subjectCodes
-                  .map((subjectCode) => filteredSubjectsByCode.get(subjectCode))
-                  .filter(Boolean),
-              }
-            })
-            .filter((group) => group.subjects.length > 0)
-          return { year, semesterGroups }
-        })
-        .filter((group) => group.semesterGroups.length > 0)
-
-      return {
-        courseCode,
-        courseName: program?.name || courseCode,
-        yearGroups,
-      }
-    })
-    .filter((group) => group.yearGroups.length > 0)
-
-  const unassignedSubjects =
-    selectedCourseCode === 'ALL' || selectedCourseCode === 'UNASSIGNED'
-      ? filteredSubjects.filter((subject) => !placementsBySubjectCode.has(subject.code))
-      : []
+  const { filteredSubjects, groupedCourses, unassignedSubjects } = useMemo(
+    () =>
+      filterAndGroupSubjects(subjects, programs, curriculumPlacements, {
+        search,
+        statusFilter,
+        selectedCourseCode,
+      }),
+    [subjects, programs, curriculumPlacements, search, statusFilter, selectedCourseCode]
+  )
 
   const fieldBase =
     'rounded-xl bg-surface px-4 py-3 outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60'

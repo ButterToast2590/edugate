@@ -35,11 +35,64 @@ assert.strictEqual(shared.normalizeStatus('closed', 'OPEN'), 'CLOSED')
 assert.strictEqual(shared.normalizeStatus('open', 'OPEN'), 'OPEN')
 assert.strictEqual(shared.normalizeStatus('', 'OPEN'), 'OPEN')
 assert.strictEqual(shared.normalizeStatus(null), 'ACTIVE')
+assert.strictEqual(shared.normalizeCourseKey(' BSCpE-26-01 '), 'BSCPE-26-01')
+assert.strictEqual(shared.normalizeCourseFamilyKey('BSCpE-26-01'), 'BSCPE')
+assert.strictEqual(shared.courseCodesMatch('BSCpE-22-01', 'BSCPE-26-01'), true)
 assert.strictEqual(shared.readCourseCode('bs-it'), 'BS-IT')
+assert.strictEqual(shared.readCourseCode('BAPSYCH-26-01'), 'BAPSYCH-26-01')
 throwsMessage(() => shared.readCourseCode('B'), shared.MESSAGES.courseCode, 'code')
 throwsMessage(() => shared.readCourseCode('bs it!'), shared.MESSAGES.courseCode, 'code')
 throwsMessage(() => shared.readSubjectCode('I'), shared.MESSAGES.subjectCode, 'code')
 assert.strictEqual(shared.readSection('a1'), 'A1')
+
+const oldMixedCaseCurriculum = {
+  id: 'BSCpE-22-01',
+  courseCode: 'BSCpE-22-01',
+  items: [{ subjectCode: 'CPE101', year: 1, semester: 1 }],
+}
+const mixedCaseProgram = { id: 'BSCpE-26-01', code: 'BSCpE-26-01' }
+assert.strictEqual(
+  shared.findCourseRecordByCode([mixedCaseProgram], 'BSCPE-26-01'),
+  mixedCaseProgram
+)
+assert.strictEqual(
+  shared.findCurriculumByCourseCode([oldMixedCaseCurriculum], 'BSCpE-26-01'),
+  oldMixedCaseCurriculum
+)
+assert.strictEqual(
+  shared.findCurriculumByCourseCode(
+    [oldMixedCaseCurriculum, { id: 'BSCpE-26-01', courseCode: 'BSCpE-26-01' }],
+    'BSCpE-24-01'
+  ),
+  null
+)
+
+const curriculumPlacements = [
+  { courseCode: 'BSCpE-22-01', subjectCode: 'GE101', year: 1, semester: 1 },
+  { courseCode: 'BSBA-26-01', subjectCode: 'GE101', year: 2, semester: 2 },
+]
+const subjectGroups = shared.filterAndGroupSubjects(
+  [{ code: 'GE101', title: 'General Education', status: 'active' }],
+  [{ code: 'BSCpE-26-01', name: 'Computer Engineering' }],
+  curriculumPlacements,
+  { selectedCourseCode: 'BSCpE-26-01', statusFilter: 'ACTIVE' }
+)
+assert.strictEqual(subjectGroups.filteredSubjects.length, 1)
+assert.strictEqual(subjectGroups.groupedCourses[0].courseCode, 'BSCpE-26-01')
+assert.strictEqual(subjectGroups.groupedCourses[0].yearGroups[0].semesterGroups[0].subjects[0].code, 'GE101')
+
+const offeringGroups = shared.filterAndGroupOfferings(
+  [{ subjectCode: 'GE101', section: 'BSCPE-101', status: 'open' }],
+  [{ code: 'BSCpE-26-01', name: 'Computer Engineering' }, { code: 'BSBA-26-01' }],
+  curriculumPlacements,
+  { selectedCourseCode: 'BSCpE-26-01' }
+)
+assert.strictEqual(offeringGroups.unmappedOfferings.length, 0)
+assert.strictEqual(offeringGroups.groupedCourses[0].courseCode, 'BSCpE-26-01')
+assert.strictEqual(
+  offeringGroups.groupedCourses[0].yearGroups[0].semesterGroups[0].offerings[0].section,
+  'BSCPE-101'
+)
 
 assert.strictEqual(shared.readFirstName('  Ana  Maria '), 'Ana Maria')
 throwsMessage(

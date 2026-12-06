@@ -56,8 +56,12 @@ export async function apiFetch(path, options = {}) {
   }
 
   try {
-    return await res.json()
+    const data = await res.json()
+    if (!res.ok && data && typeof data === 'object' && !Array.isArray(data)) {
+      return { ...data, httpStatus: res.status }
+    }
+    return data
   } catch {
-    return { error: UNUNDERSTOOD }
+    return { error: UNUNDERSTOOD, httpStatus: res.status }
   }
 }
