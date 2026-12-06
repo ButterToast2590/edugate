@@ -50,6 +50,7 @@ export default function EnrollmentPersonnel() {
   const [editFieldErrors, setEditFieldErrors] = useState({})
   const [assignError, setAssignError] = useState('')
   const [assignFieldErrors, setAssignFieldErrors] = useState({})
+  const [assignDrawer, setAssignDrawer] = useState(null) // { initial: { selectedUids, startDate, endDate } }
   const [removeTarget, setRemoveTarget] = useState(null)
   const [busy, setBusy] = useState(false)
 
@@ -122,14 +123,52 @@ export default function EnrollmentPersonnel() {
     if (next.has(uid)) next.delete(uid)
     else next.add(uid)
     setSelected(next)
+    setAssignError('')
   }
 
   const allSelected = data.unassigned.length > 0 && selected.size === data.unassigned.length
-  const toggleAll = () => setSelected(allSelected ? new Set() : new Set(data.unassigned.map((f) => f.uid)))
+  const toggleAll = () => {
+    setSelected(allSelected ? new Set() : new Set(data.unassigned.map((facultyMember) => facultyMember.uid)))
+    setAssignError('')
+  }
+
+  function openAssignDrawer() {
+    if (busy || data.locked || !period || loadingData || data.unassigned.length === 0) return
+    const initialDates = defaultDates(period)
+    const initial = {
+      selectedUids: [],
+      ...initialDates,
+    }
+    setSelected(new Set())
+    setDates(initialDates)
+    setAssignError('')
+    setAssignFieldErrors({})
+    setAssignDrawer({ initial })
+  }
+
+  function closeAssignDrawer() {
+    if (assignDrawer) {
+      setSelected(new Set(assignDrawer.initial.selectedUids))
+      setDates({
+        startDate: assignDrawer.initial.startDate,
+        endDate: assignDrawer.initial.endDate,
+      })
+    }
+    setAssignDrawer(null)
+    setAssignError('')
+    setAssignFieldErrors({})
+  }
+
+  const assignDirty =
+    assignDrawer !== null &&
+    (selected.size !== assignDrawer.initial.selectedUids.length ||
+      [...selected].some((uid) => !assignDrawer.initial.selectedUids.includes(uid)) ||
+      dates.startDate !== assignDrawer.initial.startDate ||
+      dates.endDate !== assignDrawer.initial.endDate)
 
   async function handleAssign(e) {
     e.preventDefault()
-    if (busy) return
+    if (busy || !assignDrawer) return
     setAssignError('')
     if (selected.size === 0) {
       setAssignError('Select at least one professor to assign.')
@@ -163,7 +202,7 @@ export default function EnrollmentPersonnel() {
     }
     const n = selected.size
     toast.success(n + (n === 1 ? ' professor' : ' professors') + ' assigned to enrollment duty.')
-    setSelected(new Set())
+    closeAssignDrawer()
     load()
   }
 
@@ -358,7 +397,19 @@ export default function EnrollmentPersonnel() {
 
           {!data.locked && (
             <>
-              <h3 className="mt-8 text-base font-semibold">Assign faculty</h3>
+              <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
+                <h3 className="text-base font-semibold">Assign faculty</h3>
+                {data.unassigned.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={openAssignDrawer}
+                    disabled={busy || loadingData}
+                    className="rounded-full bg-ios-blue px-5 py-2 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
+                  >
+                    Assign faculty
+                  </button>
+                )}
+              </div>
               {data.unassigned.length === 0 ? (
                 <p className="mt-2 text-sm text-muted">
                   {loadingData
@@ -366,104 +417,142 @@ export default function EnrollmentPersonnel() {
                     : 'Every active faculty member is already assigned to this period, or there are no active faculty yet.'}
                 </p>
               ) : (
-                <form onSubmit={handleAssign} className="mt-3 rounded-card border border-line bg-white p-5">
-                  {assignError && (
-                    <p role="alert" className="mb-4 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
-                      {assignError}
-                    </p>
-                  )}
-
-                  <div className="overflow-x-auto rounded-xl border border-line">
-                    <table className="w-full text-left text-sm">
-                      <thead>
-                        <tr className="border-b border-line text-muted">
-                          <th className="w-10 px-4 py-3">
-                            <input type="checkbox" checked={allSelected} onChange={toggleAll} aria-label="Select all faculty" />
-                          </th>
-                          <th className="font-medium">Name</th>
-                          <th className="font-medium">Email</th>
-                          <th className="font-medium">Department</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {data.unassigned.map((f) => (
-                          <tr key={f.uid} className="border-b border-line last:border-0">
-                            <td className="px-4 py-3">
-                              <input
-                                type="checkbox"
-                                checked={selected.has(f.uid)}
-                                onChange={() => toggleOne(f.uid)}
-                                aria-label={'Select ' + f.name}
-                              />
-                            </td>
-                            <td className="font-semibold">{f.name}</td>
-                            <td>{f.email}</td>
-                            <td>{f.department || '-'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                    <label className={label}>
-                      Duty starts
-                      <input
-                        className={field + (assignFieldErrors.startDate ? ' border border-red-500' : '')}
-                        type="date"
-                        value={dates.startDate}
-                        onChange={(e) => {
-                          setDates({ ...dates, startDate: e.target.value })
-                          setAssignFieldErrors((current) => ({ ...current, startDate: '' }))
-                          setAssignError('')
-                        }}
-                        aria-invalid={Boolean(assignFieldErrors.startDate)}
-                        aria-describedby={assignFieldErrors.startDate ? 'assign-start-error' : undefined}
-                        required
-                      />
-                      {assignFieldErrors.startDate && (
-                        <span id="assign-start-error" role="alert" className="text-sm font-normal text-red-600">
-                          {assignFieldErrors.startDate}
-                        </span>
-                      )}
-                    </label>
-                    <label className={label}>
-                      Duty ends
-                      <input
-                        className={field + (assignFieldErrors.endDate ? ' border border-red-500' : '')}
-                        type="date"
-                        min={today()}
-                        value={dates.endDate}
-                        onChange={(e) => {
-                          setDates({ ...dates, endDate: e.target.value })
-                          setAssignFieldErrors((current) => ({ ...current, endDate: '' }))
-                          setAssignError('')
-                        }}
-                        aria-invalid={Boolean(assignFieldErrors.endDate)}
-                        aria-describedby={assignFieldErrors.endDate ? 'assign-end-error' : undefined}
-                        required
-                      />
-                      {assignFieldErrors.endDate && (
-                        <span id="assign-end-error" role="alert" className="text-sm font-normal text-red-600">
-                          {assignFieldErrors.endDate}
-                        </span>
-                      )}
-                    </label>
-                    <div className="sm:col-span-2">
-                      <button
-                        type="submit"
-                        disabled={busy}
-                        className="rounded-full bg-ios-blue px-6 py-2.5 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
-                      >
-                        {busy ? 'Saving...' : selected.size > 0 ? 'Assign ' + selected.size + ' selected' : 'Assign selected'}
-                      </button>
-                    </div>
-                  </div>
-                </form>
+                <p className="mt-2 text-sm text-muted">
+                  Select one or more unassigned faculty members and set their duty dates.
+                </p>
               )}
             </>
           )}
         </>
+      )}
+
+      {assignDrawer && (
+        <Drawer
+          title={'Assign enrollment duty for ' + periodName(period)}
+          dirty={assignDirty}
+          busy={busy}
+          onClose={closeAssignDrawer}
+          footer={({ requestClose }) => (
+            <>
+              <button
+                type="button"
+                onClick={requestClose}
+                disabled={busy}
+                className="flex-1 rounded-full border border-line py-2.5 font-medium hover:bg-surface disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="assign-personnel-form"
+                disabled={busy}
+                className="flex-1 rounded-full bg-ios-blue py-2.5 font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
+              >
+                {busy
+                  ? 'Saving...'
+                  : selected.size > 0
+                    ? 'Assign ' + selected.size + ' selected'
+                    : 'Assign selected'}
+              </button>
+            </>
+          )}
+        >
+          <form id="assign-personnel-form" onSubmit={handleAssign} className="space-y-4">
+            <p className="text-sm text-muted">
+              Select faculty for {periodName(period)} and choose their enrollment duty dates.
+            </p>
+            {assignError && (
+              <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
+                {assignError}
+              </p>
+            )}
+
+            <div className="overflow-x-auto rounded-xl border border-line">
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="border-b border-line text-muted">
+                    <th className="w-10 px-4 py-3">
+                      <input
+                        type="checkbox"
+                        checked={allSelected}
+                        onChange={toggleAll}
+                        disabled={busy}
+                        aria-label="Select all faculty"
+                      />
+                    </th>
+                    <th className="font-medium">Name</th>
+                    <th className="font-medium">Email</th>
+                    <th className="font-medium">Department</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.unassigned.map((facultyMember) => (
+                    <tr key={facultyMember.uid} className="border-b border-line last:border-0">
+                      <td className="px-4 py-3">
+                        <input
+                          type="checkbox"
+                          checked={selected.has(facultyMember.uid)}
+                          onChange={() => toggleOne(facultyMember.uid)}
+                          disabled={busy}
+                          aria-label={'Select ' + facultyMember.name}
+                        />
+                      </td>
+                      <td className="font-semibold">{facultyMember.name}</td>
+                      <td>{facultyMember.email}</td>
+                      <td>{facultyMember.department || '-'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <label className={label}>
+              Duty starts
+              <input
+                className={field + (assignFieldErrors.startDate ? ' border border-red-500' : '')}
+                type="date"
+                value={dates.startDate}
+                onChange={(e) => {
+                  setDates({ ...dates, startDate: e.target.value })
+                  setAssignFieldErrors((current) => ({ ...current, startDate: '' }))
+                  setAssignError('')
+                }}
+                disabled={busy}
+                aria-invalid={Boolean(assignFieldErrors.startDate)}
+                aria-describedby={assignFieldErrors.startDate ? 'assign-start-error' : undefined}
+                required
+              />
+              {assignFieldErrors.startDate && (
+                <span id="assign-start-error" role="alert" className="text-sm font-normal text-red-600">
+                  {assignFieldErrors.startDate}
+                </span>
+              )}
+            </label>
+            <label className={label}>
+              Duty ends
+              <input
+                className={field + (assignFieldErrors.endDate ? ' border border-red-500' : '')}
+                type="date"
+                min={today()}
+                value={dates.endDate}
+                onChange={(e) => {
+                  setDates({ ...dates, endDate: e.target.value })
+                  setAssignFieldErrors((current) => ({ ...current, endDate: '' }))
+                  setAssignError('')
+                }}
+                disabled={busy}
+                aria-invalid={Boolean(assignFieldErrors.endDate)}
+                aria-describedby={assignFieldErrors.endDate ? 'assign-end-error' : undefined}
+                required
+              />
+              {assignFieldErrors.endDate && (
+                <span id="assign-end-error" role="alert" className="text-sm font-normal text-red-600">
+                  {assignFieldErrors.endDate}
+                </span>
+              )}
+            </label>
+          </form>
+        </Drawer>
       )}
 
       {editDrawer && (
