@@ -2,6 +2,7 @@ const express = require('express')
 const { getAuth } = require('firebase-admin/auth')
 const { getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
+const { HttpError, sendError } = require('edugate-shared')
 
 const router = express.Router()
 const db = getFirestore()
@@ -58,7 +59,7 @@ router.get('/me/appointment-slots', requireRole('student'), async (req, res) => 
     const dateStr = isValidDateYMD(req.query.date) ? String(req.query.date).trim() : getManilaTodayYMD()
     const userSnap = await db.collection('users').doc(uid).get()
     if (!userSnap.exists || !isNewApplicant(userSnap.data())) {
-      return res.status(403).json({ error: 'Document appointments are available to new applicants only' })
+      throw new HttpError(403, 'Document appointments are available to new applicants only')
     }
 
     const slotSnaps = await Promise.all(
@@ -97,8 +98,7 @@ router.get('/me/appointment-slots', requireRole('student'), async (req, res) => 
       appointment,
     })
   } catch (err) {
-    console.error('GET /api/students/me/appointment-slots error:', err)
-    return res.status(500).json({ error: 'Could not load appointment slots' })
+    return sendError(res, err)
   }
 })
 
@@ -108,20 +108,20 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
     const uid = req.user.uid
     const authUser = await getAuth().getUser(uid)
     if (!authUser.emailVerified) {
-      return res.status(403).json({ error: 'Verify your email address before requesting an appointment' })
+      throw new HttpError(403, 'Verify your email address before requesting an appointment')
     }
     const { date, windowId, checkedDocIds, toFollowDocIds } = req.body || {}
 
     if (!isValidDateYMD(date)) {
-      return res.status(400).json({ error: 'Please choose a valid appointment date' })
+      throw new HttpError(400, 'Please choose a valid appointment date', 'date')
     }
     if (date < getManilaTodayYMD()) {
-      return res.status(400).json({ error: 'Cannot book a past date' })
+      throw new HttpError(400, 'Cannot book a past date', 'date')
     }
 
     const win = FIXED_TIME_WINDOWS.find((w) => w.id === windowId)
     if (!win) {
-      return res.status(400).json({ error: 'Invalid time slot selected' })
+      throw new HttpError(400, 'Invalid time slot selected', 'windowId')
     }
 
     const checkedSet = new Set(
@@ -133,9 +133,11 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
       (doc) => doc.category === 'CORE' && !checkedSet.has(doc.id)
     )
     if (missingDocs.length > 0) {
-      return res.status(400).json({
-        error: `Confirm that you will bring each core requirement: ${missingDocs.map((d) => d.label).join(', ')}`,
-      })
+      throw new HttpError(
+        400,
+        `Confirm that you will bring each core requirement: ${missingDocs.map((d) => d.label).join(', ')}`,
+        'checkedDocIds'
+      )
     }
     const toFollowSet = new Set(
       Array.isArray(toFollowDocIds)
@@ -155,11 +157,11 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
       ])
 
       if (!userSnap.exists) {
-        throw new Error('USER_NOT_FOUND')
+        throw new HttpError(404, 'Student profile not found')
       }
       const userData = userSnap.data()
       if (!isNewApplicant(userData)) {
-        throw new Error('NOT_NEW_APPLICANT')
+        throw new HttpError(403, 'Document appointments are available to new applicants only')
       }
 
       const prevAppt =
@@ -170,10 +172,16 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
         existingApptSnap.exists &&
         !['BOOKED', 'PENDING', 'CANCELLED'].includes(existingApptSnap.data().status)
       ) {
-        throw new Error('APPOINTMENT_LOCKED')
+        throw new HttpError(
+          409,
+          'This appointment is locked because staff have already reviewed the submitted documents'
+        )
       }
       if (existingApptSnap.exists && existingApptSnap.data().phase2Audit) {
-        throw new Error('APPOINTMENT_LOCKED')
+        throw new HttpError(
+          409,
+          'This appointment is locked because staff have already reviewed the submitted documents'
+        )
       }
       const sameSlotAsBefore =
         prevAppt && prevAppt.date === date && prevAppt.windowId === win.id
@@ -194,7 +202,7 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
           : win.capacity
 
       if (!sameSlotAsBefore && currentBooked >= cap) {
-        throw new Error('SLOT_FULL')
+        throw new HttpError(409, 'That time slot just reached full capacity. Pick another slot.')
       }
 
       const nextBooked = sameSlotAsBefore ? Math.max(1, currentBooked) : currentBooked + 1
@@ -274,18 +282,7 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
 
     return res.status(201).json({ ok: true, appointment: savedAppointment })
   } catch (err) {
-    if (err.message === 'USER_NOT_FOUND') return res.status(404).json({ error: 'Student profile not found' })
-    if (err.message === 'NOT_NEW_APPLICANT') {
-      return res.status(403).json({ error: 'Document appointments are available to new applicants only' })
-    }
-    if (err.message === 'APPOINTMENT_LOCKED') {
-      return res.status(409).json({ error: 'This appointment is locked because staff have already reviewed the submitted documents' })
-    }
-    if (err.message === 'SLOT_FULL') {
-      return res.status(409).json({ error: 'That time slot just reached full capacity. Pick another slot.' })
-    }
-    console.error('POST /api/students/me/appointments error:', err)
-    return res.status(500).json({ error: 'Could not book appointment slot' })
+    return sendError(res, err)
   }
 })
 
@@ -303,7 +300,10 @@ router.delete('/me/appointments', requireRole('student'), async (req, res) => {
         apptSnap.data().phase2Audit ||
         !['BOOKED', 'PENDING'].includes(apptSnap.data().status)
       ) {
-        throw new Error('APPOINTMENT_LOCKED')
+        throw new HttpError(
+          409,
+          'This appointment is locked because staff have already reviewed the submitted documents'
+        )
       }
 
       const appt = apptSnap.data()
@@ -331,11 +331,7 @@ router.delete('/me/appointments', requireRole('student'), async (req, res) => {
 
     return res.json({ ok: true })
   } catch (err) {
-    if (err.message === 'APPOINTMENT_LOCKED') {
-      return res.status(409).json({ error: 'This appointment is locked because staff have already reviewed the submitted documents' })
-    }
-    console.error('DELETE /api/students/me/appointments error:', err)
-    return res.status(500).json({ error: 'Could not cancel appointment' })
+    return sendError(res, err)
   }
 })
 

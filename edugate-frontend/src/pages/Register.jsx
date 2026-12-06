@@ -2,8 +2,20 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { sendEmailVerification, signInWithEmailAndPassword } from 'firebase/auth'
 import { auth } from '../firebase'
+import shared from 'edugate-shared'
 
 const API = import.meta.env.VITE_API_URL || 'http://localhost:5000'
+const {
+  HttpError,
+  cleanMobile,
+  cleanPersonName,
+  readFirstName,
+  readMiddleName,
+  readLastName,
+  readStudentEmail,
+  readPassword,
+  readMobile,
+} = shared
 const FIELD_ORDER = ['enrollmentType', 'firstName', 'middleName', 'lastName', 'email', 'password', 'admitType', 'programCode', 'yearLevel', 'contactNumber']
 const REGISTRATION_STEPS = [
   { number: 1, title: 'Student type', shortTitle: 'Type' },
@@ -11,18 +23,14 @@ const REGISTRATION_STEPS = [
   { number: 3, title: 'Personal information', shortTitle: 'Details' },
   { number: 4, title: 'Review & finish', shortTitle: 'Finish' },
 ]
-const EMAIL_PATTERN = /^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@(?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.)+(?:[A-Z]{2,63}|XN--[A-Z0-9-]{2,59})$/i
-
-function isValidEmail(value) {
-  const [localPart] = value.split('@')
-  return (
-    value.length <= 254 &&
-    localPart.length <= 64 &&
-    !localPart.startsWith('.') &&
-    !localPart.endsWith('.') &&
-    !localPart.includes('..') &&
-    EMAIL_PATTERN.test(value)
-  )
+function validationMessage(validate) {
+  try {
+    validate()
+    return ''
+  } catch (error) {
+    if (error instanceof HttpError) return error.message
+    throw error
+  }
 }
 
 export default function Register() {
@@ -60,7 +68,13 @@ export default function Register() {
   }, [])
 
   const set = (key) => (e) => {
-    setForm((current) => ({ ...current, [key]: e.target.value }))
+    const raw = e.target.value
+    const value = ['firstName', 'middleName', 'lastName'].includes(key)
+      ? cleanPersonName(raw)
+      : key === 'contactNumber'
+        ? cleanMobile(raw)
+        : raw
+    setForm((current) => ({ ...current, [key]: value }))
     setFieldErrors((current) => ({ ...current, [key]: '' }))
     setError('')
   }
@@ -94,36 +108,18 @@ export default function Register() {
       }
     }
     if (!targetStep || targetStep === 3) {
-      if (!form.firstName.trim()) errors.firstName = 'First name is required.'
-      else if (form.firstName.trim().length < 2 || form.firstName.trim().length > 50) {
-        errors.firstName = 'First name must be 2 to 50 characters.'
-      }
-      if (
-        form.middleName.trim() &&
-        (form.middleName.trim().length > 50 || !/^\p{L}[\p{L}\p{M}' .-]*$/u.test(form.middleName.trim()))
-      ) {
-        errors.middleName = 'Enter a valid middle name, or leave it blank if you do not have one.'
-      }
-      if (!form.lastName.trim()) errors.lastName = 'Last name is required.'
-      else if (form.lastName.trim().length < 2 || form.lastName.trim().length > 50) {
-        errors.lastName = 'Last name must be 2 to 50 characters.'
-      }
-      if (!form.email.trim()) errors.email = 'Email address is required.'
-      else if (form.email.trim().length < 6 || form.email.trim().length > 254) {
-        errors.email = 'Email address must be 6 to 254 characters.'
-      } else if (!isValidEmail(form.email.trim())) {
-        errors.email = 'Enter an email address in a valid format, including a valid domain ending.'
-      }
-      if (!form.password) errors.password = 'Password is required.'
-      else if (form.password.length < 8) errors.password = 'Password must be at least 8 characters.'
-      else if (form.password.length > 64) errors.password = 'Password must be 64 characters or fewer.'
-      const phoneInput = form.contactNumber.trim()
-      const contactNumber = phoneInput.replace(/[\s()-]/g, '')
-      if (phoneInput.length > 18) {
-        errors.contactNumber = 'Contact number must be 18 characters or fewer, including formatting.'
-      } else if (contactNumber && !/^(09\d{9}|\+639\d{9})$/.test(contactNumber)) {
-        errors.contactNumber = 'Enter an 11-digit Philippine mobile number, such as 09171234567 or +639171234567.'
-      }
+      const firstNameError = validationMessage(() => readFirstName(form.firstName))
+      const middleNameError = validationMessage(() => readMiddleName(form.middleName))
+      const lastNameError = validationMessage(() => readLastName(form.lastName))
+      const emailError = validationMessage(() => readStudentEmail(form.email))
+      const passwordError = validationMessage(() => readPassword(form.password))
+      const contactNumberError = validationMessage(() => readMobile(form.contactNumber))
+      if (firstNameError) errors.firstName = firstNameError
+      if (middleNameError) errors.middleName = middleNameError
+      if (lastNameError) errors.lastName = lastNameError
+      if (emailError) errors.email = emailError
+      if (passwordError) errors.password = passwordError
+      if (contactNumberError) errors.contactNumber = contactNumberError
     }
     return errors
   }
@@ -606,8 +602,8 @@ export default function Register() {
                   className={fieldClass('contactNumber')}
                   placeholder="e.g. 09171234567"
                   type="tel"
-                  minLength={11}
-                  maxLength={18}
+                  inputMode="numeric"
+                  maxLength={11}
                   value={form.contactNumber}
                   onChange={set('contactNumber')}
                   aria-invalid={Boolean(fieldErrors.contactNumber)}

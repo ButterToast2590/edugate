@@ -3,6 +3,7 @@ const express = require('express')
 const cors = require('cors')
 const { initializeApp, cert } = require('firebase-admin/app')
 const { getFirestore } = require('firebase-admin/firestore')
+const { MESSAGES, sendError } = require('edugate-shared')
 const serviceAccount = require('./serviceAccountKey.json')
 const { requireRole } = require('./middleware/auth')
 
@@ -28,7 +29,8 @@ app.get('/api/db-check', async (req, res) => {
     const snap = await db.collection('users').limit(1).get()
     res.json({ connected: true, documentsFound: snap.size })
   } catch (error) {
-    res.status(500).json({ connected: false, error: error.message })
+    console.error(error)
+    res.status(500).json({ connected: false, error: MESSAGES.misunderstood })
   }
 })
 
@@ -44,8 +46,7 @@ app.use('/api/students', require('./routes/students'))
 
 // Catch-all so errors come back as JSON (must stay after all the routes)
 app.use((err, req, res, next) => {
-  console.error(err)
-  res.status(500).json({ error: 'Server error' })
+  sendError(res, err)
 })
 
 const PORT = process.env.PORT || 5000

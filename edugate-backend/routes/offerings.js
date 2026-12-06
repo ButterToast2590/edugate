@@ -2,35 +2,27 @@ const express = require('express')
 const { getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
 const { isYearOver } = require('../lib/dates')
+const {
+  HttpError,
+  sendError,
+  readSubjectCode,
+  readSection,
+  readInstructor,
+  readSchedule,
+  readRoom,
+  readMaxSlots,
+  normalizeStatus,
+} = require('edugate-shared')
 
 const router = express.Router()
 
-class HttpError extends Error {
-  constructor(status, message) {
-    super(message)
-    this.status = status
-  }
-}
-
-const CODE = /^[A-Z0-9-]{2,15}$/
-const SECTION = /^[A-Z0-9-]{1,20}$/
 const PERIOD_ID = /^\d{4}-\d{4}-S[123]$/
 const semesterName = { 1: '1st semester', 2: '2nd semester', 3: 'Summer' }
 const squash = (v) => String(v ?? '').trim().replace(/\s+/g, ' ')
-const validCode = (raw) => {
-  const code = squash(raw).toUpperCase()
-  return CODE.test(code) ? code : null
-}
 const validId = (raw) => {
   const id = squash(raw)
   if (!id || id.includes('/')) throw new HttpError(404, 'Offering not found')
   return id
-}
-
-function sendError(res, err, fallback) {
-  if (err instanceof HttpError) return res.status(err.status).json({ error: err.message })
-  console.error(err)
-  res.status(500).json({ error: fallback })
 }
 
 // Reads a period inside a transaction. Returns null when it does not exist.
@@ -60,36 +52,17 @@ function readOfferingPayload(body, { requireSubjectAndSection = true } = {}) {
     if (!PERIOD_ID.test(periodKey)) {
       throw new HttpError(400, 'Select a valid academic period')
     }
-    const subjectCode = validCode(body.subjectCode)
-    if (!subjectCode) {
-      throw new HttpError(400, 'Select a valid subject')
-    }
-    const section = squash(body.section).toUpperCase()
-    if (!SECTION.test(section)) {
-      throw new HttpError(400, 'Section must be 1 to 20 characters (letters, numbers, and dashes)')
-    }
+    const subjectCode = readSubjectCode(body.subjectCode)
+    const section = readSection(body.section)
     out.periodKey = periodKey
     out.subjectCode = subjectCode
     out.section = section
   }
 
-  const instructor = squash(body.instructor)
-  const schedule = squash(body.schedule)
-  const room = squash(body.room)
-  const maxSlots = Number(body.maxSlots)
-
-  if (instructor.length > 100) {
-    throw new HttpError(400, 'Instructor name must be 100 characters or fewer')
-  }
-  if (schedule.length > 120) {
-    throw new HttpError(400, 'Schedule must be 120 characters or fewer')
-  }
-  if (room.length > 60) {
-    throw new HttpError(400, 'Room must be 60 characters or fewer')
-  }
-  if (!Number.isInteger(maxSlots) || maxSlots < 1 || maxSlots > 200) {
-    throw new HttpError(400, 'Max slots must be a whole number from 1 to 200')
-  }
+  const instructor = readInstructor(body.instructor)
+  const schedule = readSchedule(body.schedule)
+  const room = readRoom(body.room)
+  const maxSlots = readMaxSlots(body.maxSlots)
 
   out.instructor = instructor
   out.schedule = schedule
@@ -129,9 +102,10 @@ router.get('/', requireRole('admin', 'faculty', 'cashier', 'student'), async (re
         instructor: o.instructor || '',
         schedule: o.schedule || '',
         room: o.room || '',
+        scheduleSlots: Array.isArray(o.scheduleSlots) ? o.scheduleSlots : [],
         maxSlots: o.maxSlots ?? 40,
         enrolledCount: o.enrolledCount ?? 0,
-        status: o.status || 'OPEN',
+        status: normalizeStatus(o.status, 'OPEN'),
       }
     })
 
@@ -141,7 +115,7 @@ router.get('/', requireRole('admin', 'faculty', 'cashier', 'student'), async (re
     )
     res.json(list)
   } catch (err) {
-    sendError(res, err, 'Could not load subject offerings')
+    sendError(res, err)
   }
 })
 
@@ -166,7 +140,7 @@ router.post('/', requireRole('admin'), async (req, res) => {
       if (!subjSnap.exists) {
         throw new HttpError(404, 'Subject ' + payload.subjectCode + ' not found')
       }
-      if ((subjSnap.data().status || 'ACTIVE') === 'INACTIVE') {
+      if (normalizeStatus(subjSnap.data().status) === 'INACTIVE') {
         throw new HttpError(400, payload.subjectCode + ' is inactive and cannot be offered')
       }
       if (offSnap.exists) {
@@ -189,7 +163,7 @@ router.post('/', requireRole('admin'), async (req, res) => {
 
     res.status(201).json({ ok: true, id: docId })
   } catch (err) {
-    sendError(res, err, 'Could not save subject offering')
+    sendError(res, err)
   }
 })
 
@@ -220,7 +194,7 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
 
     res.json({ ok: true })
   } catch (err) {
-    sendError(res, err, 'Could not update subject offering')
+    sendError(res, err)
   }
 })
 
@@ -243,7 +217,7 @@ router.patch('/:id/status', requireRole('admin'), async (req, res) => {
 
     res.json({ ok: true })
   } catch (err) {
-    sendError(res, err, 'Could not change offering status')
+    sendError(res, err)
   }
 })
 
@@ -271,7 +245,7 @@ router.delete('/:id', requireRole('admin'), async (req, res) => {
 
     res.json({ ok: true })
   } catch (err) {
-    sendError(res, err, 'Could not delete subject offering')
+    sendError(res, err)
   }
 })
 

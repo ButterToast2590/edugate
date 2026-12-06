@@ -3,8 +3,10 @@ import { apiFetch } from '../api'
 import ConfirmDialog from './ConfirmDialog'
 import Drawer from './Drawer'
 import { useToast } from './toastContext'
+import shared from 'edugate-shared'
+import { findOfferingCurriculumPlacement } from '../lib/offerings'
 
-const cleanCode = (v) => v.toUpperCase().replace(/[^A-Z0-9-]/g, '')
+const { cleanCode, normalizeStatus } = shared
 const semesterText = { 1: '1st semester', 2: '2nd semester', 3: 'Summer' }
 
 function periodKeyOf(p, idx) {
@@ -38,11 +40,14 @@ export default function OfferingsManager() {
   const [selectedPeriodKey, setSelectedPeriodKey] = useState('')
   const [subjects, setSubjects] = useState([])
   const [programs, setPrograms] = useState([])
+  const [curriculumPlacements, setCurriculumPlacements] = useState([])
+  const [selectedCourseCode, setSelectedCourseCode] = useState('ALL')
   const [curriculumCourse, setCurriculumCourse] = useState('')
   const [curriculumItems, setCurriculumItems] = useState([])
 
   const [offerings, setOfferings] = useState([])
   const [loadingBase, setLoadingBase] = useState(true)
+  const [baseReady, setBaseReady] = useState(false)
   const [loadingList, setLoadingList] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [search, setSearch] = useState('')
@@ -51,37 +56,58 @@ export default function OfferingsManager() {
   const [drawer, setDrawer] = useState(null) 
   const [form, setForm] = useState(emptyForm)
   const [formError, setFormError] = useState('')
+  const [fieldErrors, setFieldErrors] = useState({})
   const [deleteTarget, setDeleteTarget] = useState(null)
 
   async function loadBase() {
     setLoadingBase(true)
-    const [perData, subjData, progData] = await Promise.all([
+    setBaseReady(false)
+    setLoadError('')
+    const [perData, subjData, progData, curriculumData] = await Promise.all([
       apiFetch('/api/academic-periods'),
       apiFetch('/api/subjects'),
       apiFetch('/api/programs'),
+      apiFetch('/api/curricula'),
     ])
 
-    if (Array.isArray(subjData)) setSubjects(subjData)
-    if (Array.isArray(progData)) setPrograms(progData)
+    if (!Array.isArray(subjData)) {
+      setLoadError(subjData?.error || 'Could not load subjects for offerings')
+      setLoadingBase(false)
+      return
+    }
+    if (!Array.isArray(progData)) {
+      setLoadError(progData?.error || 'Could not load courses for offerings')
+      setLoadingBase(false)
+      return
+    }
+    if (!Array.isArray(curriculumData)) {
+      setLoadError(curriculumData?.error || 'Could not load course curricula')
+      setLoadingBase(false)
+      return
+    }
 
+    const placements = curriculumData.map((placement) => ({
+      ...placement,
+      year: Number(placement.year),
+      semester: Number(placement.semester),
+    }))
     const list = Array.isArray(perData)
       ? perData
       : Array.isArray(perData?.periods)
         ? perData.periods
         : []
 
-    if (Array.isArray(subjData)) {
-      setPeriods(list)
-      setLoadError('')
-      const current =
-        list.find((p) => String(p.status || '').toUpperCase() === 'CURRENT') || list[0]
-      if (current) {
-        const key = periodKeyOf(current, 0)
-        setSelectedPeriodKey((prev) => prev || key)
-      }
-    } else {
-      setLoadError(subjData?.error || 'Could not load offering setup data')
+    setSubjects(subjData.map((subject) => ({ ...subject, status: normalizeStatus(subject.status) })))
+    setPrograms(progData.map((program) => ({ ...program, status: normalizeStatus(program.status) })))
+    setCurriculumPlacements(placements)
+    setPeriods(list)
+    const current =
+      list.find((period) => String(period.status || '').toUpperCase() === 'CURRENT') || list[0]
+    if (current) {
+      const key = periodKeyOf(current, 0)
+      setSelectedPeriodKey((previous) => previous || key)
     }
+    setBaseReady(true)
     setLoadingBase(false)
   }
 
@@ -90,7 +116,12 @@ export default function OfferingsManager() {
     const query = periodKey ? '?periodKey=' + encodeURIComponent(periodKey) : ''
     const data = await apiFetch('/api/offerings' + query)
     if (Array.isArray(data)) {
-      setOfferings(data)
+      setOfferings(
+        data.map((offering) => ({
+          ...offering,
+          status: normalizeStatus(offering.status, 'OPEN'),
+        }))
+      )
       setLoadError('')
     } else {
       setLoadError(data?.error || 'Could not load subject offerings')
@@ -103,10 +134,10 @@ export default function OfferingsManager() {
   }, [])
 
   useEffect(() => {
-    if (!loadingBase) {
+    if (!loadingBase && baseReady) {
       loadOfferings(selectedPeriodKey)
     }
-  }, [selectedPeriodKey, loadingBase])
+  }, [selectedPeriodKey, loadingBase, baseReady])
 
   useEffect(() => {
     if (!curriculumCourse) {
@@ -153,6 +184,7 @@ export default function OfferingsManager() {
       : emptyForm
     setForm(initial)
     setFormError('')
+    setFieldErrors({})
     setDrawer({ editing: offering, initial })
   }
 
@@ -170,6 +202,8 @@ export default function OfferingsManager() {
   const set = (key) => (e) => {
     const val = key === 'section' ? cleanCode(e.target.value) : e.target.value
     setForm({ ...form, [key]: val })
+    setFieldErrors((current) => ({ ...current, [key]: '' }))
+    setFormError('')
   }
 
   async function handleSubmit(e) {
@@ -210,7 +244,8 @@ export default function OfferingsManager() {
     setBusy(false)
 
     if (res.error) {
-      setFormError(res.error)
+      if (res.field) setFieldErrors((current) => ({ ...current, [res.field]: res.error }))
+      else setFormError(res.error)
       return
     }
 
@@ -249,21 +284,190 @@ export default function OfferingsManager() {
   }
 
   const q = search.trim().toLowerCase()
-  const visible = offerings.filter(
-    (o) =>
+  const placementsBySubjectCode = new Map()
+  curriculumPlacements.forEach((placement) => {
+    if (!placementsBySubjectCode.has(placement.subjectCode)) {
+      placementsBySubjectCode.set(placement.subjectCode, [])
+    }
+    placementsBySubjectCode.get(placement.subjectCode).push(placement)
+  })
+
+  const classifiedOfferings = offerings.map((offering) => {
+    return {
+      ...offering,
+      curriculumPlacement: findOfferingCurriculumPlacement(
+        offering,
+        programs,
+        placementsBySubjectCode.get(offering.subjectCode) || []
+      ),
+    }
+  })
+
+  const filteredOfferings = classifiedOfferings.filter((offering) => {
+    const matchesSearch =
       !q ||
-      o.subjectCode.toLowerCase().includes(q) ||
-      o.subjectTitle.toLowerCase().includes(q) ||
-      o.section.toLowerCase().includes(q) ||
-      o.instructor.toLowerCase().includes(q)
-  )
+      String(offering.subjectCode || '').toLowerCase().includes(q) ||
+      String(offering.subjectTitle || '').toLowerCase().includes(q) ||
+      String(offering.section || '').toLowerCase().includes(q) ||
+      String(offering.instructor || '').toLowerCase().includes(q)
+    const matchesCourse =
+      selectedCourseCode === 'ALL' ||
+      (selectedCourseCode === 'UNMAPPED'
+        ? !offering.curriculumPlacement
+        : offering.curriculumPlacement?.courseCode === selectedCourseCode)
+    return matchesSearch && matchesCourse
+  })
+
+  const groupedCourseCodes =
+    selectedCourseCode === 'ALL'
+      ? programs.map((program) => program.code)
+      : selectedCourseCode === 'UNMAPPED'
+        ? []
+        : [selectedCourseCode]
+
+  const groupedCourses = groupedCourseCodes
+    .map((courseCode) => {
+      const program = programs.find((item) => item.code === courseCode)
+      const courseOfferings = filteredOfferings.filter(
+        (offering) => offering.curriculumPlacement?.courseCode === courseCode
+      )
+      const yearLevels = [
+        ...new Set(courseOfferings.map((offering) => offering.curriculumPlacement.year)),
+      ].sort((first, second) => first - second)
+      const yearGroups = yearLevels
+        .map((year) => {
+          const semesterGroups = [1, 2, 3]
+            .map((semester) => ({
+              semester,
+              offerings: courseOfferings.filter(
+                (offering) =>
+                  offering.curriculumPlacement.year === year &&
+                  offering.curriculumPlacement.semester === semester
+              ),
+            }))
+            .filter((group) => group.offerings.length > 0)
+          return { year, semesterGroups }
+        })
+        .filter((group) => group.semesterGroups.length > 0)
+      return {
+        courseCode,
+        courseName: program?.name || courseCode,
+        yearGroups,
+      }
+    })
+    .filter((group) => group.yearGroups.length > 0)
+
+  const unmappedOfferings =
+    selectedCourseCode === 'ALL' || selectedCourseCode === 'UNMAPPED'
+      ? filteredOfferings.filter((offering) => !offering.curriculumPlacement)
+      : []
 
   const field =
     'w-full rounded-xl bg-surface px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60'
+  const fieldClass = (key) => field + (fieldErrors[key] ? ' border border-red-500 focus:ring-red-500' : '')
+  const fieldError = (key) =>
+    fieldErrors[key] ? (
+      <span id={`offering-${key}-error`} role="alert" className="text-sm font-normal text-red-600">
+        {fieldErrors[key]}
+      </span>
+    ) : null
   const pageInput =
     'rounded-xl border border-line bg-white px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-ios-blue'
   const label = 'flex flex-col gap-1.5 text-sm font-medium'
   const link = 'text-ios-blue hover:underline disabled:opacity-50'
+
+  function renderOfferingTable(groupOfferings) {
+    return (
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-sm">
+          <thead>
+            <tr className="border-b border-line text-muted">
+              <th className="px-4 py-2.5 font-medium">Subject</th>
+              <th className="font-medium">Section</th>
+              <th className="font-medium">Schedule</th>
+              <th className="font-medium">Instructor</th>
+              <th className="font-medium">Slots</th>
+              <th className="font-medium">Status</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {groupOfferings.map((offering) => {
+              const closed = offering.status === 'CLOSED'
+              const scheduleSlots = Array.isArray(offering.scheduleSlots)
+                ? offering.scheduleSlots.filter((slot) => slot && typeof slot === 'object')
+                : []
+              return (
+                <tr
+                  key={offering.id}
+                  className={'border-b border-line last:border-0 ' + (closed ? 'text-muted' : '')}
+                >
+                  <td className="px-4 py-3">
+                    <span className="font-semibold">{offering.subjectCode}</span> — {offering.subjectTitle}{' '}
+                    <span className="text-xs text-muted">({offering.units}u)</span>
+                  </td>
+                  <td className="font-medium">{offering.section}</td>
+                  <td className="text-xs">
+                    {scheduleSlots.length > 0 ? (
+                      <div className="space-y-1">
+                        {scheduleSlots.map((slot, index) => (
+                          <div key={index}>
+                            <span>
+                              {[slot.day, [slot.startTime, slot.endTime].filter(Boolean).join('–')]
+                                .filter(Boolean)
+                                .join(' · ') || 'Schedule not set'}
+                            </span>
+                            {slot.room ? <span className="block text-muted">Room: {slot.room}</span> : null}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <>
+                        {offering.schedule || '-'}
+                        {offering.room ? (
+                          <span className="block text-muted">Room: {offering.room}</span>
+                        ) : null}
+                      </>
+                    )}
+                  </td>
+                  <td>{offering.instructor || '-'}</td>
+                  <td>
+                    {offering.enrolledCount}/{offering.maxSlots}
+                  </td>
+                  <td>
+                    <span
+                      className={
+                        'rounded-full px-2.5 py-0.5 text-xs font-medium ' +
+                        (closed ? 'bg-surface text-muted' : 'bg-ios-blue/10 text-ios-blue')
+                      }
+                    >
+                      {closed ? 'Closed' : 'Open'}
+                    </span>
+                  </td>
+                  <td className="space-x-4 whitespace-nowrap px-4 text-right">
+                    <button type="button" onClick={() => openDrawer(offering)} disabled={busy} className={link}>
+                      Edit
+                    </button>
+                    <button type="button" onClick={() => toggleOpen(offering)} disabled={busy} className={link}>
+                      {closed ? 'Open' : 'Close'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget(offering)}
+                      disabled={busy}
+                      className="text-red-600 hover:underline disabled:opacity-50"
+                    >
+                      Delete
+                    </button>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    )
+  }
 
   return (
     <div>
@@ -311,6 +515,21 @@ export default function OfferingsManager() {
           />
         )}
 
+        <select
+          className={pageInput}
+          value={selectedCourseCode}
+          onChange={(e) => setSelectedCourseCode(e.target.value)}
+          aria-label="Filter offerings by course"
+        >
+          <option value="ALL">All courses</option>
+          {programs.map((program) => (
+            <option key={program.code} value={program.code}>
+              {program.code} — {program.name}
+            </option>
+          ))}
+          <option value="UNMAPPED">Shared / Unmapped</option>
+        </select>
+
         <input
           className={pageInput + ' min-w-0 flex-1'}
           placeholder="Search by subject code, title, section, or teacher"
@@ -320,103 +539,84 @@ export default function OfferingsManager() {
       </div>
 
       <p className="mt-2 text-sm text-muted">
-        Showing {visible.length} of {offerings.length} offerings for {activePeriodLabel}
+        Showing {filteredOfferings.length} of {offerings.length} offerings for {activePeriodLabel}
       </p>
 
-      <div className="mt-3 overflow-x-auto rounded-card border border-line bg-white">
-        <table className="w-full text-left text-sm">
-          <thead>
-            <tr className="border-b border-line text-muted">
-              <th className="px-4 py-3 font-medium">Subject</th>
-              <th className="font-medium">Section</th>
-              <th className="font-medium">Schedule</th>
-              <th className="font-medium">Instructor</th>
-              <th className="font-medium">Slots</th>
-              <th className="font-medium">Status</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {visible.map((o) => {
-              const closed = o.status === 'CLOSED'
-              return (
-                <tr key={o.id} className={'border-b border-line last:border-0 ' + (closed ? 'text-muted' : '')}>
-                  <td className="px-4 py-3">
-                    <span className="font-semibold">{o.subjectCode}</span> — {o.subjectTitle}{' '}
-                    <span className="text-xs text-muted">({o.units}u)</span>
-                  </td>
-                  <td className="font-medium">{o.section}</td>
-                  <td className="text-xs">
-                    {o.schedule || '-'}
-                    {o.room ? <span className="block text-muted">Room: {o.room}</span> : null}
-                  </td>
-                  <td>{o.instructor || '-'}</td>
-                  <td>
-                    {o.enrolledCount}/{o.maxSlots}
-                  </td>
-                  <td>
-                    <span
-                      className={
-                        'rounded-full px-2.5 py-0.5 text-xs font-medium ' +
-                        (closed ? 'bg-surface text-muted' : 'bg-ios-blue/10 text-ios-blue')
-                      }
-                    >
-                      {closed ? 'Closed' : 'Open'}
-                    </span>
-                  </td>
-                  <td className="space-x-4 whitespace-nowrap px-4 text-right">
-                    <button type="button" onClick={() => openDrawer(o)} disabled={busy} className={link}>
-                      Edit
-                    </button>
-                    <button type="button" onClick={() => toggleOpen(o)} disabled={busy} className={link}>
-                      {closed ? 'Open' : 'Close'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeleteTarget(o)}
-                      disabled={busy}
-                      className="text-red-600 hover:underline disabled:opacity-50"
-                    >
-                      Delete
-                    </button>
-                  </td>
-                </tr>
-              )
-            })}
-            {(loadingBase || loadingList) && (
-              <tr>
-                <td colSpan="7" className="px-4 py-6 text-muted">
-                  Loading...
-                </td>
-              </tr>
-            )}
-            {!loadingBase && !loadingList && loadError && (
-              <tr>
-                <td colSpan="7" className="px-4 py-6 text-red-600">
-                  {loadError}{' '}
-                  <button type="button" onClick={() => loadOfferings(selectedPeriodKey)} className="font-medium text-ios-blue hover:underline">
-                    Try again
-                  </button>
-                </td>
-              </tr>
-            )}
-            {!loadingBase && !loadingList && !loadError && offerings.length === 0 && (
-              <tr>
-                <td colSpan="7" className="px-4 py-6 text-muted">
-                  No subject offerings for {activePeriodLabel} yet. Click Add offering to open a class section.
-                </td>
-              </tr>
-            )}
-            {!loadingBase && !loadingList && !loadError && offerings.length > 0 && visible.length === 0 && (
-              <tr>
-                <td colSpan="7" className="px-4 py-6 text-muted">
-                  No offerings match your search.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+      {loadingBase || loadingList ? (
+        <p className="mt-4 rounded-card border border-line bg-white px-4 py-6 text-sm text-muted">
+          Loading offerings and course curricula...
+        </p>
+      ) : loadError ? (
+        <p role="alert" className="mt-4 rounded-card border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {loadError}{' '}
+          <button
+            type="button"
+            onClick={baseReady ? () => loadOfferings(selectedPeriodKey) : loadBase}
+            className="font-medium text-ios-blue hover:underline"
+          >
+            Try again
+          </button>
+        </p>
+      ) : offerings.length === 0 ? (
+        <p className="mt-4 rounded-card border border-line bg-white px-4 py-6 text-sm text-muted">
+          No subject offerings for {activePeriodLabel} yet. Click Add offering to open a class section.
+        </p>
+      ) : filteredOfferings.length === 0 ? (
+        <p className="mt-4 rounded-card border border-line bg-white px-4 py-6 text-sm text-muted">
+          No offerings match your search or course filter.
+        </p>
+      ) : (
+        <div className="mt-4 space-y-4">
+          {groupedCourses.map((courseGroup) => (
+            <section
+              key={courseGroup.courseCode}
+              className="rounded-card border border-line bg-white p-4"
+            >
+              <h3 className="text-base font-semibold">
+                {courseGroup.courseCode} — {courseGroup.courseName}
+              </h3>
+              <div className="mt-4 space-y-4">
+                {courseGroup.yearGroups.map((yearGroup) => (
+                  <section key={yearGroup.year}>
+                    <h4 className="mb-2 text-sm font-semibold text-muted">Year {yearGroup.year}</h4>
+                    <div className="space-y-3">
+                      {yearGroup.semesterGroups.map((semesterGroup) => (
+                        <section
+                          key={semesterGroup.semester}
+                          className="overflow-hidden rounded-xl border border-line"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-4 py-2.5">
+                            <h5 className="text-sm font-semibold">
+                              {semesterText[semesterGroup.semester]}
+                            </h5>
+                            <span className="text-xs text-muted">
+                              {semesterGroup.offerings.length}{' '}
+                              {semesterGroup.offerings.length === 1 ? 'offering' : 'offerings'}
+                            </span>
+                          </div>
+                          {renderOfferingTable(semesterGroup.offerings)}
+                        </section>
+                      ))}
+                    </div>
+                  </section>
+                ))}
+              </div>
+            </section>
+          ))}
+
+          {unmappedOfferings.length > 0 && (
+            <section className="overflow-hidden rounded-card border border-line bg-white">
+              <div className="border-b border-line px-4 py-3">
+                <h3 className="text-base font-semibold">Shared / Unmapped</h3>
+                <p className="mt-1 text-sm text-muted">
+                  These offerings do not have one clear course, year, and semester placement.
+                </p>
+              </div>
+              {renderOfferingTable(unmappedOfferings)}
+            </section>
+          )}
+        </div>
+      )}
 
       {drawer && (
         <Drawer
@@ -482,9 +682,11 @@ export default function OfferingsManager() {
                 <label className={label}>
                   Subject
                   <select
-                    className={field}
+                    className={fieldClass('subjectCode')}
                     value={form.subjectCode}
                     onChange={set('subjectCode')}
+                    aria-invalid={Boolean(fieldErrors.subjectCode)}
+                    aria-describedby={fieldErrors.subjectCode ? 'offering-subject-error' : undefined}
                     required
                   >
                     <option value="">Choose a subject</option>
@@ -494,31 +696,46 @@ export default function OfferingsManager() {
                       </option>
                     ))}
                   </select>
+                  {fieldErrors.subjectCode && (
+                    <span id="offering-subject-error" role="alert" className="text-sm font-normal text-red-600">
+                      {fieldErrors.subjectCode}
+                    </span>
+                  )}
                 </label>
 
                 <div className="grid grid-cols-2 gap-4">
                   <label className={label}>
                     Section code
                     <input
-                      className={field}
+                      className={fieldClass('section')}
                       placeholder="e.g. BSIT-101"
                       value={form.section}
                       onChange={set('section')}
                       maxLength={20}
+                      aria-invalid={Boolean(fieldErrors.section)}
+                      aria-describedby={fieldErrors.section ? 'offering-section-error' : undefined}
                       required
                     />
+                    {fieldErrors.section && (
+                      <span id="offering-section-error" role="alert" className="text-sm font-normal text-red-600">
+                        {fieldErrors.section}
+                      </span>
+                    )}
                   </label>
                   <label className={label}>
                     Max slots
                     <input
-                      className={field}
+                      className={fieldClass('maxSlots')}
                       type="number"
                       min="1"
                       max="200"
                       value={form.maxSlots}
                       onChange={set('maxSlots')}
+                      aria-invalid={Boolean(fieldErrors.maxSlots)}
+                      aria-describedby={fieldErrors.maxSlots ? 'offering-maxSlots-error' : undefined}
                       required
                     />
+                    {fieldError('maxSlots')}
                   </label>
                 </div>
               </>
@@ -534,14 +751,17 @@ export default function OfferingsManager() {
                 <label className={label}>
                   Max slots
                   <input
-                    className={field}
+                    className={fieldClass('maxSlots')}
                     type="number"
                     min={Math.max(1, drawer.editing.enrolledCount || 1)}
                     max="200"
                     value={form.maxSlots}
                     onChange={set('maxSlots')}
+                    aria-invalid={Boolean(fieldErrors.maxSlots)}
+                    aria-describedby={fieldErrors.maxSlots ? 'offering-maxSlots-error' : undefined}
                     required
                   />
+                  {fieldError('maxSlots')}
                 </label>
               </>
             )}
@@ -549,34 +769,43 @@ export default function OfferingsManager() {
             <label className={label}>
               Instructor (optional)
               <input
-                className={field}
+                className={fieldClass('instructor')}
                 placeholder="e.g. Prof. Santos"
                 value={form.instructor}
                 onChange={set('instructor')}
                 maxLength={100}
+                aria-invalid={Boolean(fieldErrors.instructor)}
+                aria-describedby={fieldErrors.instructor ? 'offering-instructor-error' : undefined}
               />
+              {fieldError('instructor')}
             </label>
 
             <div className="grid grid-cols-2 gap-4">
               <label className={label}>
                 Schedule (optional)
                 <input
-                  className={field}
+                  className={fieldClass('schedule')}
                   placeholder="e.g. MWF 8:00 AM - 9:00 AM"
                   value={form.schedule}
                   onChange={set('schedule')}
                   maxLength={120}
+                  aria-invalid={Boolean(fieldErrors.schedule)}
+                  aria-describedby={fieldErrors.schedule ? 'offering-schedule-error' : undefined}
                 />
+                {fieldError('schedule')}
               </label>
               <label className={label}>
                 Room (optional)
                 <input
-                  className={field}
+                  className={fieldClass('room')}
                   placeholder="e.g. Room 302"
                   value={form.room}
                   onChange={set('room')}
                   maxLength={60}
+                  aria-invalid={Boolean(fieldErrors.room)}
+                  aria-describedby={fieldErrors.room ? 'offering-room-error' : undefined}
                 />
+                {fieldError('room')}
               </label>
             </div>
           </form>

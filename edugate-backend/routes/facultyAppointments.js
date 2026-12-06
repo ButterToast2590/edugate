@@ -1,6 +1,7 @@
 const express = require('express')
 const { FieldValue, getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
+const { HttpError, sendError, readNotes } = require('edugate-shared')
 
 const router = express.Router()
 const db = getFirestore()
@@ -89,9 +90,7 @@ router.get('/freshman-appointments/lookup', requireRole('faculty', 'admin'), asy
   try {
     const rawQuery = String(req.query.q || '').trim()
     if (!rawQuery) {
-      return res.status(400).json({
-        error: 'Enter a student enrollment code, queue code, UID, or paste a QR payload.',
-      })
+      throw new HttpError(400, 'Enter a student enrollment code, queue code, UID, or paste a QR payload.', 'q')
     }
 
     const { qrData, code } = parseLookupInput(rawQuery)
@@ -145,9 +144,7 @@ router.get('/freshman-appointments/lookup', requireRole('faculty', 'admin'), asy
     }
 
     if (!userDoc && !apptDoc) {
-      return res.status(404).json({
-        error: 'No student record found for that code. Check the enrollment or queue code and try again.',
-      })
+      throw new HttpError(404, 'No student record found for that code. Check the enrollment or queue code and try again.')
     }
 
     const userData = userDoc && userDoc.exists ? userDoc.data() : {}
@@ -220,8 +217,7 @@ router.get('/freshman-appointments/lookup', requireRole('faculty', 'admin'), asy
       },
     })
   } catch (err) {
-    console.error('GET /api/faculty-appointments/freshman-appointments/lookup error:', err)
-    return res.status(500).json({ error: 'Could not look up student record.' })
+    return sendError(res, err)
   }
 })
 
@@ -230,14 +226,12 @@ router.post('/freshman-appointments/:uid/audit', requireRole('faculty', 'admin')
   try {
     const uid = String(req.params.uid || '').trim()
     if (!uid) {
-      return res.status(400).json({ error: 'Student UID is required.' })
+      throw new HttpError(400, 'Student UID is required.')
     }
 
     const decision = String(req.body?.decision || '').trim().toUpperCase()
     if (!VALID_DECISIONS.has(decision)) {
-      return res.status(400).json({
-        error: 'Choose a valid audit decision: VERIFIED, PARTIAL_HOLD, or REJECTED.',
-      })
+      throw new HttpError(400, 'Choose a valid audit decision: VERIFIED, PARTIAL_HOLD, or REJECTED.', 'decision')
     }
 
     const rawDocs = Array.isArray(req.body?.receivedDocIds)
@@ -262,32 +256,33 @@ router.post('/freshman-appointments/:uid/audit', requireRole('faculty', 'admin')
       !toFollowDocIds.includes('FORM_137') &&
       !receivedDocIds.includes('FORM_137')
     ) {
-      return res.status(400).json({ error: 'Mark Form 137 as To Follow before setting its follow-up deadline.' })
+      throw new HttpError(
+        400,
+        'Mark Form 137 as To Follow before setting its follow-up deadline.',
+        'followUpDeadline'
+      )
     }
     const missingDocIds = CORE_DOC_IDS.filter((id) => !receivedDocIds.includes(id))
 
     if (decision === 'VERIFIED' && missingDocIds.length > 0) {
-      return res.status(400).json({
-        error: 'Both core physical requirements must be marked Received to mark the review as VERIFIED.',
-      })
+      throw new HttpError(
+        400,
+        'Both core physical requirements must be marked Received to mark the review as VERIFIED.',
+        'receivedDocIds'
+      )
     }
 
-    const notes = String(req.body?.notes || '').trim().replace(/\s+/g, ' ')
-    if (notes.length > 400) {
-      return res.status(400).json({ error: 'Audit notes must be 400 characters or fewer.' })
-    }
+    const notes = readNotes(req.body?.notes, 'audit')
 
     const todayPH = getManilaTodayYMD()
     let nextDeadlineIso = null
     if (req.body?.newDeadline !== undefined && String(req.body.newDeadline).trim() !== '') {
       const deadlineDate = String(req.body.newDeadline).trim()
       if (!isValidDateYMD(deadlineDate)) {
-        return res.status(400).json({ error: 'Enter a valid adjusted deadline date (YYYY-MM-DD).' })
+        throw new HttpError(400, 'Enter a valid adjusted deadline date (YYYY-MM-DD).', 'newDeadline')
       }
       if (deadlineDate < todayPH) {
-        return res.status(400).json({
-          error: 'Adjusted deadline cannot be earlier than today (PHT).',
-        })
+        throw new HttpError(400, 'Adjusted deadline cannot be earlier than today (PHT).', 'newDeadline')
       }
       nextDeadlineIso = new Date(`${deadlineDate}T23:59:59.999+08:00`).toISOString()
     }
@@ -296,10 +291,18 @@ router.post('/freshman-appointments/:uid/audit', requireRole('faculty', 'admin')
     if (req.body?.followUpDeadline !== undefined && String(req.body.followUpDeadline).trim() !== '') {
       const deadlineDate = String(req.body.followUpDeadline).trim()
       if (!isValidDateYMD(deadlineDate)) {
-        return res.status(400).json({ error: 'Enter a valid Form 137 follow-up deadline date (YYYY-MM-DD).' })
+        throw new HttpError(
+          400,
+          'Enter a valid Form 137 follow-up deadline date (YYYY-MM-DD).',
+          'followUpDeadline'
+        )
       }
       if (deadlineDate < todayPH) {
-        return res.status(400).json({ error: 'Form 137 follow-up deadline cannot be earlier than today (PHT).' })
+        throw new HttpError(
+          400,
+          'Form 137 follow-up deadline cannot be earlier than today (PHT).',
+          'followUpDeadline'
+        )
       }
       followUpDeadlineIso = new Date(`${deadlineDate}T23:59:59.999+08:00`).toISOString()
     }
@@ -420,13 +423,12 @@ router.post('/freshman-appointments/:uid/audit', requireRole('faculty', 'admin')
     })
 
     if (result.error) {
-      return res.status(result.errorStatus).json({ error: result.error })
+      throw new HttpError(result.errorStatus, result.error)
     }
 
     return res.json(result)
   } catch (err) {
-    console.error('POST /api/faculty-appointments/freshman-appointments/:uid/audit error:', err)
-    return res.status(500).json({ error: 'Could not save Phase 2 document audit.' })
+    return sendError(res, err)
   }
 })
 
@@ -438,12 +440,11 @@ router.post(
       const uid = String(req.params.uid || '').trim()
       const enrollmentId = String(req.params.enrollmentId || '').trim()
       const decision = String(req.body?.decision || '').trim().toUpperCase()
-      const notes = String(req.body?.notes || '').trim().replace(/\s+/g, ' ')
-      if (!uid || !enrollmentId) return res.status(400).json({ error: 'Student and enrollment IDs are required.' })
+      if (!uid || !enrollmentId) throw new HttpError(400, 'Student and enrollment IDs are required.')
       if (!['APPROVED', 'REJECTED'].includes(decision)) {
-        return res.status(400).json({ error: 'Choose APPROVED or REJECTED for this class request.' })
+        throw new HttpError(400, 'Choose APPROVED or REJECTED for this class request.', 'decision')
       }
-      if (notes.length > 400) return res.status(400).json({ error: 'Review notes must be 400 characters or fewer.' })
+      const cleanNotes = readNotes(req.body?.notes, 'review')
 
       const result = await db.runTransaction(async (tx) => {
         const userRef = db.collection('users').doc(uid)
@@ -480,7 +481,7 @@ router.post(
           tx.update(enrollmentRef, {
             status: nextStatus,
             facultyCheckStatus: nextStatus,
-            facultyReviewNotes: notes,
+            facultyReviewNotes: cleanNotes,
             facultyReviewedByUid: req.user.uid,
             facultyReviewedByEmail: req.user.email || '',
             facultyReviewedAt: now,
@@ -493,7 +494,7 @@ router.post(
           tx.update(enrollmentRef, {
             status: nextStatus,
             facultyCheckStatus: nextStatus,
-            facultyReviewNotes: notes,
+            facultyReviewNotes: cleanNotes,
             facultyReviewedByUid: req.user.uid,
             facultyReviewedByEmail: req.user.email || '',
             facultyReviewedAt: now,
@@ -503,11 +504,10 @@ router.post(
         return { ok: true, enrollmentId, status: nextStatus }
       })
 
-      if (result.error) return res.status(result.errorStatus).json({ error: result.error })
+      if (result.error) throw new HttpError(result.errorStatus, result.error)
       return res.json(result)
     } catch (err) {
-      console.error('POST /api/faculty-appointments/students/:uid/enrollments/:enrollmentId/review error:', err)
-      return res.status(500).json({ error: 'Could not review class request.' })
+      return sendError(res, err)
     }
   }
 )
@@ -521,9 +521,9 @@ router.post('/students/:uid/classification', requireRole('faculty', 'admin'), as
         ? NaN
         : Number(rawCreditedUnits)
 
-    if (!uid) return res.status(400).json({ error: 'Student UID is required.' })
+    if (!uid) throw new HttpError(400, 'Student UID is required.')
     if (!Number.isFinite(creditedUnits) || creditedUnits < 0) {
-      return res.status(400).json({ error: 'Enter a valid credited-unit total of zero or more.' })
+      throw new HttpError(400, 'Enter a valid credited-unit total of zero or more.', 'creditedUnits')
     }
 
     const userRef = db.collection('users').doc(uid)
@@ -567,11 +567,10 @@ router.post('/students/:uid/classification', requireRole('faculty', 'admin'), as
       return { ok: true, studentType, classificationStatus: 'ASSIGNED', creditedUnits }
     })
 
-    if (result.error) return res.status(result.errorStatus).json({ error: result.error })
+    if (result.error) throw new HttpError(result.errorStatus, result.error)
     return res.json(result)
   } catch (err) {
-    console.error('POST /api/faculty-appointments/students/:uid/classification error:', err)
-    return res.status(500).json({ error: 'Could not save academic classification.' })
+    return sendError(res, err)
   }
 })
 

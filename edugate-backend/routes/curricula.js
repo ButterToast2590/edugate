@@ -1,37 +1,24 @@
 const express = require('express')
 const { getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
+const {
+  HttpError,
+  sendError,
+  readCourseCode,
+  readSubjectCode,
+  normalizeStatus,
+} = require('edugate-shared')
 
 const router = express.Router()
-
-class HttpError extends Error {
-  constructor(status, message) {
-    super(message)
-    this.status = status
-  }
-}
-
-const CODE = /^[A-Z0-9-]{2,15}$/
-const squash = (v) => String(v ?? '').trim().replace(/\s+/g, ' ')
-const validCode = (raw) => {
-  const code = squash(raw).toUpperCase()
-  return CODE.test(code) ? code : null
-}
-
-function sendError(res, err, fallback) {
-  if (err instanceof HttpError) return res.status(err.status).json({ error: err.message })
-  console.error(err)
-  res.status(500).json({ error: fallback })
-}
 
 function readSlot(body, maxYears) {
   const year = Number(body.year)
   const semester = Number(body.semester)
   if (!Number.isInteger(year) || year < 1 || year > maxYears) {
-    throw new HttpError(400, 'Year must be a whole number from 1 to ' + maxYears)
+    throw new HttpError(400, 'Year must be a whole number from 1 to ' + maxYears, 'year')
   }
   if (![1, 2, 3].includes(semester)) {
-    throw new HttpError(400, 'Semester must be 1 (1st semester), 2 (2nd semester), or 3 (Summer)')
+    throw new HttpError(400, 'Semester must be 1 (1st semester), 2 (2nd semester), or 3 (Summer)', 'semester')
   }
   return { year, semester }
 }
@@ -81,7 +68,7 @@ function buildCurriculumView(program, rawItems, subjectMap) {
         title: s.title,
         units: s.units,
         prerequisites: s.prerequisites || [],
-        status: s.status || 'ACTIVE',
+        status: normalizeStatus(s.status),
         year: item.year,
         semester: item.semester,
       }
@@ -139,10 +126,35 @@ function buildCurriculumView(program, rawItems, subjectMap) {
   }
 }
 
+router.get('/', requireRole('admin', 'faculty', 'cashier', 'student'), async (req, res) => {
+  try {
+    const db = getFirestore()
+    const [curriculaSnap, programsSnap] = await Promise.all([
+      db.collection('curricula').get(),
+      db.collection('programs').get(),
+    ])
+    const programs = new Map(programsSnap.docs.map((doc) => [doc.id, doc.data()]))
+    const placements = curriculaSnap.docs.flatMap((doc) => {
+      const curriculum = doc.data()
+      const courseCode = curriculum.courseCode || doc.id
+      const program = programs.get(courseCode)
+      return (curriculum.items || []).map((item) => ({
+        courseCode,
+        courseName: program?.name || courseCode,
+        subjectCode: item.subjectCode,
+        year: item.year,
+        semester: item.semester,
+      }))
+    })
+    res.json(placements)
+  } catch (err) {
+    sendError(res, err)
+  }
+})
+
 router.get('/subject-lookup', requireRole('admin', 'faculty', 'cashier', 'student'), async (req, res) => {
   try {
-    const code = validCode(req.query.code)
-    if (!code) throw new HttpError(400, 'Enter a valid subject code')
+    const code = readSubjectCode(req.query.code)
 
     const db = getFirestore()
     const [subjSnap, currSnap, progSnap] = await Promise.all([
@@ -177,19 +189,18 @@ router.get('/subject-lookup', requireRole('admin', 'faculty', 'cashier', 'studen
         title: subject.title,
         units: subject.units,
         prerequisites: subject.prerequisites || [],
-        status: subject.status || 'ACTIVE',
+        status: normalizeStatus(subject.status),
       },
       placements,
     })
   } catch (err) {
-    sendError(res, err, 'Could not look up subject')
+    sendError(res, err)
   }
 })
 
 router.get('/:courseCode', requireRole('admin', 'faculty', 'cashier', 'student'), async (req, res) => {
   try {
-    const courseCode = validCode(req.params.courseCode)
-    if (!courseCode) throw new HttpError(404, 'Course not found')
+    const courseCode = readCourseCode(req.params.courseCode, { status: 404 })
 
     const db = getFirestore()
     const [progSnap, currSnap, subjSnap] = await Promise.all([
@@ -206,17 +217,14 @@ router.get('/:courseCode', requireRole('admin', 'faculty', 'cashier', 'student')
 
     res.json(buildCurriculumView(program, items, subjectMap))
   } catch (err) {
-    sendError(res, err, 'Could not load curriculum')
+    sendError(res, err)
   }
 })
 
 router.post('/:courseCode/items', requireRole('admin'), async (req, res) => {
   try {
-    const courseCode = validCode(req.params.courseCode)
-    if (!courseCode) throw new HttpError(404, 'Course not found')
-
-    const subjectCode = validCode(req.body.subjectCode)
-    if (!subjectCode) throw new HttpError(400, 'Select a valid subject')
+    const courseCode = readCourseCode(req.params.courseCode, { status: 404 })
+    const subjectCode = readSubjectCode(req.body.subjectCode, { field: 'subjectCode' })
 
     const db = getFirestore()
     await db.runTransaction(async (t) => {
@@ -230,14 +238,14 @@ router.post('/:courseCode/items', requireRole('admin'), async (req, res) => {
       ])
 
       if (!progSnap.exists) throw new HttpError(404, 'Course not found')
-      if ((progSnap.data().status || 'ACTIVE') === 'INACTIVE') {
+      if (normalizeStatus(progSnap.data().status) === 'INACTIVE') {
         throw new HttpError(400, courseCode + ' is inactive, so subjects cannot be added to its curriculum')
       }
 
       const subjectMap = new Map(subjectsSnap.docs.map((d) => [d.id, d.data()]))
       const subj = subjectMap.get(subjectCode)
       if (!subj) throw new HttpError(404, 'Subject not found')
-      if ((subj.status || 'ACTIVE') === 'INACTIVE') {
+      if (normalizeStatus(subj.status) === 'INACTIVE') {
         throw new HttpError(400, subjectCode + ' is inactive and cannot be added to a curriculum')
       }
 
@@ -262,15 +270,14 @@ router.post('/:courseCode/items', requireRole('admin'), async (req, res) => {
 
     res.status(201).json({ ok: true })
   } catch (err) {
-    sendError(res, err, 'Could not add subject to curriculum')
+    sendError(res, err)
   }
 })
 
 router.patch('/:courseCode/items/:subjectCode', requireRole('admin'), async (req, res) => {
   try {
-    const courseCode = validCode(req.params.courseCode)
-    const subjectCode = validCode(req.params.subjectCode)
-    if (!courseCode || !subjectCode) throw new HttpError(404, 'Curriculum entry not found')
+    const courseCode = readCourseCode(req.params.courseCode, { status: 404 })
+    const subjectCode = readSubjectCode(req.params.subjectCode, { status: 404, field: 'subjectCode' })
 
     const db = getFirestore()
     await db.runTransaction(async (t) => {
@@ -298,15 +305,14 @@ router.patch('/:courseCode/items/:subjectCode', requireRole('admin'), async (req
 
     res.json({ ok: true })
   } catch (err) {
-    sendError(res, err, 'Could not move subject in curriculum')
+    sendError(res, err)
   }
 })
 
 router.delete('/:courseCode/items/:subjectCode', requireRole('admin'), async (req, res) => {
   try {
-    const courseCode = validCode(req.params.courseCode)
-    const subjectCode = validCode(req.params.subjectCode)
-    if (!courseCode || !subjectCode) throw new HttpError(404, 'Curriculum entry not found')
+    const courseCode = readCourseCode(req.params.courseCode, { status: 404 })
+    const subjectCode = readSubjectCode(req.params.subjectCode, { status: 404, field: 'subjectCode' })
 
     const db = getFirestore()
     await db.runTransaction(async (t) => {
@@ -341,7 +347,7 @@ router.delete('/:courseCode/items/:subjectCode', requireRole('admin'), async (re
 
     res.json({ ok: true })
   } catch (err) {
-    sendError(res, err, 'Could not remove subject from curriculum')
+    sendError(res, err)
   }
 })
 

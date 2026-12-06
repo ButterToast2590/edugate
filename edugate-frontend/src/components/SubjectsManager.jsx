@@ -3,16 +3,21 @@ import { apiFetch } from '../api'
 import ConfirmDialog from './ConfirmDialog'
 import Drawer from './Drawer'
 import { useToast } from './toastContext'
+import shared from 'edugate-shared'
 
 const MAX_PREREQUISITES = 10
 const emptyForm = { code: '', title: '', units: '', prerequisites: [] }
-const cleanCode = (v) => v.toUpperCase().replace(/[^A-Z0-9-]/g, '')
+const { cleanCode, normalizeStatus } = shared
+const semesterLabel = { 1: '1st Semester', 2: '2nd Semester', 3: 'Summer' }
 const grade = (g) => Number(g).toFixed(2)
 const prereqKey = (list) => list.map((p) => p.code + ':' + Number(p.minGrade)).join(',')
 
 export default function SubjectsManager() {
   const toast = useToast()
   const [subjects, setSubjects] = useState([])
+  const [programs, setPrograms] = useState([])
+  const [curriculumPlacements, setCurriculumPlacements] = useState([])
+  const [selectedCourseCode, setSelectedCourseCode] = useState('ALL')
   const [gradeScale, setGradeScale] = useState({ options: [3], defaultGrade: 3 })
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -20,6 +25,7 @@ export default function SubjectsManager() {
   const [form, setForm] = useState(emptyForm)
   const [pick, setPick] = useState({ code: '', minGrade: '3' })
   const [formError, setFormError] = useState('')
+  const [fieldErrors, setFieldErrors] = useState({})
   const [busy, setBusy] = useState(false)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('ACTIVE')
@@ -27,13 +33,39 @@ export default function SubjectsManager() {
   const errorRef = useRef(null)
 
   async function load() {
-    const data = await apiFetch('/api/subjects')
-    if (Array.isArray(data)) {
-      setSubjects(data)
-      setLoadError('')
-    } else {
-      setLoadError(data.error || 'Could not load subjects')
+    setLoading(true)
+    const [subjectData, programData, curriculumData] = await Promise.all([
+      apiFetch('/api/subjects'),
+      apiFetch('/api/programs'),
+      apiFetch('/api/curricula'),
+    ])
+
+    if (!Array.isArray(subjectData)) {
+      setLoadError(subjectData?.error || 'Could not load subjects')
+      setLoading(false)
+      return
     }
+    if (!Array.isArray(programData)) {
+      setLoadError(programData?.error || 'Could not load courses')
+      setLoading(false)
+      return
+    }
+
+    if (!Array.isArray(curriculumData)) {
+      setLoadError(curriculumData?.error || 'Could not load course curricula')
+      setLoading(false)
+      return
+    }
+
+    const placements = curriculumData.map((placement) => ({
+      ...placement,
+      year: Number(placement.year),
+      semester: Number(placement.semester),
+    }))
+    setSubjects(subjectData.map((subject) => ({ ...subject, status: normalizeStatus(subject.status) })))
+    setPrograms(programData.map((program) => ({ ...program, status: normalizeStatus(program.status) })))
+    setCurriculumPlacements(placements)
+    setLoadError('')
     setLoading(false)
   }
 
@@ -68,6 +100,7 @@ export default function SubjectsManager() {
     setForm({ ...initial, prerequisites: initial.prerequisites.map((p) => ({ ...p })) })
     setPick({ code: '', minGrade: String(gradeScale.defaultGrade) })
     setFormError('')
+    setFieldErrors({})
     setDrawer({ editing: subject, initial })
   }
 
@@ -95,6 +128,8 @@ export default function SubjectsManager() {
   const set = (key) => (e) => {
     const value = key === 'code' ? cleanCode(e.target.value) : e.target.value
     setForm({ ...form, [key]: value })
+    setFieldErrors((current) => ({ ...current, [key]: '' }))
+    setFormError('')
   }
 
   function addPrerequisite() {
@@ -110,12 +145,14 @@ export default function SubjectsManager() {
       ...form,
       prerequisites: [...form.prerequisites, { code: pick.code, minGrade: Number(pick.minGrade) }],
     })
+    setFieldErrors((current) => ({ ...current, prerequisites: '' }))
     setPick({ ...pick, code: '' })
     setFormError('')
   }
 
   function removePrerequisite(code) {
     setForm({ ...form, prerequisites: form.prerequisites.filter((p) => p.code !== code) })
+    setFieldErrors((current) => ({ ...current, prerequisites: '' }))
     setFormError('')
   }
 
@@ -143,7 +180,8 @@ export default function SubjectsManager() {
     })
     setBusy(false)
     if (data.error) {
-      setFormError(data.error)
+      if (data.field) setFieldErrors((current) => ({ ...current, [data.field]: data.error }))
+      else setFormError(data.error)
       return
     }
     toast.success(form.code + (editing ? ' updated.' : ' added.'))
@@ -211,19 +249,150 @@ export default function SubjectsManager() {
   }
 
   const q = search.trim().toLowerCase()
-  const visible = subjects.filter(
-    (s) =>
-      (statusFilter === 'ALL' || s.status === statusFilter) &&
-      (!q || s.code.toLowerCase().includes(q) || s.title.toLowerCase().includes(q))
-  )
+  const placementsBySubjectCode = new Map()
+  curriculumPlacements.forEach((placement) => {
+    if (!placementsBySubjectCode.has(placement.subjectCode)) {
+      placementsBySubjectCode.set(placement.subjectCode, [])
+    }
+    placementsBySubjectCode.get(placement.subjectCode).push(placement)
+  })
+
+  const filteredSubjects = subjects.filter((subject) => {
+    const matchesStatus = statusFilter === 'ALL' || subject.status === statusFilter
+    const matchesSearch =
+      !q || subject.code.toLowerCase().includes(q) || subject.title.toLowerCase().includes(q)
+    const placements = placementsBySubjectCode.get(subject.code) || []
+    const matchesCourse =
+      selectedCourseCode === 'ALL' ||
+      (selectedCourseCode === 'UNASSIGNED'
+        ? placements.length === 0
+        : placements.some((placement) => placement.courseCode === selectedCourseCode))
+    return matchesStatus && matchesSearch && matchesCourse
+  })
+  const filteredSubjectsByCode = new Map(filteredSubjects.map((subject) => [subject.code, subject]))
+
+  const courseCodes =
+    selectedCourseCode === 'ALL'
+      ? programs.map((program) => program.code)
+      : selectedCourseCode === 'UNASSIGNED'
+        ? []
+        : [selectedCourseCode]
+
+  const groupedCourses = courseCodes
+    .map((courseCode) => {
+      const program = programs.find((item) => item.code === courseCode)
+      const coursePlacements = curriculumPlacements.filter((item) => item.courseCode === courseCode)
+      const yearLevels = [...new Set(coursePlacements.map((item) => item.year))].sort((a, b) => a - b)
+      const yearGroups = yearLevels
+        .map((year) => {
+          const semesterGroups = [1, 2, 3]
+            .map((semester) => {
+              const subjectCodes = [
+                ...new Set(
+                  coursePlacements
+                    .filter((item) => item.year === year && item.semester === semester)
+                    .map((item) => item.subjectCode)
+                ),
+              ]
+              return {
+                semester,
+                subjects: subjectCodes
+                  .map((subjectCode) => filteredSubjectsByCode.get(subjectCode))
+                  .filter(Boolean),
+              }
+            })
+            .filter((group) => group.subjects.length > 0)
+          return { year, semesterGroups }
+        })
+        .filter((group) => group.semesterGroups.length > 0)
+
+      return {
+        courseCode,
+        courseName: program?.name || courseCode,
+        yearGroups,
+      }
+    })
+    .filter((group) => group.yearGroups.length > 0)
+
+  const unassignedSubjects =
+    selectedCourseCode === 'ALL' || selectedCourseCode === 'UNASSIGNED'
+      ? filteredSubjects.filter((subject) => !placementsBySubjectCode.has(subject.code))
+      : []
 
   const fieldBase =
     'rounded-xl bg-surface px-4 py-3 outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60'
   const field = 'w-full ' + fieldBase
+  const fieldClass = (key) => field + (fieldErrors[key] ? ' border border-red-500 focus:ring-red-500' : '')
   const pageInput =
     'rounded-xl border border-line bg-white px-4 py-3 outline-none focus:ring-2 focus:ring-ios-blue'
   const label = 'flex flex-col gap-1.5 text-sm font-medium'
   const link = 'text-ios-blue hover:underline disabled:opacity-50'
+
+  function renderSubjectTable(groupSubjects) {
+    return (
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-sm">
+          <thead>
+            <tr className="border-b border-line text-muted">
+              <th className="px-4 py-2.5 font-medium">Code</th>
+              <th className="font-medium">Title</th>
+              <th className="font-medium">Units</th>
+              <th className="font-medium">Prerequisites</th>
+              <th className="font-medium">Status</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {groupSubjects.map((subject) => {
+              const inactive = subject.status === 'INACTIVE'
+              return (
+                <tr
+                  key={subject.code}
+                  className={'border-b border-line last:border-0 ' + (inactive ? 'text-muted' : '')}
+                >
+                  <td className="px-4 py-3 font-semibold">{subject.code}</td>
+                  <td>{subject.title}</td>
+                  <td>{subject.units}</td>
+                  <td>
+                    {subject.prerequisites.length
+                      ? subject.prerequisites
+                          .map((prerequisite) => prerequisite.code + ' (' + grade(prerequisite.minGrade) + ')')
+                          .join(', ')
+                      : 'None'}
+                  </td>
+                  <td>
+                    <span
+                      className={
+                        'rounded-full px-2.5 py-0.5 text-xs font-medium ' +
+                        (inactive ? 'bg-surface text-muted' : 'bg-ios-blue/10 text-ios-blue')
+                      }
+                    >
+                      {inactive ? 'Inactive' : 'Active'}
+                    </span>
+                  </td>
+                  <td className="space-x-4 whitespace-nowrap px-4 text-right">
+                    <button onClick={() => openDrawer(subject)} disabled={busy} className={link}>
+                      Edit
+                    </button>
+                    <button onClick={() => toggleStatus(subject)} disabled={busy} className={link}>
+                      {inactive ? 'Activate' : 'Deactivate'}
+                    </button>
+                    <button
+                      onClick={() => setConfirm({ kind: 'delete', item: subject })}
+                      disabled={busy}
+                      className="text-red-600 hover:underline disabled:opacity-50"
+                    >
+                      Delete
+                    </button>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    )
+  }
 
   return (
     <div>
@@ -249,99 +418,106 @@ export default function SubjectsManager() {
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
-        <select className={pageInput} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+        <select
+          className={pageInput}
+          aria-label="Filter subjects by course"
+          value={selectedCourseCode}
+          onChange={(e) => setSelectedCourseCode(e.target.value)}
+        >
+          <option value="ALL">All courses</option>
+          {programs.map((program) => (
+            <option key={program.code} value={program.code}>
+              {program.code} — {program.name}
+            </option>
+          ))}
+          <option value="UNASSIGNED">Not in any curriculum</option>
+        </select>
+        <select
+          className={pageInput}
+          aria-label="Filter subjects by status"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+        >
           <option value="ACTIVE">Active only</option>
           <option value="INACTIVE">Inactive only</option>
           <option value="ALL">All</option>
         </select>
       </div>
       <p className="mt-2 text-sm text-muted">
-        Showing {visible.length} of {subjects.length} subjects
+        Showing {filteredSubjects.length} of {subjects.length} subjects
       </p>
 
-      <div className="mt-3 overflow-x-auto rounded-card border border-line bg-white">
-        <table className="w-full text-left text-sm">
-          <thead>
-            <tr className="border-b border-line text-muted">
-              <th className="px-4 py-3 font-medium">Code</th>
-              <th className="font-medium">Title</th>
-              <th className="font-medium">Units</th>
-              <th className="font-medium">Prerequisites</th>
-              <th className="font-medium">Status</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {visible.map((s) => {
-              const inactive = s.status === 'INACTIVE'
-              return (
-                <tr key={s.code} className={'border-b border-line last:border-0 ' + (inactive ? 'text-muted' : '')}>
-                  <td className="px-4 py-3 font-semibold">{s.code}</td>
-                  <td>{s.title}</td>
-                  <td>{s.units}</td>
-                  <td>
-                    {s.prerequisites.length
-                      ? s.prerequisites.map((p) => p.code + ' (' + grade(p.minGrade) + ')').join(', ')
-                      : 'None'}
-                  </td>
-                  <td>
-                    <span
-                      className={
-                        'rounded-full px-2.5 py-0.5 text-xs font-medium ' +
-                        (inactive ? 'bg-surface text-muted' : 'bg-ios-blue/10 text-ios-blue')
-                      }
-                    >
-                      {inactive ? 'Inactive' : 'Active'}
-                    </span>
-                  </td>
-                  <td className="space-x-4 whitespace-nowrap px-4 text-right">
-                    <button onClick={() => openDrawer(s)} disabled={busy} className={link}>
-                      Edit
-                    </button>
-                    <button onClick={() => toggleStatus(s)} disabled={busy} className={link}>
-                      {inactive ? 'Activate' : 'Deactivate'}
-                    </button>
-                    <button
-                      onClick={() => setConfirm({ kind: 'delete', item: s })}
-                      disabled={busy}
-                      className="text-red-600 hover:underline disabled:opacity-50"
-                    >
-                      Delete
-                    </button>
-                  </td>
-                </tr>
-              )
-            })}
-            {loading && (
-              <tr>
-                <td colSpan="6" className="px-4 py-6 text-muted">Loading...</td>
-              </tr>
-            )}
-            {!loading && loadError && (
-              <tr>
-                <td colSpan="6" className="px-4 py-6 text-red-600">
-                  {loadError}{' '}
-                  <button onClick={load} className="font-medium text-ios-blue hover:underline">
-                    Try again
-                  </button>
-                </td>
-              </tr>
-            )}
-            {!loading && !loadError && subjects.length === 0 && (
-              <tr>
-                <td colSpan="6" className="px-4 py-6 text-muted">
-                  No subjects yet. Click Add subject to create the first one.
-                </td>
-              </tr>
-            )}
-            {!loading && !loadError && subjects.length > 0 && visible.length === 0 && (
-              <tr>
-                <td colSpan="6" className="px-4 py-6 text-muted">No subjects match your search or filter.</td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+      {loading ? (
+        <p className="mt-4 rounded-card border border-line bg-white px-4 py-6 text-sm text-muted">
+          Loading subjects and curricula...
+        </p>
+      ) : loadError ? (
+        <p role="alert" className="mt-4 rounded-card border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {loadError}{' '}
+          <button onClick={load} className="font-medium text-ios-blue hover:underline">
+            Try again
+          </button>
+        </p>
+      ) : subjects.length === 0 ? (
+        <p className="mt-4 rounded-card border border-line bg-white px-4 py-6 text-sm text-muted">
+          No subjects yet. Click Add subject to create the first one.
+        </p>
+      ) : filteredSubjects.length === 0 ? (
+        <p className="mt-4 rounded-card border border-line bg-white px-4 py-6 text-sm text-muted">
+          No subjects match your search or filters.
+        </p>
+      ) : (
+        <div className="mt-4 space-y-4">
+          {groupedCourses.map((courseGroup) => (
+            <section
+              key={courseGroup.courseCode}
+              className="rounded-card border border-line bg-white p-4"
+            >
+              <h3 className="text-base font-semibold">
+                {courseGroup.courseCode} — {courseGroup.courseName}
+              </h3>
+              <div className="mt-4 space-y-4">
+                {courseGroup.yearGroups.map((yearGroup) => (
+                  <section key={yearGroup.year}>
+                    <h4 className="mb-2 text-sm font-semibold text-muted">Year {yearGroup.year}</h4>
+                    <div className="space-y-3">
+                      {yearGroup.semesterGroups.map((semesterGroup) => (
+                        <section
+                          key={semesterGroup.semester}
+                          className="overflow-hidden rounded-xl border border-line"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-4 py-2.5">
+                            <h5 className="text-sm font-semibold">
+                              {semesterLabel[semesterGroup.semester]}
+                            </h5>
+                            <span className="text-xs text-muted">
+                              {semesterGroup.subjects.length}{' '}
+                              {semesterGroup.subjects.length === 1 ? 'subject' : 'subjects'}
+                            </span>
+                          </div>
+                          {renderSubjectTable(semesterGroup.subjects)}
+                        </section>
+                      ))}
+                    </div>
+                  </section>
+                ))}
+              </div>
+            </section>
+          ))}
+
+          {unassignedSubjects.length > 0 && (
+            <section className="overflow-hidden rounded-card border border-line bg-white">
+              <div className="border-b border-line px-4 py-3">
+                <h3 className="text-base font-semibold">Not in any curriculum</h3>
+                <p className="mt-1 text-sm text-muted">
+                  These subjects are not currently placed in a course curriculum.
+                </p>
+              </div>
+              {renderSubjectTable(unassignedSubjects)}
+            </section>
+          )}
+        </div>
+      )}
 
       {drawer && (
         <Drawer
@@ -382,15 +558,22 @@ export default function SubjectsManager() {
               <label className={label}>
                 Subject code
                 <input
-                  className={field}
+                  className={fieldClass('code')}
                   placeholder="e.g. IT101"
                   value={form.code}
                   onChange={set('code')}
                   maxLength={15}
                   minLength={2}
                   disabled={drawer.editing !== null}
+                  aria-invalid={Boolean(fieldErrors.code)}
+                  aria-describedby={fieldErrors.code ? 'subject-code-error' : undefined}
                   required
                 />
+                {fieldErrors.code && (
+                  <span id="subject-code-error" role="alert" className="text-sm font-normal text-red-600">
+                    {fieldErrors.code}
+                  </span>
+                )}
                 {!drawer.editing && (
                   <span className="text-xs font-normal text-muted">
                     Cannot be changed after saving, so double-check it.
@@ -400,7 +583,7 @@ export default function SubjectsManager() {
               <label className={label}>
                 Units
                 <input
-                  className={field}
+                  className={fieldClass('units')}
                   type="number"
                   step="0.5"
                   min="0.5"
@@ -408,23 +591,37 @@ export default function SubjectsManager() {
                   placeholder="e.g. 3"
                   value={form.units}
                   onChange={set('units')}
+                  aria-invalid={Boolean(fieldErrors.units)}
+                  aria-describedby={fieldErrors.units ? 'subject-units-error' : undefined}
                   required
                 />
+                {fieldErrors.units && (
+                  <span id="subject-units-error" role="alert" className="text-sm font-normal text-red-600">
+                    {fieldErrors.units}
+                  </span>
+                )}
               </label>
             </div>
 
             <label className={label}>
               Title
               <input
-                className={field}
+                className={fieldClass('title')}
                 placeholder="e.g. Introduction to Computing"
                 value={form.title}
                 onChange={set('title')}
                 maxLength={120}
                 minLength={3}
                 autoFocus={drawer.editing !== null}
+                aria-invalid={Boolean(fieldErrors.title)}
+                aria-describedby={fieldErrors.title ? 'subject-title-error' : undefined}
                 required
               />
+              {fieldErrors.title && (
+                <span id="subject-title-error" role="alert" className="text-sm font-normal text-red-600">
+                  {fieldErrors.title}
+                </span>
+              )}
               {duplicateTitleMatch && (
                 <span className="text-xs font-normal text-amber-700">
                   {duplicateTitleMatch.code} already uses this title ({duplicateTitleMatch.units} units).
@@ -434,6 +631,11 @@ export default function SubjectsManager() {
 
             <div>
               <p className="text-sm font-medium">Prerequisites (optional)</p>
+              {fieldErrors.prerequisites && (
+                <p role="alert" className="mt-1 text-sm font-normal text-red-600">
+                  {fieldErrors.prerequisites}
+                </p>
+              )}
               <div className="mt-1.5 flex flex-wrap gap-3">
                 <select
                   className={fieldBase + ' min-w-0 flex-1'}

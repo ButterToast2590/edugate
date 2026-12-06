@@ -2,21 +2,9 @@ const express = require('express')
 const { getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
 const { toPHDate, todayPH, isYearOver } = require('../lib/dates')
+const { HttpError, sendError, normalizeStatus } = require('edugate-shared')
 
 const router = express.Router()
-
-class HttpError extends Error {
-  constructor(status, message) {
-    super(message)
-    this.status = status
-  }
-}
-
-function sendError(res, err, fallback) {
-  if (err instanceof HttpError) return res.status(err.status).json({ error: err.message })
-  console.error(err)
-  res.status(500).json({ error: fallback })
-}
 
 const PERIOD_ID = /^\d{4}-\d{4}-S[123]$/
 const MAX_DUTY_DAYS = 366
@@ -58,12 +46,12 @@ function assertEditable(period) {
 function readDuty(body, period) {
   const { startDate, endDate } = body
   if (!isDate(startDate) || !isDate(endDate)) {
-    throw new HttpError(400, 'Start and end dates are required')
+    throw new HttpError(400, 'Start and end dates are required', 'startDate')
   }
-  if (endDate < startDate) throw new HttpError(400, 'End date cannot be before the start date')
-  if (endDate < todayPH()) throw new HttpError(400, 'The end date must be today or later')
+  if (endDate < startDate) throw new HttpError(400, 'End date cannot be before the start date', 'endDate')
+  if (endDate < todayPH()) throw new HttpError(400, 'The end date must be today or later', 'endDate')
   if (daysBetween(startDate, endDate) > MAX_DUTY_DAYS) {
-    throw new HttpError(400, 'Duty cannot last more than a year')
+    throw new HttpError(400, 'Duty cannot last more than a year', 'endDate')
   }
 
   const enrollFrom = toPHDate(period.enrollmentStart)
@@ -71,7 +59,8 @@ function readDuty(body, period) {
   if (startDate > enrollTo || endDate < enrollFrom) {
     throw new HttpError(
       400,
-      'The duty dates must overlap the enrollment window (' + enrollFrom + ' to ' + enrollTo + ')'
+      'The duty dates must overlap the enrollment window (' + enrollFrom + ' to ' + enrollTo + ')',
+      'startDate'
     )
   }
   return { startDate, endDate }
@@ -116,21 +105,21 @@ router.get('/', requireRole('admin'), async (req, res) => {
         department: u.department || '',
         startDate: a.startDate,
         endDate: a.endDate,
-        active: (u.status || 'ACTIVE') === 'ACTIVE',
+        active: normalizeStatus(u.status) === 'ACTIVE',
         dutyStatus: today < a.startDate ? 'upcoming' : today > a.endDate ? 'ended' : 'on',
       }
     })
 
     const unassigned = facultySnap.docs
       .map((d) => d.data())
-      .filter((u) => (u.status || 'ACTIVE') === 'ACTIVE' && !assignedIds.has(u.uid))
+      .filter((u) => normalizeStatus(u.status) === 'ACTIVE' && !assignedIds.has(u.uid))
       .map((u) => ({ uid: u.uid, name: nameOf(u), email: u.email, department: u.department || '' }))
 
     assigned.sort((a, b) => a.name.localeCompare(b.name))
     unassigned.sort((a, b) => a.name.localeCompare(b.name))
     res.json({ assigned, unassigned, locked: isLocked(periodSnap.data()) })
   } catch (err) {
-    sendError(res, err, 'Could not load enrollment personnel')
+    sendError(res, err)
   }
 })
 
@@ -159,7 +148,7 @@ router.post('/', requireRole('admin'), async (req, res) => {
           throw new HttpError(404, 'One of the selected faculty members was not found')
         }
         const u = snap.data()
-        if ((u.status || 'ACTIVE') !== 'ACTIVE') {
+        if (normalizeStatus(u.status) !== 'ACTIVE') {
           throw new HttpError(400, nameOf(u) + ' is inactive and cannot be assigned')
         }
         if (assignSnaps[i].exists) {
@@ -173,7 +162,7 @@ router.post('/', requireRole('admin'), async (req, res) => {
     })
     res.status(201).json({ ok: true })
   } catch (err) {
-    sendError(res, err, 'Could not save the assignments')
+    sendError(res, err)
   }
 })
 
@@ -194,7 +183,7 @@ router.patch('/:periodId/:uid', requireRole('admin'), async (req, res) => {
     await ref.update({ ...duty, updatedAt: new Date() })
     res.json({ ok: true })
   } catch (err) {
-    sendError(res, err, 'Could not update the assignment')
+    sendError(res, err)
   }
 })
 
@@ -213,7 +202,7 @@ router.delete('/:periodId/:uid', requireRole('admin'), async (req, res) => {
     await ref.delete()
     res.json({ ok: true })
   } catch (err) {
-    sendError(res, err, 'Could not remove the assignment')
+    sendError(res, err)
   }
 })
 

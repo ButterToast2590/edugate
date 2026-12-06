@@ -12,6 +12,22 @@ const {
 const { isEnrollmentOpen } = require('./academicPeriods')
 const freshmanAppointmentsRouter = require('./freshmanAppointments')
 const { studentNameKey } = require('../lib/studentName')
+const {
+  HTTP,
+  HttpError,
+  sendError,
+  studentAuthErrors,
+  readFirstName,
+  readMiddleName,
+  readLastName,
+  readStudentEmail,
+  readPassword,
+  readCourseCode,
+  readSubjectCode,
+  readMobile,
+  squash,
+  normalizeStatus,
+} = require('edugate-shared')
 
 const router = express.Router()
 const db = getFirestore()
@@ -22,43 +38,12 @@ const VERIFICATION_EMAIL_COOLDOWN_MS = 60 * 1000
 const VERIFICATION_EMAIL_WINDOW_MS = 60 * 60 * 1000
 const MAX_VERIFICATION_EMAILS_PER_WINDOW = 5
 
-class HttpError extends Error {
-  constructor(status, message, field) {
-    super(message)
-    this.status = status
-    this.field = field
-  }
-}
-
-const AUTH_ERRORS = {
-  'auth/email-already-exists': [409, 'That email is already registered. Try logging in instead.'],
-  'auth/invalid-email': [400, 'Enter a valid email address'],
-  'auth/weak-password': [400, 'Password must be 8 to 64 characters'],
-}
-
-const NAME = /^\p{L}[\p{L}\p{M}' .-]*$/u
-const CODE = /^[A-Z0-9-]{2,15}$/
-const EMAIL = /^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@(?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.)+(?:[A-Z]{2,63}|XN--[A-Z0-9-]{2,59})$/i
 const ADMIT_TYPE_MAP = {
   NEW_ENROLLEE: 'FRESHMAN',
   TRANSFEREE: 'TRANSFEREE',
   SHIFTEE: 'SHIFTEE',
 }
 const semesterText = { 1: '1st semester', 2: '2nd semester', 3: 'Summer' }
-const squash = (v) => String(v ?? '').trim().replace(/\s+/g, ' ')
-
-function isValidEmail(value) {
-  const [localPart] = value.split('@')
-  return (
-    value.length <= 254 &&
-    localPart.length <= 64 &&
-    !localPart.startsWith('.') &&
-    !localPart.endsWith('.') &&
-    !localPart.includes('..') &&
-    EMAIL.test(value)
-  )
-}
-
 async function hasActiveNameReservation(ref, auth) {
   const reservation = await ref.get()
   if (!reservation.exists) return false
@@ -104,51 +89,6 @@ async function hasActiveNameReservation(ref, auth) {
   })
 }
 
-function sendError(res, err, fallback) {
-  if (err instanceof HttpError) {
-    return res.status(err.status).json({
-      error: err.message,
-      ...(err.field ? { field: err.field } : {}),
-    })
-  }
-  const mapped = AUTH_ERRORS[err.code]
-  if (mapped) {
-    const field = err.code === 'auth/email-already-exists' || err.code === 'auth/invalid-email'
-      ? 'email'
-      : err.code === 'auth/weak-password'
-        ? 'password'
-        : undefined
-    return res.status(mapped[0]).json({ error: mapped[1], ...(field ? { field } : {}) })
-  }
-  console.error(err)
-  res.status(500).json({ error: fallback })
-}
-
-function readName(raw, what, field) {
-  const v = squash(raw)
-  if (v.length < 2 || v.length > 50 || !NAME.test(v)) {
-    throw new HttpError(
-      400,
-      what + ' must be 2 to 50 characters and use letters only (spaces, hyphens, apostrophes and periods are fine)',
-      field
-    )
-  }
-  return v
-}
-
-function readMiddleName(raw) {
-  const value = squash(raw)
-  if (!value) return ''
-  if (value.length > 50 || !NAME.test(value)) {
-    throw new HttpError(
-      400,
-      'Middle name must be 1 to 50 characters and use letters only (spaces, hyphens, apostrophes and periods are fine)',
-      'middleName'
-    )
-  }
-  return value
-}
-
 function periodLabelOf(doc) {
   const d = doc.data()
   if (d.label) return d.label
@@ -173,10 +113,7 @@ async function nextSequence(counterDocId) {
 }
 
 function normalizePriorGradeInput(item = {}) {
-  const subjectCode = squash(item.subjectCode).toUpperCase()
-  if (!CODE.test(subjectCode)) {
-    throw new HttpError(400, 'Each grade entry must have a valid subject code')
-  }
+  const subjectCode = readSubjectCode(item.subjectCode, { field: 'subjectCode' })
 
   const hasRaw =
     item.rawGrade !== undefined && item.rawGrade !== null && String(item.rawGrade).trim() !== ''
@@ -274,26 +211,22 @@ router.get('/programs', async (req, res) => {
     const snap = await db.collection('programs').get()
     const list = snap.docs
       .map((d) => ({ code: d.id, ...d.data() }))
-      .filter((p) => (p.status || 'ACTIVE') !== 'INACTIVE')
+      .filter((p) => normalizeStatus(p.status) !== 'INACTIVE')
       .map((p) => ({ code: p.code, name: p.name || p.code, years: p.years || 4 }))
     list.sort((a, b) => a.code.localeCompare(b.code))
     res.json(list)
   } catch (err) {
-    sendError(res, err, 'Could not load courses')
+    sendError(res, err)
   }
 })
 
 // Public registration for new enrollees (Freshman, Transferee, Shiftee)
 router.post('/register/check', async (req, res) => {
   try {
-    const firstName = readName(req.body.firstName, 'First name', 'firstName')
+    const firstName = readFirstName(req.body.firstName)
     const middleName = readMiddleName(req.body.middleName)
-    const lastName = readName(req.body.lastName, 'Last name', 'lastName')
-    const email = String(req.body.email ?? '').trim().toLowerCase()
-
-    if (!isValidEmail(email)) {
-      throw new HttpError(400, 'Enter a valid email address with a properly formatted domain ending', 'email')
-    }
+    const lastName = readLastName(req.body.lastName)
+    const email = readStudentEmail(req.body.email)
 
     const auth = getAuth()
     try {
@@ -306,7 +239,7 @@ router.post('/register/check', async (req, res) => {
 
     const nameIndexStatus = await db.collection('systemSettings').doc('studentNameIndex').get()
     if (!nameIndexStatus.exists || nameIndexStatus.data()?.ready !== true) {
-      throw new HttpError(503, 'Registration checks are temporarily unavailable. Please try again later.')
+      throw new Error('Student name index is not ready for registration checks')
     }
 
     const nameRef = db.collection('studentNameIndex').doc(studentNameKey(firstName, middleName, lastName))
@@ -319,7 +252,7 @@ router.post('/register/check', async (req, res) => {
 
     res.json({ ok: true })
   } catch (err) {
-    sendError(res, err, 'Could not check these registration details')
+    sendError(res, err, { authErrors: studentAuthErrors })
   }
 })
 
@@ -328,12 +261,12 @@ router.post('/register', async (req, res) => {
   let nameReserved = false
   let nameReservationRef
   try {
-    const firstName = readName(req.body.firstName, 'First name', 'firstName')
+    const firstName = readFirstName(req.body.firstName)
     const middleName = readMiddleName(req.body.middleName)
-    const lastName = readName(req.body.lastName, 'Last name', 'lastName')
-    const email = String(req.body.email ?? '').trim().toLowerCase()
-    const password = String(req.body.password ?? '')
-    const programCode = squash(req.body.programCode).toUpperCase()
+    const lastName = readLastName(req.body.lastName)
+    const email = readStudentEmail(req.body.email)
+    const password = readPassword(req.body.password)
+    const programCode = readCourseCode(req.body.programCode, { field: 'programCode' })
     const enrollmentType = squash(req.body.enrollmentType).toUpperCase()
     if (enrollmentType !== 'NEW') {
       throw new HttpError(
@@ -346,43 +279,19 @@ router.post('/register', async (req, res) => {
     const applicantType = ADMIT_TYPE_MAP[admitType]
     const requestedYearLevel = Number(req.body.yearLevel)
     const yearLevel = applicantType === 'FRESHMAN' ? 1 : requestedYearLevel
-    const rawContactNumber = String(req.body.contactNumber ?? '').trim()
-    const contactNumber = rawContactNumber.replace(/[\s()-]/g, '')
-
-    if (!isValidEmail(email)) {
-      throw new HttpError(
-        400,
-        'Enter a valid email address with a properly formatted domain ending',
-        'email'
-      )
-    }
-    if (password.length < 8 || password.length > 64) {
-      throw new HttpError(400, 'Password must be 8 to 64 characters', 'password')
-    }
+    const contactNumber = readMobile(req.body.contactNumber)
     if (!applicantType) {
       throw new HttpError(400, 'Select an admit type: New Enrollee (Freshman), Shiftee, or Transferee', 'admitType')
     }
     const classificationStatus =
       applicantType === 'FRESHMAN' ? 'PENDING_REVIEW' : 'PENDING_CREDENTIALS'
-    if (!CODE.test(programCode)) {
-      throw new HttpError(400, 'Select a valid course', 'programCode')
-    }
     if (!Number.isInteger(yearLevel) || yearLevel < 1 || yearLevel > 6) {
       throw new HttpError(400, 'Select a valid year level', 'yearLevel')
-    }
-    if (rawContactNumber && rawContactNumber.length > 18) {
-      throw new HttpError(400, 'Contact number must be 18 characters or fewer, including formatting', 'contactNumber')
-    }
-    if (contactNumber && !/^(09\d{9}|\+639\d{9})$/.test(contactNumber)) {
-      throw new HttpError(400, 'Enter an 11-digit Philippine mobile number, such as 09171234567', 'contactNumber')
     }
 
     const nameIndexStatus = await db.collection('systemSettings').doc('studentNameIndex').get()
     if (!nameIndexStatus.exists || nameIndexStatus.data()?.ready !== true) {
-      throw new HttpError(
-        503,
-        'Registration is temporarily unavailable while student identity checks are prepared. Please try again later.'
-      )
+      throw new Error('Student name index is not ready for registration')
     }
 
     nameReservationRef = db
@@ -396,7 +305,7 @@ router.post('/register', async (req, res) => {
     }
 
     const progSnap = await db.collection('programs').doc(programCode).get()
-    if (!progSnap.exists || (progSnap.data().status || 'ACTIVE') === 'INACTIVE') {
+    if (!progSnap.exists || normalizeStatus(progSnap.data().status) === 'INACTIVE') {
       throw new HttpError(400, 'Selected course is not available for enrollment', 'programCode')
     }
     const programYears = Number(progSnap.data().years || 4)
@@ -489,7 +398,7 @@ router.post('/register', async (req, res) => {
         console.error('Could not remove incomplete student auth account:', cleanupError)
       })
     }
-    sendError(res, err, 'Could not complete registration')
+    sendError(res, err, { authErrors: studentAuthErrors })
   }
 })
 
@@ -518,7 +427,7 @@ router.post('/me/verify-email-sync', requireRole('student'), async (req, res) =>
 
     res.json({ ok: true, emailVerified: verified, lifecycleStatus: nextLifecycle })
   } catch (err) {
-    sendError(res, err, 'Could not check email verification status')
+    sendError(res, err)
   }
 })
 
@@ -562,14 +471,14 @@ router.post('/me/verification-email-request', requireRole('student'), async (req
     })
 
     if (!result.allowed) {
-      return res.status(429).json({
+      return res.status(HTTP.CONFLICT).json({
         error: 'Please wait before requesting another verification email.',
         retryAfterSeconds: result.retryAfterSeconds,
       })
     }
     res.json({ ok: true, cooldownSeconds: VERIFICATION_EMAIL_COOLDOWN_MS / 1000 })
   } catch (err) {
-    sendError(res, err, 'Could not request a verification email')
+    sendError(res, err)
   }
 })
 
@@ -644,17 +553,14 @@ router.post('/me/grades', requireRole('student'), async (req, res) => {
     await batch.commit()
     res.json({ ok: true, count: saved.length, grades: saved })
   } catch (err) {
-    sendError(res, err, 'Could not save prior grade')
+    sendError(res, err)
   }
 })
 
 // Remove an UNVERIFIED self-inputted grade
 router.delete('/me/grades/:subjectCode', requireRole('student'), async (req, res) => {
   try {
-    const subjectCode = squash(req.params.subjectCode).toUpperCase()
-    if (!CODE.test(subjectCode)) {
-      throw new HttpError(400, 'Invalid subject code')
-    }
+    const subjectCode = readSubjectCode(req.params.subjectCode, { field: 'subjectCode' })
 
     const uid = req.user.uid
     const docRef = db.collection('studentGrades').doc(`${uid}__${subjectCode}`)
@@ -669,7 +575,7 @@ router.delete('/me/grades/:subjectCode', requireRole('student'), async (req, res
     await docRef.delete()
     res.json({ ok: true, subjectCode })
   } catch (err) {
-    sendError(res, err, 'Could not remove prior grade')
+    sendError(res, err)
   }
 })
 
@@ -800,7 +706,7 @@ router.get('/me', requireRole('student'), async (req, res) => {
         const alreadyPassed = Boolean(selfRec && selfRec.grade >= 1.0 && selfRec.grade <= 3.0)
         const alreadyEnrolled = activeSubjectCodes.has(o.subjectCode)
         const isFull = (o.enrolledCount ?? 0) >= (o.maxSlots ?? 40)
-        const isClosed = (o.status || 'OPEN') === 'CLOSED'
+        const isClosed = normalizeStatus(o.status, 'OPEN') === 'CLOSED'
 
         let eligibility = 'ELIGIBLE'
         let blockReason = ''
@@ -899,7 +805,7 @@ router.get('/me', requireRole('student'), async (req, res) => {
       offerings,
     })
   } catch (err) {
-    sendError(res, err, 'Could not load student portal data')
+    sendError(res, err)
   }
 })
 
@@ -997,7 +903,7 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
         if (o.periodKey !== currentPeriodId) {
           throw new HttpError(400, `${o.subjectCode} (${o.section}) does not belong to the current academic period`)
         }
-        if ((o.status || 'OPEN') === 'CLOSED') {
+        if (normalizeStatus(o.status, 'OPEN') === 'CLOSED') {
           throw new HttpError(400, `${o.subjectCode} (${o.section}) is closed`)
         }
         if ((o.enrolledCount ?? 0) >= (o.maxSlots ?? 40)) {
@@ -1058,7 +964,7 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
 
     res.status(201).json({ ok: true, count: offeringIds.length })
   } catch (err) {
-    sendError(res, err, 'Could not submit enrollment for faculty check')
+    sendError(res, err)
   }
 })
 
@@ -1100,7 +1006,7 @@ router.post('/me/drop', requireRole('student'), async (req, res) => {
 
     res.json({ ok: true })
   } catch (err) {
-    sendError(res, err, 'Could not drop subject')
+    sendError(res, err)
   }
 })
 

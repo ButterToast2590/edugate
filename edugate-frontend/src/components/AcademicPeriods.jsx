@@ -39,6 +39,7 @@ export default function AcademicPeriods() {
   const [form, setForm] = useState(emptyForm)
   const [editing, setEditing] = useState(null)
   const [formError, setFormError] = useState('')
+  const [fieldErrors, setFieldErrors] = useState({})
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState(null) // { kind, period }
   const formRef = useRef(null)
@@ -62,12 +63,17 @@ export default function AcademicPeriods() {
     return () => clearInterval(id)
   }, [])
 
-  const set = (key) => (e) => setForm({ ...form, [key]: e.target.value })
+  const set = (key) => (e) => {
+    setForm({ ...form, [key]: e.target.value })
+    setFieldErrors((current) => ({ ...current, [key]: '' }))
+    setFormError('')
+  }
 
   function resetForm() {
     setEditing(null)
     setForm(emptyForm())
     setFormError('')
+    setFieldErrors({})
   }
 
   function startEdit(p) {
@@ -78,17 +84,24 @@ export default function AcademicPeriods() {
       enrollmentEnd: toLocalInput(p.enrollmentEnd),
     })
     setFormError('')
+    setFieldErrors({})
     formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 
   function buildPayload() {
+    if (!form.enrollmentStart) {
+      return { error: 'Enter the opening date and time.', field: 'enrollmentStart' }
+    }
+    if (!form.enrollmentEnd) {
+      return { error: 'Enter the closing date and time.', field: 'enrollmentEnd' }
+    }
     const start = new Date(form.enrollmentStart)
     const end = new Date(form.enrollmentEnd)
     if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
-      return { error: 'Enter both the opening and the closing date and time.' }
+      return { error: 'Enter a valid date and time.', field: 'enrollmentStart' }
     }
-    if (end <= start) return { error: 'The closing time must be after the opening time.' }
-    if (end <= new Date()) return { error: 'The closing time must be in the future.' }
+    if (end <= start) return { error: 'The closing time must be after the opening time.', field: 'enrollmentEnd' }
+    if (end <= new Date()) return { error: 'The closing time must be in the future.', field: 'enrollmentEnd' }
 
     const body = { enrollmentStart: start.toISOString(), enrollmentEnd: end.toISOString() }
     if (!editing) {
@@ -107,7 +120,11 @@ export default function AcademicPeriods() {
     })
     setBusy(false)
     if (data.error) {
-      setFormError(data.error)
+      if (['semester', 'enrollmentStart', 'enrollmentEnd'].includes(data.field)) {
+        setFieldErrors((current) => ({ ...current, [data.field]: data.error }))
+      } else {
+        setFormError(data.error)
+      }
       return
     }
     toast.success(isEdit ? 'Enrollment dates updated.' : 'Academic period added.')
@@ -121,7 +138,8 @@ export default function AcademicPeriods() {
     setFormError('')
     const result = buildPayload()
     if (result.error) {
-      setFormError(result.error)
+      if (result.field) setFieldErrors((current) => ({ ...current, [result.field]: result.error }))
+      else setFormError(result.error)
       return
     }
     save(result.body)
@@ -205,6 +223,7 @@ export default function AcademicPeriods() {
 
   const field =
     'w-full rounded-xl bg-surface px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60'
+  const fieldClass = (key) => field + (fieldErrors[key] ? ' border border-red-500 focus:ring-red-500' : '')
   const formLabel = 'flex flex-col gap-1.5 text-sm font-medium'
   const link = 'text-ios-blue hover:underline disabled:opacity-50'
   const noCurrent = !loading && !loadError && periods.length > 0 && !periods.some((p) => p.isCurrent)
@@ -252,38 +271,59 @@ export default function AcademicPeriods() {
         <label className={formLabel}>
           Semester
           <select
-            className={field + (editing ? ' bg-surface/70' : '')}
+            className={fieldClass('semester') + (editing ? ' bg-surface/70' : '')}
             value={form.semester}
             onChange={set('semester')}
             disabled={editing !== null}
+            aria-invalid={Boolean(fieldErrors.semester)}
+            aria-describedby={fieldErrors.semester ? 'period-semester-error' : undefined}
           >
             <option value="1">1st semester</option>
             <option value="2">2nd semester</option>
             <option value="3">Summer</option>
           </select>
+          {fieldErrors.semester && (
+            <span id="period-semester-error" role="alert" className="text-sm font-normal text-red-600">
+              {fieldErrors.semester}
+            </span>
+          )}
         </label>
 
         <label className={formLabel}>
           Enrollment opens
           <input
-            className={field}
+            className={fieldClass('enrollmentStart')}
             type="datetime-local"
             value={form.enrollmentStart}
             onChange={set('enrollmentStart')}
+            aria-invalid={Boolean(fieldErrors.enrollmentStart)}
+            aria-describedby={fieldErrors.enrollmentStart ? 'period-start-error' : undefined}
             required
           />
+          {fieldErrors.enrollmentStart && (
+            <span id="period-start-error" role="alert" className="text-sm font-normal text-red-600">
+              {fieldErrors.enrollmentStart}
+            </span>
+          )}
         </label>
 
         <label className={formLabel}>
           Enrollment closes
           <input
-            className={field}
+            className={fieldClass('enrollmentEnd')}
             type="datetime-local"
             min={toLocalInput(new Date().toISOString())}
             value={form.enrollmentEnd}
             onChange={set('enrollmentEnd')}
+            aria-invalid={Boolean(fieldErrors.enrollmentEnd)}
+            aria-describedby={fieldErrors.enrollmentEnd ? 'period-end-error' : undefined}
             required
           />
+          {fieldErrors.enrollmentEnd && (
+            <span id="period-end-error" role="alert" className="text-sm font-normal text-red-600">
+              {fieldErrors.enrollmentEnd}
+            </span>
+          )}
         </label>
 
         <div className="flex flex-wrap gap-2 sm:col-span-2">

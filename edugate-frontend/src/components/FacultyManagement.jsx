@@ -4,18 +4,26 @@ import ConfirmDialog from './ConfirmDialog'
 import Drawer from './Drawer'
 import PasswordDialog from './PasswordDialog'
 import { useToast } from './toastContext'
+import shared from 'edugate-shared'
 
 // Must match EMAIL_DOMAIN in the backend (routes/faculty.js)
 const EMAIL_DOMAIN = 'apso.edu.ph'
 const SUFFIX = '@' + EMAIL_DOMAIN
 
-const NAME = /^\p{L}[\p{L}\p{M}' .-]*$/u
-const USERNAME = /^[a-z0-9]+([._-][a-z0-9]+)*$/
-const PH_NUMBER = /^(\+63|0)\d{9,10}$/
+const {
+  HttpError,
+  cleanPersonName,
+  cleanMobile,
+  cleanFacultyLocalPart,
+  readFirstName,
+  readLastName,
+  readDepartment,
+  readMobile,
+  readFacultyEmail,
+  normalizeStatus,
+} = shared
 
 const emptyForm = { firstName: '', lastName: '', username: '', department: '', contactNumber: '' }
-const squash = (v) => v.trim().replace(/\s+/g, ' ')
-const cleanUsername = (v) => v.toLowerCase().replace(/[^a-z0-9._-]/g, '')
 const fullName = (f) => [f.firstName, f.lastName].filter(Boolean).join(' ') || '(no name yet)'
 const periods = (n) => n + (n === 1 ? ' enrollment period' : ' enrollment periods')
 
@@ -27,6 +35,7 @@ export default function FacultyManagement() {
   const [drawer, setDrawer] = useState(null) // { editing: faculty or null, initial: form values }
   const [form, setForm] = useState(emptyForm)
   const [formError, setFormError] = useState('')
+  const [fieldErrors, setFieldErrors] = useState({})
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState(null) // { kind: 'deactivate' | 'email' | 'reset', faculty?, body? }
   const [secret, setSecret] = useState(null) // { name, email, password }
@@ -37,7 +46,10 @@ export default function FacultyManagement() {
     setLoading(true)
     const data = await apiFetch('/api/faculty')
     if (Array.isArray(data)) {
-      setFaculty(data)
+      setFaculty(data.map((facultyMember) => ({
+        ...facultyMember,
+        status: normalizeStatus(facultyMember.status),
+      })))
       setLoadError('')
     } else {
       setLoadError(data.error || 'Could not load faculty')
@@ -62,6 +74,7 @@ export default function FacultyManagement() {
       : emptyForm
     setForm(initial)
     setFormError('')
+    setFieldErrors({})
     setDrawer({ editing: f, initial })
   }
 
@@ -75,38 +88,47 @@ export default function FacultyManagement() {
       form.department !== drawer.initial.department ||
       form.contactNumber !== drawer.initial.contactNumber)
 
-  const set = (key) => (e) =>
-    setForm({ ...form, [key]: key === 'username' ? cleanUsername(e.target.value) : e.target.value })
+  const set = (key) => (e) => {
+    const raw = e.target.value
+    const value = ['firstName', 'lastName'].includes(key)
+      ? cleanPersonName(raw)
+      : key === 'username'
+        ? cleanFacultyLocalPart(raw)
+        : key === 'contactNumber'
+          ? cleanMobile(raw)
+          : raw
+    setForm((current) => ({ ...current, [key]: value }))
+    const errorKey = key === 'username' ? 'email' : key
+    setFieldErrors((current) => ({ ...current, [errorKey]: '' }))
+    setFormError('')
+  }
 
   function buildPayload() {
     const editing = drawer?.editing || null
-    const firstName = squash(form.firstName)
-    const lastName = squash(form.lastName)
-    const department = squash(form.department)
-    const contactNumber = form.contactNumber.replace(/[\s()-]/g, '')
-
-    for (const [value, what] of [[firstName, 'First name'], [lastName, 'Last name']]) {
-      if (value.length < 2 || value.length > 50 || !NAME.test(value)) {
-        return {
-          error: what + ' must be 2 to 50 characters and use letters only (spaces, hyphens, apostrophes and periods are fine).',
-        }
-      }
-    }
-    if (department.length > 80) return { error: 'Department must be 80 characters or fewer.' }
-    if (contactNumber && !PH_NUMBER.test(contactNumber)) {
-      return { error: 'Enter a valid Philippine contact number, such as 09171234567.' }
+    let firstName
+    let lastName
+    let department
+    let contactNumber
+    try {
+      firstName = readFirstName(form.firstName)
+      lastName = readLastName(form.lastName)
+      department = readDepartment(form.department)
+      contactNumber = readMobile(form.contactNumber)
+    } catch (error) {
+      if (error instanceof HttpError) return { error: error.message, field: error.field }
+      throw error
     }
 
     const body = { firstName, lastName, department, contactNumber }
     // New accounts need an email. When editing, a blank username keeps the current email.
     if (!editing || form.username) {
-      const u = form.username
-      if (u.length < 3 || u.length > 40 || !USERNAME.test(u)) {
-        return {
-          error: 'The email name must be 3 to 40 characters: letters, numbers, and single dots, dashes or underscores between them.',
-        }
+      let email
+      try {
+        email = readFacultyEmail(form.username + SUFFIX)
+      } catch (error) {
+        if (error instanceof HttpError) return { error: error.message, field: error.field }
+        throw error
       }
-      const email = u + SUFFIX
       if (!editing || email !== editing.email) body.email = email
     }
     return { body }
@@ -122,7 +144,8 @@ export default function FacultyManagement() {
     })
     setBusy(false)
     if (data.error) {
-      setFormError(data.error)
+      if (data.field) setFieldErrors((current) => ({ ...current, [data.field]: data.error }))
+      else setFormError(data.error)
       return
     }
     if (isEdit) {
@@ -146,9 +169,11 @@ export default function FacultyManagement() {
     e.preventDefault()
     if (busy) return
     setFormError('')
+    setFieldErrors({})
     const result = buildPayload()
     if (result.error) {
-      setFormError(result.error)
+      if (result.field) setFieldErrors((current) => ({ ...current, [result.field]: result.error }))
+      else setFormError(result.error)
       return
     }
     if (drawer?.editing && result.body.email) {
@@ -245,6 +270,10 @@ export default function FacultyManagement() {
 
   const field =
     'w-full rounded-xl bg-surface px-4 py-3 outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60'
+  const fieldClass = (key) =>
+    field + (fieldErrors[key] ? ' border border-red-500 focus:ring-red-500' : '')
+  const fieldError = (key) =>
+    fieldErrors[key] ? <span role="alert" className="text-sm font-normal text-red-600">{fieldErrors[key]}</span> : null
   const label = 'flex flex-col gap-1.5 text-sm font-medium'
   const link = 'text-ios-blue hover:underline disabled:opacity-50'
   const outsideDomain = drawer?.editing && !drawer.editing.email.endsWith(SUFFIX)
@@ -409,22 +438,36 @@ export default function FacultyManagement() {
             <label className={label}>
               First name
               <input
-                className={field}
+                className={fieldClass('firstName')}
                 value={form.firstName}
                 onChange={set('firstName')}
                 maxLength={50}
+                aria-invalid={Boolean(fieldErrors.firstName)}
+                aria-describedby={fieldErrors.firstName ? 'faculty-first-name-error' : undefined}
                 required
               />
+              {fieldErrors.firstName && (
+                <span id="faculty-first-name-error" role="alert" className="text-sm font-normal text-red-600">
+                  {fieldErrors.firstName}
+                </span>
+              )}
             </label>
             <label className={label}>
               Last name
               <input
-                className={field}
+                className={fieldClass('lastName')}
                 value={form.lastName}
                 onChange={set('lastName')}
                 maxLength={50}
+                aria-invalid={Boolean(fieldErrors.lastName)}
+                aria-describedby={fieldErrors.lastName ? 'faculty-last-name-error' : undefined}
                 required
               />
+              {fieldErrors.lastName && (
+                <span id="faculty-last-name-error" role="alert" className="text-sm font-normal text-red-600">
+                  {fieldErrors.lastName}
+                </span>
+              )}
             </label>
 
             <div className={label}>
@@ -432,11 +475,13 @@ export default function FacultyManagement() {
               <div className="flex items-center gap-2">
                 <input
                   id="faculty-username"
-                  className={field + ' min-w-0 flex-1'}
+                  className={fieldClass('email') + ' min-w-0 flex-1'}
                   placeholder="e.g. jdelacruz"
                   value={form.username}
                   onChange={set('username')}
                   maxLength={40}
+                  aria-invalid={Boolean(fieldErrors.email)}
+                  aria-describedby={fieldErrors.email ? 'faculty-email-error' : undefined}
                   required={!drawer.editing}
                 />
                 <span className="text-sm text-muted">{SUFFIX}</span>
@@ -448,27 +493,43 @@ export default function FacultyManagement() {
                     : 'Changing the email signs them out.'
                   : 'A temporary password is created for you and shown once after saving.'}
               </span>
+              {fieldError('email')}
             </div>
 
             <label className={label}>
               Department (optional)
               <input
-                className={field}
+                className={fieldClass('department')}
                 value={form.department}
                 onChange={set('department')}
                 maxLength={80}
+                aria-invalid={Boolean(fieldErrors.department)}
+                aria-describedby={fieldErrors.department ? 'faculty-department-error' : undefined}
               />
+              {fieldErrors.department && (
+                <span id="faculty-department-error" role="alert" className="text-sm font-normal text-red-600">
+                  {fieldErrors.department}
+                </span>
+              )}
             </label>
             <label className={label}>
               Contact number (optional)
               <input
-                className={field}
+                className={fieldClass('contactNumber')}
                 type="tel"
                 placeholder="e.g. 09171234567"
+                inputMode="numeric"
                 value={form.contactNumber}
                 onChange={set('contactNumber')}
-                maxLength={20}
+                maxLength={11}
+                aria-invalid={Boolean(fieldErrors.contactNumber)}
+                aria-describedby={fieldErrors.contactNumber ? 'faculty-contact-error' : undefined}
               />
+              {fieldErrors.contactNumber && (
+                <span id="faculty-contact-error" role="alert" className="text-sm font-normal text-red-600">
+                  {fieldErrors.contactNumber}
+                </span>
+              )}
             </label>
           </form>
         </Drawer>

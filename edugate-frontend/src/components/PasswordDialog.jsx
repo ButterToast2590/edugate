@@ -107,10 +107,10 @@ export default function PasswordDialog({ name, email, password, onDone }) {
               </button>
               <button
                 type="button"
-                onClick={onDone}
+                onClick={() => (copied ? onDone() : setWarning(true))}
                 className="rounded-lg bg-ios-blue px-4 py-2 text-sm font-medium text-white hover:bg-ios-blue-dark"
               >
-                I have copied it
+                {copied ? 'I have copied it' : 'Done'}
               </button>
             </div>
           </>

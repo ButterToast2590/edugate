@@ -2,46 +2,37 @@ const express = require('express')
 const { getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
 const {
+  HttpError,
+  sendError,
+  readSubjectCode,
+  readSubjectTitle,
+  readUnits,
+  normalizeStatus,
+  subjectInUseMessage,
+  curriculumPrerequisiteOrderMessage,
+  invalidCurriculumPlacementMessage,
+} = require('edugate-shared')
+const {
   REQUIRED_GRADE_OPTIONS,
   DEFAULT_REQUIRED_GRADE,
   isValidRequiredGrade,
 } = require('../lib/gradeScale')
+const {
+  getSubjectReferenceCounts,
+  getReferencedSubjectCodes,
+  getPrerequisiteDependents,
+  havePrerequisitesChanged,
+  findCurriculumPrerequisiteViolation,
+} = require('../lib/subjectDependencies')
 
 const router = express.Router()
 
-class HttpError extends Error {
-  constructor(status, message) {
-    super(message)
-    this.status = status
-  }
-}
-
-const CODE = /^[A-Z0-9-]{2,15}$/
 const MAX_PREREQUISITES = 10
-const squash = (v) => String(v ?? '').trim().replace(/\s+/g, ' ')
-const isActive = (s) => s.status !== 'INACTIVE'
-
-function sendError(res, err, fallback) {
-  if (err instanceof HttpError) return res.status(err.status).json({ error: err.message })
-  console.error(err)
-  res.status(500).json({ error: fallback })
-}
+const isActive = (s) => normalizeStatus(s.status) !== 'INACTIVE'
 
 function readDetails(body) {
-  const title = squash(body.title)
-  const units = body.units
-  if (title.length < 3 || title.length > 120) {
-    throw new HttpError(400, 'Title must be 3 to 120 characters')
-  }
-  if (
-    typeof units !== 'number' ||
-    !Number.isFinite(units) ||
-    units < 0.5 ||
-    units > 12 ||
-    (units * 2) % 1 !== 0
-  ) {
-    throw new HttpError(400, 'Units must be between 0.5 and 12, in steps of 0.5')
-  }
+  const title = readSubjectTitle(body.title)
+  const units = readUnits(body.units)
   return { title, units }
 }
 
@@ -54,8 +45,7 @@ function readPrerequisites(body) {
   const seen = new Set()
   return raw.map((p) => {
     if (!p || typeof p !== 'object') throw new HttpError(400, 'Invalid prerequisite entry')
-    const code = squash(p.code).toUpperCase()
-    if (!CODE.test(code)) throw new HttpError(400, 'Each prerequisite needs a valid subject code')
+    const code = readSubjectCode(p.code, { field: 'prerequisites' })
     if (seen.has(code)) throw new HttpError(400, code + ' is listed twice as a prerequisite')
     seen.add(code)
     if (!isValidRequiredGrade(p.minGrade)) {
@@ -101,14 +91,29 @@ function checkPrerequisites(code, prereqs, subjects, existingCodes) {
   }
 }
 
+async function loadCurriculumRecords(transaction, db) {
+  const snapshot = await transaction.get(db.collection('curricula'))
+  return snapshot.docs.map((doc) => ({
+    id: doc.id,
+    ...doc.data(),
+    courseCode: doc.data().courseCode || doc.id,
+  }))
+}
+
+async function loadSubjectReferenceRecords(transaction, db) {
+  const [curricula, offeringsSnapshot] = await Promise.all([
+    loadCurriculumRecords(transaction, db),
+    transaction.get(db.collection('offerings')),
+  ])
+  return {
+    curricula,
+    offerings: offeringsSnapshot.docs.map((doc) => doc.data()),
+  }
+}
+
 async function loadAll(t, db) {
   const snap = await t.get(db.collection('subjects'))
   return new Map(snap.docs.map((d) => [d.id, d.data()]))
-}
-
-const validCode = (raw) => {
-  const code = squash(raw).toUpperCase()
-  return CODE.test(code) ? code : null
 }
 
 router.get('/grade-options', requireRole('admin', 'faculty', 'cashier', 'student'), (req, res) => {
@@ -125,26 +130,19 @@ router.get('/', requireRole('admin', 'faculty', 'cashier', 'student'), async (re
         title: s.title,
         units: s.units,
         prerequisites: s.prerequisites || [],
-        status: s.status || 'ACTIVE',
+        status: normalizeStatus(s.status),
       }
     })
     list.sort((a, b) => a.code.localeCompare(b.code))
     res.json(list)
   } catch (err) {
-    console.error(err)
-    res.status(500).json({ error: 'Could not load subjects' })
+    sendError(res, err)
   }
 })
 
 router.post('/', requireRole('admin'), async (req, res) => {
   try {
-    const code = validCode(req.body.code)
-    if (!code) {
-      throw new HttpError(
-        400,
-        'Subject code must be 2 to 15 characters: letters, numbers and dashes only (for example IT101)'
-      )
-    }
+    const code = readSubjectCode(req.body.code)
     const { title, units } = readDetails(req.body)
     const prerequisites = readPrerequisites(req.body)
 
@@ -166,15 +164,14 @@ router.post('/', requireRole('admin'), async (req, res) => {
     })
     res.status(201).json({ ok: true })
   } catch (err) {
-    sendError(res, err, 'Could not save the subject')
+    sendError(res, err)
   }
 })
 
 // Edit title, units and prerequisites (the code never changes)
 router.patch('/:code', requireRole('admin'), async (req, res) => {
   try {
-    const code = validCode(req.params.code)
-    if (!code) throw new HttpError(404, 'Subject not found')
+    const code = readSubjectCode(req.params.code, { status: 404 })
     const { title, units } = readDetails(req.body)
     const prerequisites = readPrerequisites(req.body)
 
@@ -185,6 +182,26 @@ router.patch('/:code', requireRole('admin'), async (req, res) => {
       if (!current) throw new HttpError(404, 'Subject not found')
       const existing = new Set((current.prerequisites || []).map((p) => p.code))
       checkPrerequisites(code, prerequisites, subjects, existing)
+
+      if (havePrerequisitesChanged(current.prerequisites, prerequisites)) {
+        const curricula = await loadCurriculumRecords(t, db)
+        const violation = findCurriculumPrerequisiteViolation(code, prerequisites, curricula)
+        if (violation) {
+          if (violation.invalidPlacement) {
+            throw new HttpError(
+              409,
+              invalidCurriculumPlacementMessage(code, violation.courseCode),
+              'prerequisites'
+            )
+          }
+          throw new HttpError(
+            400,
+            curriculumPrerequisiteOrderMessage(code, violation.prerequisiteCode, violation.courseCode),
+            'prerequisites'
+          )
+        }
+      }
+
       t.update(db.collection('subjects').doc(code), {
         title,
         units,
@@ -194,14 +211,13 @@ router.patch('/:code', requireRole('admin'), async (req, res) => {
     })
     res.json({ ok: true })
   } catch (err) {
-    sendError(res, err, 'Could not update the subject')
+    sendError(res, err)
   }
 })
 
 router.patch('/:code/status', requireRole('admin'), async (req, res) => {
   try {
-    const code = validCode(req.params.code)
-    if (!code) throw new HttpError(404, 'Subject not found')
+    const code = readSubjectCode(req.params.code, { status: 404 })
     if (typeof req.body.active !== 'boolean') {
       throw new HttpError(400, 'active must be true or false')
     }
@@ -215,9 +231,14 @@ router.patch('/:code/status', requireRole('admin'), async (req, res) => {
       if (isActive(current) === activate) return // already in that state
 
       if (!activate) {
-        const dependents = [...subjects.values()]
-          .filter((s) => isActive(s) && (s.prerequisites || []).some((p) => p.code === code))
-          .map((s) => s.code)
+        const { curricula, offerings } = await loadSubjectReferenceRecords(t, db)
+        const referenceCounts = getSubjectReferenceCounts(code, curricula, offerings)
+        if (referenceCounts.curriculumCount || referenceCounts.offeringCount) {
+          throw new HttpError(409, subjectInUseMessage('deactivate', code, referenceCounts))
+        }
+
+        const referencedSubjectCodes = getReferencedSubjectCodes(curricula, offerings)
+        const dependents = getPrerequisiteDependents(code, subjects, referencedSubjectCodes)
         if (dependents.length) {
           throw new HttpError(
             400,
@@ -245,20 +266,25 @@ router.patch('/:code/status', requireRole('admin'), async (req, res) => {
     })
     res.json({ ok: true })
   } catch (err) {
-    sendError(res, err, 'Could not change the subject status')
+    sendError(res, err)
   }
 })
 
 // Permanently delete a subject that nothing uses (for fixing a mistake in a new entry)
 router.delete('/:code', requireRole('admin'), async (req, res) => {
   try {
-    const code = validCode(req.params.code)
-    if (!code) throw new HttpError(404, 'Subject not found')
+    const code = readSubjectCode(req.params.code, { status: 404 })
 
     const db = getFirestore()
     await db.runTransaction(async (t) => {
       const subjects = await loadAll(t, db)
       if (!subjects.has(code)) throw new HttpError(404, 'Subject not found')
+
+      const { curricula, offerings } = await loadSubjectReferenceRecords(t, db)
+      const referenceCounts = getSubjectReferenceCounts(code, curricula, offerings)
+      if (referenceCounts.curriculumCount || referenceCounts.offeringCount) {
+        throw new HttpError(409, subjectInUseMessage('delete', code, referenceCounts))
+      }
 
       const usedBy = [...subjects.values()]
         .filter((s) => (s.prerequisites || []).some((p) => p.code === code))
@@ -275,7 +301,7 @@ router.delete('/:code', requireRole('admin'), async (req, res) => {
     })
     res.json({ ok: true })
   } catch (err) {
-    sendError(res, err, 'Could not delete the subject')
+    sendError(res, err)
   }
 })
 

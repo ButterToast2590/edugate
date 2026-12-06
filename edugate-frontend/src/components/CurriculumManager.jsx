@@ -3,9 +3,11 @@ import { apiFetch } from '../api'
 import ConfirmDialog from './ConfirmDialog'
 import Drawer from './Drawer'
 import { useToast } from './toastContext'
+import shared from 'edugate-shared'
 
 const semesterLabel = { 1: '1st semester', 2: '2nd semester', 3: 'Summer' }
 const fmtGrade = (g) => Number(g).toFixed(2)
+const { cleanCode, normalizeStatus } = shared
 
 export default function CurriculumManager() {
   const toast = useToast()
@@ -23,24 +25,27 @@ export default function CurriculumManager() {
   const [year, setYear] = useState('1')
   const [semester, setSemester] = useState('1')
   const [formError, setFormError] = useState('')
+  const [fieldErrors, setFieldErrors] = useState({})
 
   // Direct subject lookup across courses
   const [lookupCode, setLookupCode] = useState('')
   const [lookupResult, setLookupResult] = useState(null)
   const [lookupError, setLookupError] = useState('')
+  const [lookupFieldError, setLookupFieldError] = useState('')
 
   // Move slot drawer & remove confirm
   const [moveDrawer, setMoveDrawer] = useState(null) // { item, initial: { year, semester } }
   const [moveForm, setMoveForm] = useState({ year: '1', semester: '1' })
   const [moveError, setMoveError] = useState('')
+  const [moveFieldErrors, setMoveFieldErrors] = useState({})
   const [removeItem, setRemoveItem] = useState(null)
 
   async function loadBase() {
     setLoadingBase(true)
     const [progs, subjs] = await Promise.all([apiFetch('/api/programs'), apiFetch('/api/subjects')])
     if (Array.isArray(progs) && Array.isArray(subjs)) {
-      setPrograms(progs)
-      setSubjects(subjs)
+      setPrograms(progs.map((program) => ({ ...program, status: normalizeStatus(program.status) })))
+      setSubjects(subjs.map((subject) => ({ ...subject, status: normalizeStatus(subject.status) })))
       setLoadError('')
       const first = progs[0]?.code || ''
       setSelectedCourse((prev) => prev || first)
@@ -84,8 +89,9 @@ export default function CurriculumManager() {
     e.preventDefault()
     if (busy || !selectedCourse) return
     setFormError('')
+    setFieldErrors({})
     if (!subjectCode) {
-      setFormError('Choose a subject to add.')
+      setFieldErrors({ subjectCode: 'Choose a subject to add.' })
       return
     }
     setBusy(true)
@@ -99,7 +105,11 @@ export default function CurriculumManager() {
     })
     setBusy(false)
     if (res.error) {
-      setFormError(res.error)
+      if (['subjectCode', 'year', 'semester'].includes(res.field)) {
+        setFieldErrors({ [res.field]: res.error })
+      } else {
+        setFormError(res.error)
+      }
       return
     }
     toast.success(subjectCode + ' added to ' + selectedCourse + ' curriculum.')
@@ -111,12 +121,14 @@ export default function CurriculumManager() {
     const initial = { year: String(item.year), semester: String(item.semester) }
     setMoveForm(initial)
     setMoveError('')
+    setMoveFieldErrors({})
     setMoveDrawer({ item, initial })
   }
 
   const closeMoveDrawer = () => {
     setMoveDrawer(null)
     setMoveError('')
+    setMoveFieldErrors({})
   }
 
   const moveDirty =
@@ -127,6 +139,7 @@ export default function CurriculumManager() {
     e.preventDefault()
     if (busy || !moveDrawer) return
     setMoveError('')
+    setMoveFieldErrors({})
     setBusy(true)
     const res = await apiFetch(
       '/api/curricula/' + selectedCourse + '/items/' + moveDrawer.item.subjectCode,
@@ -140,7 +153,11 @@ export default function CurriculumManager() {
     )
     setBusy(false)
     if (res.error) {
-      setMoveError(res.error)
+      if (['year', 'semester'].includes(res.field)) {
+        setMoveFieldErrors({ [res.field]: res.error })
+      } else {
+        setMoveError(res.error)
+      }
       return
     }
     toast.success(moveDrawer.item.subjectCode + ' moved.')
@@ -163,14 +180,16 @@ export default function CurriculumManager() {
   async function handleLookup(e) {
     e.preventDefault()
     setLookupError('')
+    setLookupFieldError('')
     setLookupResult(null)
-    const code = lookupCode.trim().toUpperCase()
+    const code = cleanCode(lookupCode)
     if (!code) {
-      setLookupError('Enter a subject code such as IT101.')
+      setLookupFieldError('Enter a subject code such as IT101.')
       return
     }
     const res = await apiFetch('/api/curricula/subject-lookup?code=' + encodeURIComponent(code))
-    if (res.error) setLookupError(res.error)
+    if (res.error && res.field === 'code') setLookupFieldError(res.error)
+    else if (res.error) setLookupError(res.error)
     else setLookupResult(res)
   }
 
@@ -224,10 +243,16 @@ export default function CurriculumManager() {
               <span>Direct subject lookup (any course / term)</span>
               <div className="flex gap-2">
                 <input
-                  className={pageField + ' flex-1 uppercase'}
+                  className={pageField + ' flex-1 uppercase' + (lookupFieldError ? ' border-red-500' : '')}
                   placeholder="e.g. IT101"
                   value={lookupCode}
-                  onChange={(e) => setLookupCode(e.target.value)}
+                  onChange={(e) => {
+                    setLookupCode(cleanCode(e.target.value))
+                    setLookupFieldError('')
+                    setLookupError('')
+                  }}
+                  aria-invalid={Boolean(lookupFieldError)}
+                  aria-describedby={lookupFieldError ? 'curriculum-lookup-code-error' : undefined}
                 />
                 <button
                   type="submit"
@@ -236,6 +261,11 @@ export default function CurriculumManager() {
                   Find
                 </button>
               </div>
+              {lookupFieldError && (
+                <span id="curriculum-lookup-code-error" role="alert" className="text-sm font-normal text-red-600">
+                  {lookupFieldError}
+                </span>
+              )}
             </form>
           </div>
 
@@ -294,10 +324,16 @@ export default function CurriculumManager() {
             <label className={label + ' sm:col-span-2'}>
               Subject
               <select
-                className={field}
+                className={field + (fieldErrors.subjectCode ? ' border border-red-500' : '')}
                 value={subjectCode}
-                onChange={(e) => setSubjectCode(e.target.value)}
+                onChange={(e) => {
+                  setSubjectCode(e.target.value)
+                  setFieldErrors((current) => ({ ...current, subjectCode: '' }))
+                  setFormError('')
+                }}
                 disabled={busy || availableSubjects.length === 0}
+                aria-invalid={Boolean(fieldErrors.subjectCode)}
+                aria-describedby={fieldErrors.subjectCode ? 'curriculum-subject-error' : undefined}
               >
                 <option value="">
                   {availableSubjects.length === 0
@@ -310,31 +346,63 @@ export default function CurriculumManager() {
                   </option>
                 ))}
               </select>
+              {fieldErrors.subjectCode && (
+                <span id="curriculum-subject-error" role="alert" className="text-sm font-normal text-red-600">
+                  {fieldErrors.subjectCode}
+                </span>
+              )}
             </label>
 
             <label className={label}>
               Year level
-              <select className={field} value={year} onChange={(e) => setYear(e.target.value)} disabled={busy}>
+              <select
+                className={field + (fieldErrors.year ? ' border border-red-500' : '')}
+                value={year}
+                onChange={(e) => {
+                  setYear(e.target.value)
+                  setFieldErrors((current) => ({ ...current, year: '' }))
+                  setFormError('')
+                }}
+                disabled={busy}
+                aria-invalid={Boolean(fieldErrors.year)}
+                aria-describedby={fieldErrors.year ? 'curriculum-year-error' : undefined}
+              >
                 {Array.from({ length: maxYears }, (_, i) => i + 1).map((y) => (
                   <option key={y} value={y}>
                     Year {y}
                   </option>
                 ))}
               </select>
+              {fieldErrors.year && (
+                <span id="curriculum-year-error" role="alert" className="text-sm font-normal text-red-600">
+                  {fieldErrors.year}
+                </span>
+              )}
             </label>
 
             <label className={label}>
               Semester
               <select
-                className={field}
+                className={field + (fieldErrors.semester ? ' border border-red-500' : '')}
                 value={semester}
-                onChange={(e) => setSemester(e.target.value)}
+                onChange={(e) => {
+                  setSemester(e.target.value)
+                  setFieldErrors((current) => ({ ...current, semester: '' }))
+                  setFormError('')
+                }}
                 disabled={busy}
+                aria-invalid={Boolean(fieldErrors.semester)}
+                aria-describedby={fieldErrors.semester ? 'curriculum-semester-error' : undefined}
               >
                 <option value="1">1st semester</option>
                 <option value="2">2nd semester</option>
                 <option value="3">Summer</option>
               </select>
+              {fieldErrors.semester && (
+                <span id="curriculum-semester-error" role="alert" className="text-sm font-normal text-red-600">
+                  {fieldErrors.semester}
+                </span>
+              )}
             </label>
 
             <div className="sm:col-span-4">
@@ -465,9 +533,15 @@ export default function CurriculumManager() {
             <label className={label}>
               Year level
               <select
-                className={field}
+                className={field + (moveFieldErrors.year ? ' border border-red-500' : '')}
                 value={moveForm.year}
-                onChange={(e) => setMoveForm({ ...moveForm, year: e.target.value })}
+                onChange={(e) => {
+                  setMoveForm({ ...moveForm, year: e.target.value })
+                  setMoveFieldErrors((current) => ({ ...current, year: '' }))
+                  setMoveError('')
+                }}
+                aria-invalid={Boolean(moveFieldErrors.year)}
+                aria-describedby={moveFieldErrors.year ? 'move-year-error' : undefined}
               >
                 {Array.from({ length: maxYears }, (_, i) => i + 1).map((y) => (
                   <option key={y} value={y}>
@@ -475,18 +549,34 @@ export default function CurriculumManager() {
                   </option>
                 ))}
               </select>
+              {moveFieldErrors.year && (
+                <span id="move-year-error" role="alert" className="text-sm font-normal text-red-600">
+                  {moveFieldErrors.year}
+                </span>
+              )}
             </label>
             <label className={label}>
               Semester
               <select
-                className={field}
+                className={field + (moveFieldErrors.semester ? ' border border-red-500' : '')}
                 value={moveForm.semester}
-                onChange={(e) => setMoveForm({ ...moveForm, semester: e.target.value })}
+                onChange={(e) => {
+                  setMoveForm({ ...moveForm, semester: e.target.value })
+                  setMoveFieldErrors((current) => ({ ...current, semester: '' }))
+                  setMoveError('')
+                }}
+                aria-invalid={Boolean(moveFieldErrors.semester)}
+                aria-describedby={moveFieldErrors.semester ? 'move-semester-error' : undefined}
               >
                 <option value="1">1st semester</option>
                 <option value="2">2nd semester</option>
                 <option value="3">Summer</option>
               </select>
+              {moveFieldErrors.semester && (
+                <span id="move-semester-error" role="alert" className="text-sm font-normal text-red-600">
+                  {moveFieldErrors.semester}
+                </span>
+              )}
             </label>
           </form>
         </Drawer>

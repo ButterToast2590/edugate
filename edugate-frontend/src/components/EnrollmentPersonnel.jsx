@@ -18,9 +18,10 @@ function defaultDates(period) {
 }
 
 function checkDates({ startDate, endDate }) {
-  if (!startDate || !endDate) return 'Enter both the start and the end date.'
-  if (endDate < startDate) return 'The end date cannot be before the start date.'
-  if (endDate < today()) return 'The end date must be today or later.'
+  if (!startDate) return { field: 'startDate', error: 'Enter a start date.' }
+  if (!endDate) return { field: 'endDate', error: 'Enter an end date.' }
+  if (endDate < startDate) return { field: 'endDate', error: 'The end date cannot be before the start date.' }
+  if (endDate < today()) return { field: 'endDate', error: 'The end date must be today or later.' }
   return null
 }
 
@@ -45,7 +46,9 @@ export default function EnrollmentPersonnel() {
   const [editDrawer, setEditDrawer] = useState(null) // { person, initial: { startDate, endDate } }
   const [editDates, setEditDates] = useState({ startDate: '', endDate: '' })
   const [editError, setEditError] = useState('')
+  const [editFieldErrors, setEditFieldErrors] = useState({})
   const [assignError, setAssignError] = useState('')
+  const [assignFieldErrors, setAssignFieldErrors] = useState({})
   const [removeTarget, setRemoveTarget] = useState(null)
   const [busy, setBusy] = useState(false)
 
@@ -89,6 +92,7 @@ export default function EnrollmentPersonnel() {
     setEditDrawer(null)
     setEditError('')
     setAssignError('')
+    setAssignFieldErrors({})
     setSelected(new Set())
     setDates(defaultDates(periods.find((p) => p.id === periodId)))
     load(periodId)
@@ -114,7 +118,7 @@ export default function EnrollmentPersonnel() {
     }
     const problem = checkDates(dates)
     if (problem) {
-      setAssignError(problem)
+      setAssignFieldErrors((current) => ({ ...current, [problem.field]: problem.error }))
       return
     }
 
@@ -130,7 +134,11 @@ export default function EnrollmentPersonnel() {
     })
     setBusy(false)
     if (res.error) {
-      setAssignError(res.error)
+      if (['startDate', 'endDate'].includes(res.field)) {
+        setAssignFieldErrors((current) => ({ ...current, [res.field]: res.error }))
+      } else {
+        setAssignError(res.error)
+      }
       load()
       return
     }
@@ -144,12 +152,14 @@ export default function EnrollmentPersonnel() {
     const initial = { startDate: a.startDate, endDate: a.endDate }
     setEditDates(initial)
     setEditError('')
+    setEditFieldErrors({})
     setEditDrawer({ person: a, initial })
   }
 
   const closeEditDrawer = () => {
     setEditDrawer(null)
     setEditError('')
+    setEditFieldErrors({})
   }
 
   const editDirty =
@@ -163,7 +173,7 @@ export default function EnrollmentPersonnel() {
     setEditError('')
     const problem = checkDates(editDates)
     if (problem) {
-      setEditError(problem)
+      setEditFieldErrors((current) => ({ ...current, [problem.field]: problem.error }))
       return
     }
     setBusy(true)
@@ -173,7 +183,11 @@ export default function EnrollmentPersonnel() {
     })
     setBusy(false)
     if (res.error) {
-      setEditError(res.error)
+      if (['startDate', 'endDate'].includes(res.field)) {
+        setEditFieldErrors((current) => ({ ...current, [res.field]: res.error }))
+      } else {
+        setEditError(res.error)
+      }
       return
     }
     toast.success('Duty dates updated.')
@@ -376,23 +390,45 @@ export default function EnrollmentPersonnel() {
                     <label className={label}>
                       Duty starts
                       <input
-                        className={field}
+                        className={field + (assignFieldErrors.startDate ? ' border border-red-500' : '')}
                         type="date"
                         value={dates.startDate}
-                        onChange={(e) => setDates({ ...dates, startDate: e.target.value })}
+                        onChange={(e) => {
+                          setDates({ ...dates, startDate: e.target.value })
+                          setAssignFieldErrors((current) => ({ ...current, startDate: '' }))
+                          setAssignError('')
+                        }}
+                        aria-invalid={Boolean(assignFieldErrors.startDate)}
+                        aria-describedby={assignFieldErrors.startDate ? 'assign-start-error' : undefined}
                         required
                       />
+                      {assignFieldErrors.startDate && (
+                        <span id="assign-start-error" role="alert" className="text-sm font-normal text-red-600">
+                          {assignFieldErrors.startDate}
+                        </span>
+                      )}
                     </label>
                     <label className={label}>
                       Duty ends
                       <input
-                        className={field}
+                        className={field + (assignFieldErrors.endDate ? ' border border-red-500' : '')}
                         type="date"
                         min={today()}
                         value={dates.endDate}
-                        onChange={(e) => setDates({ ...dates, endDate: e.target.value })}
+                        onChange={(e) => {
+                          setDates({ ...dates, endDate: e.target.value })
+                          setAssignFieldErrors((current) => ({ ...current, endDate: '' }))
+                          setAssignError('')
+                        }}
+                        aria-invalid={Boolean(assignFieldErrors.endDate)}
+                        aria-describedby={assignFieldErrors.endDate ? 'assign-end-error' : undefined}
                         required
                       />
+                      {assignFieldErrors.endDate && (
+                        <span id="assign-end-error" role="alert" className="text-sm font-normal text-red-600">
+                          {assignFieldErrors.endDate}
+                        </span>
+                      )}
                     </label>
                     <div className="sm:col-span-2">
                       <button
@@ -450,23 +486,45 @@ export default function EnrollmentPersonnel() {
             <label className={label}>
               Duty starts
               <input
-                className={field}
+                className={field + (editFieldErrors.startDate ? ' border border-red-500' : '')}
                 type="date"
                 value={editDates.startDate}
-                onChange={(e) => setEditDates({ ...editDates, startDate: e.target.value })}
+                onChange={(e) => {
+                  setEditDates({ ...editDates, startDate: e.target.value })
+                  setEditFieldErrors((current) => ({ ...current, startDate: '' }))
+                  setEditError('')
+                }}
+                aria-invalid={Boolean(editFieldErrors.startDate)}
+                aria-describedby={editFieldErrors.startDate ? 'edit-start-error' : undefined}
                 required
               />
+              {editFieldErrors.startDate && (
+                <span id="edit-start-error" role="alert" className="text-sm font-normal text-red-600">
+                  {editFieldErrors.startDate}
+                </span>
+              )}
             </label>
             <label className={label}>
               Duty ends
               <input
-                className={field}
+                className={field + (editFieldErrors.endDate ? ' border border-red-500' : '')}
                 type="date"
                 min={today()}
                 value={editDates.endDate}
-                onChange={(e) => setEditDates({ ...editDates, endDate: e.target.value })}
+                onChange={(e) => {
+                  setEditDates({ ...editDates, endDate: e.target.value })
+                  setEditFieldErrors((current) => ({ ...current, endDate: '' }))
+                  setEditError('')
+                }}
+                aria-invalid={Boolean(editFieldErrors.endDate)}
+                aria-describedby={editFieldErrors.endDate ? 'edit-end-error' : undefined}
                 required
               />
+              {editFieldErrors.endDate && (
+                <span id="edit-end-error" role="alert" className="text-sm font-normal text-red-600">
+                  {editFieldErrors.endDate}
+                </span>
+              )}
             </label>
           </form>
         </Drawer>

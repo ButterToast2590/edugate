@@ -1,0 +1,14 @@
+{
+  "name": "edugate-shared",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Shared error replies and input checks for EduGate. No React and no database calls.",
+  "type": "commonjs",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "scripts": {
+    "check": "node self-check.js"
+  }
+}

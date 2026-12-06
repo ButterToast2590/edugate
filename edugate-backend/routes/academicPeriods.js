@@ -1,21 +1,9 @@
 const express = require('express')
 const { getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
+const { HttpError, sendError } = require('edugate-shared')
 
 const router = express.Router()
-
-class HttpError extends Error {
-  constructor(status, message) {
-    super(message)
-    this.status = status
-  }
-}
-
-function sendError(res, err, fallback) {
-  if (err instanceof HttpError) return res.status(err.status).json({ error: err.message })
-  console.error(err)
-  res.status(500).json({ error: fallback })
-}
 
 const PERIOD_ID = /^\d{4}-\d{4}-S[123]$/
 const MAX_WINDOW_MS = 366 * 24 * 60 * 60 * 1000
@@ -45,10 +33,10 @@ function readWindow(body) {
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
     throw new HttpError(400, 'Enrollment opening and closing date and time are required')
   }
-  if (end <= start) throw new HttpError(400, 'Closing time must be after the opening time')
-  if (end <= new Date()) throw new HttpError(400, 'The closing time must be in the future')
+  if (end <= start) throw new HttpError(400, 'Closing time must be after the opening time', 'enrollmentEnd')
+  if (end <= new Date()) throw new HttpError(400, 'The closing time must be in the future', 'enrollmentEnd')
   if (end - start > MAX_WINDOW_MS) {
-    throw new HttpError(400, 'Enrollment cannot stay open for more than a year')
+    throw new HttpError(400, 'Enrollment cannot stay open for more than a year', 'enrollmentEnd')
   }
   return { enrollmentStart: start.toISOString(), enrollmentEnd: end.toISOString() }
 }
@@ -62,7 +50,8 @@ function checkWindowFitsYear(win, firstYear) {
       400,
       'For academic year ' + firstYear + '-' + (firstYear + 1) +
         ', the enrollment dates must be between January 1, ' + (firstYear - 1) +
-        ' and December 31, ' + (firstYear + 1)
+        ' and December 31, ' + (firstYear + 1),
+      'enrollmentStart'
     )
   }
 }
@@ -77,8 +66,7 @@ router.get('/', requireRole('admin', 'faculty', 'cashier', 'student'), async (re
     periods.sort((a, b) => b.academicYear.localeCompare(a.academicYear) || b.semester - a.semester)
     res.json(periods)
   } catch (err) {
-    console.error(err)
-    res.status(500).json({ error: 'Could not load academic periods' })
+    sendError(res, err)
   }
 })
 
@@ -89,7 +77,7 @@ router.post('/', requireRole('admin'), async (req, res) => {
     const match = academicYear.match(/^(\d{4})-(\d{4})$/)
     const first = match ? Number(match[1]) : 0
     if (!match || Number(match[2]) !== first + 1) {
-      throw new HttpError(400, 'Academic year must look like 2026-2027')
+      throw new HttpError(400, 'Academic year must look like 2026-2027', 'academicYear')
     }
 
     // Only the current year's academic year can be created
@@ -97,13 +85,14 @@ router.post('/', requireRole('admin'), async (req, res) => {
     if (first !== thisYear) {
       throw new HttpError(
         400,
-        'Academic periods can only be created for the current year: ' + thisYear + '-' + (thisYear + 1)
+        'Academic periods can only be created for the current year: ' + thisYear + '-' + (thisYear + 1),
+        'academicYear'
       )
     }
 
     const { semester } = req.body
     if (![1, 2, 3].includes(semester)) {
-      throw new HttpError(400, 'Semester must be 1, 2 or 3 (summer)')
+      throw new HttpError(400, 'Semester must be 1, 2 or 3 (summer)', 'semester')
     }
     const win = readWindow(req.body)
     checkWindowFitsYear(win, first)
@@ -120,8 +109,8 @@ router.post('/', requireRole('admin'), async (req, res) => {
     })
     res.status(201).json({ ok: true })
   } catch (err) {
-    if (err.code === 6) return res.status(409).json({ error: id + ' already exists' })
-    sendError(res, err, 'Could not save the academic period')
+    if (err.code === 6) return sendError(res, new HttpError(409, id + ' already exists', 'academicYear'))
+    sendError(res, err)
   }
 })
 
@@ -150,7 +139,7 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
     await ref.update({ ...win, updatedAt: new Date() })
     res.json({ ok: true })
   } catch (err) {
-    sendError(res, err, 'Could not update the enrollment dates')
+    sendError(res, err)
   }
 })
 
@@ -176,7 +165,7 @@ router.patch('/:id/current', requireRole('admin'), async (req, res) => {
     })
     res.json({ ok: true })
   } catch (err) {
-    sendError(res, err, 'Could not change the current period')
+    sendError(res, err)
   }
 })
 
@@ -199,7 +188,7 @@ router.patch('/:id/override', requireRole('admin'), async (req, res) => {
     await ref.update({ override: mode })
     res.json({ ok: true })
   } catch (err) {
-    sendError(res, err, 'Could not change enrollment')
+    sendError(res, err)
   }
 })
 
@@ -230,7 +219,7 @@ router.delete('/:id', requireRole('admin'), async (req, res) => {
     })
     res.json({ ok: true })
   } catch (err) {
-    sendError(res, err, 'Could not delete the academic period')
+    sendError(res, err)
   }
 })
 

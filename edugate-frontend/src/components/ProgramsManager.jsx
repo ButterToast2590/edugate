@@ -3,9 +3,10 @@ import { apiFetch } from '../api'
 import ConfirmDialog from './ConfirmDialog'
 import Drawer from './Drawer'
 import { useToast } from './toastContext'
+import shared from 'edugate-shared'
 
 const emptyForm = { code: '', name: '', years: '4' }
-const cleanCode = (v) => v.toUpperCase().replace(/[^A-Z0-9-]/g, '')
+const { cleanCode, normalizeStatus } = shared
 
 export default function ProgramsManager() {
   const toast = useToast()
@@ -15,13 +16,14 @@ export default function ProgramsManager() {
   const [drawer, setDrawer] = useState(null) // { editing: program or null, initial: form values }
   const [form, setForm] = useState(emptyForm)
   const [formError, setFormError] = useState('')
+  const [fieldErrors, setFieldErrors] = useState({})
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState(null) // { kind: 'delete' | 'deactivate', item }
 
   async function load() {
     const data = await apiFetch('/api/programs')
     if (Array.isArray(data)) {
-      setPrograms(data)
+      setPrograms(data.map((program) => ({ ...program, status: normalizeStatus(program.status) })))
       setLoadError('')
     } else {
       setLoadError(data.error || 'Could not load courses')
@@ -39,6 +41,7 @@ export default function ProgramsManager() {
       : emptyForm
     setForm(initial)
     setFormError('')
+    setFieldErrors({})
     setDrawer({ editing: program, initial })
   }
 
@@ -53,6 +56,8 @@ export default function ProgramsManager() {
   const set = (key) => (e) => {
     const value = key === 'code' ? cleanCode(e.target.value) : e.target.value
     setForm({ ...form, [key]: value })
+    setFieldErrors((current) => ({ ...current, [key]: '' }))
+    setFormError('')
   }
 
   async function handleSubmit(e) {
@@ -67,7 +72,8 @@ export default function ProgramsManager() {
     })
     setBusy(false)
     if (data.error) {
-      setFormError(data.error)
+      if (data.field) setFieldErrors((current) => ({ ...current, [data.field]: data.error }))
+      else setFormError(data.error)
       return
     }
     toast.success(form.code + (editing ? ' updated.' : ' added.'))
@@ -111,6 +117,7 @@ export default function ProgramsManager() {
 
   const field =
     'w-full rounded-xl bg-surface px-4 py-3 outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60'
+  const fieldClass = (key) => field + (fieldErrors[key] ? ' border border-red-500 focus:ring-red-500' : '')
   const label = 'flex flex-col gap-1.5 text-sm font-medium'
   const link = 'text-ios-blue hover:underline disabled:opacity-50'
 
@@ -240,15 +247,22 @@ export default function ProgramsManager() {
             <label className={label}>
               Course code
               <input
-                className={field}
+                className={fieldClass('code')}
                 placeholder="e.g. BSIT"
                 value={form.code}
                 onChange={set('code')}
                 maxLength={12}
                 minLength={2}
                 disabled={drawer.editing !== null}
+                aria-invalid={Boolean(fieldErrors.code)}
+                aria-describedby={fieldErrors.code ? 'course-code-error' : undefined}
                 required
               />
+              {fieldErrors.code && (
+                <span id="course-code-error" role="alert" className="text-sm font-normal text-red-600">
+                  {fieldErrors.code}
+                </span>
+              )}
               {!drawer.editing && (
                 <span className="text-xs font-normal text-muted">
                   Cannot be changed after saving, so double-check it.
@@ -258,25 +272,43 @@ export default function ProgramsManager() {
             <label className={label}>
               Course name
               <input
-                className={field}
+                className={fieldClass('name')}
                 placeholder="e.g. Bachelor of Science in Information Technology"
                 value={form.name}
                 onChange={set('name')}
                 maxLength={100}
                 minLength={3}
                 autoFocus={drawer.editing !== null}
+                aria-invalid={Boolean(fieldErrors.name)}
+                aria-describedby={fieldErrors.name ? 'course-name-error' : undefined}
                 required
               />
+              {fieldErrors.name && (
+                <span id="course-name-error" role="alert" className="text-sm font-normal text-red-600">
+                  {fieldErrors.name}
+                </span>
+              )}
             </label>
             <label className={label}>
               Years to complete
-              <select className={field} value={form.years} onChange={set('years')}>
+              <select
+                className={fieldClass('years')}
+                value={form.years}
+                onChange={set('years')}
+                aria-invalid={Boolean(fieldErrors.years)}
+                aria-describedby={fieldErrors.years ? 'course-years-error' : undefined}
+              >
                 {[1, 2, 3, 4, 5, 6].map((y) => (
                   <option key={y} value={y}>
                     {y} {y === 1 ? 'year' : 'years'}
                   </option>
                 ))}
               </select>
+              {fieldErrors.years && (
+                <span id="course-years-error" role="alert" className="text-sm font-normal text-red-600">
+                  {fieldErrors.years}
+                </span>
+              )}
             </label>
           </form>
         </Drawer>

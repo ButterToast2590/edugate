@@ -1,6 +1,8 @@
 import { auth } from './firebase'
+import shared from 'edugate-shared'
 
 const TIMEOUT_MS = 10000
+const UNUNDERSTOOD = shared.MESSAGES.misunderstood
 
 // Stops waiting after a while, so one stuck step cannot leave a page on "Loading..." forever
 function withTimeout(promise, ms) {
@@ -56,6 +58,6 @@ export async function apiFetch(path, options = {}) {
   try {
     return await res.json()
   } catch {
-    return { error: 'Unexpected server response (' + res.status + '). Restart the backend and try again.' }
+    return { error: UNUNDERSTOOD }
   }
 }
