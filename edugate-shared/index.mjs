@@ -2,6 +2,7 @@ import shared from './index.js'
 
 export const normalizeStatus = shared.normalizeStatus
 export const normalizeCourseKey = shared.normalizeCourseKey
+export const normalizeOfferingBatchCode = shared.normalizeOfferingBatchCode
 export const normalizeCourseFamilyKey = shared.normalizeCourseFamilyKey
 export const courseCodesMatch = shared.courseCodesMatch
 export const findCourseRecordByCode = shared.findCourseRecordByCode

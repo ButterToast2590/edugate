@@ -1,0 +1,480 @@
+{
+  "sections": {
+    "BSIT-101": {
+      "CITE1004": {
+        "instructorUid": "ccdxoq5acofFWgbZxcWxmZmfXqu2",
+        "room": "ComLab1",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "07:00",
+            "endTime": "08:00",
+            "room": "ComLab1"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "CITE1003": {
+        "instructorUid": "ccdxoq5acofFWgbZxcWxmZmfXqu2",
+        "room": "ComLab1",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "08:00",
+            "endTime": "09:00",
+            "room": "ComLab1"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "GEDC1002": {
+        "instructorUid": "ccdxoq5acofFWgbZxcWxmZmfXqu2",
+        "room": "ComLab1",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "09:00",
+            "endTime": "10:00",
+            "room": "ComLab1"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "STIC1002": {
+        "instructorUid": "ccdxoq5acofFWgbZxcWxmZmfXqu2",
+        "room": "ComLab1",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "12:00",
+            "endTime": "13:00",
+            "room": "ComLab1"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "GEDC1016": {
+        "instructorUid": "ccdxoq5acofFWgbZxcWxmZmfXqu2",
+        "room": "ComLab10",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "13:00",
+            "endTime": "14:00",
+            "room": "ComLab10"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "NSTP1008": {
+        "instructorUid": "ccdxoq5acofFWgbZxcWxmZmfXqu2",
+        "room": "ComLab10",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "14:00",
+            "endTime": "15:00",
+            "room": "ComLab10"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "PHED1005": {
+        "instructorUid": "ccdxoq5acofFWgbZxcWxmZmfXqu2",
+        "room": "ComLab1",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "15:00",
+            "endTime": "16:00",
+            "room": "ComLab1"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "GEDC1041": {
+        "instructorUid": "ccdxoq5acofFWgbZxcWxmZmfXqu2",
+        "room": "ComLab1",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "16:00",
+            "endTime": "17:00",
+            "room": "ComLab1"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "GEDC1008": {
+        "instructorUid": "ccdxoq5acofFWgbZxcWxmZmfXqu2",
+        "room": "ComLab1",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "17:00",
+            "endTime": "18:00",
+            "room": "ComLab1"
+          }
+        ],
+        "status": "OPEN"
+      }
+    },
+    "BSIT-102": {
+      "CITE1004": {
+        "instructorUid": "f6bCQp3PG1bZ8CqZUbzh3XZgWs42",
+        "room": "ComLab10",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "07:00",
+            "endTime": "08:00",
+            "room": "ComLab10"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "CITE1003": {
+        "instructorUid": "f6bCQp3PG1bZ8CqZUbzh3XZgWs42",
+        "room": "ComLab11",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "08:00",
+            "endTime": "09:00",
+            "room": "ComLab11"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "GEDC1002": {
+        "instructorUid": "f6bCQp3PG1bZ8CqZUbzh3XZgWs42",
+        "room": "ComLab11",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "09:00",
+            "endTime": "10:00",
+            "room": "ComLab11"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "STIC1002": {
+        "instructorUid": "ccdxoq5acofFWgbZxcWxmZmfXqu2",
+        "room": "ComLab1",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "10:00",
+            "endTime": "11:00",
+            "room": "ComLab1"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "GEDC1016": {
+        "instructorUid": "f6bCQp3PG1bZ8CqZUbzh3XZgWs42",
+        "room": "ComLab11",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "13:00",
+            "endTime": "14:00",
+            "room": "ComLab11"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "NSTP1008": {
+        "instructorUid": "f6bCQp3PG1bZ8CqZUbzh3XZgWs42",
+        "room": "ComLab11",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "14:00",
+            "endTime": "15:00",
+            "room": "ComLab11"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "PHED1005": {
+        "instructorUid": "f6bCQp3PG1bZ8CqZUbzh3XZgWs42",
+        "room": "ComLab10",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "15:00",
+            "endTime": "16:00",
+            "room": "ComLab10"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "GEDC1041": {
+        "instructorUid": "f6bCQp3PG1bZ8CqZUbzh3XZgWs42",
+        "room": "ComLab10",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "16:00",
+            "endTime": "17:00",
+            "room": "ComLab10"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "GEDC1008": {
+        "instructorUid": "f6bCQp3PG1bZ8CqZUbzh3XZgWs42",
+        "room": "ComLab10",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "17:00",
+            "endTime": "18:00",
+            "room": "ComLab10"
+          }
+        ],
+        "status": "OPEN"
+      }
+    },
+    "BSIT-103": {
+      "CITE1004": {
+        "instructorUid": "ogOvUr2qu2YmuVC7IfFtxdj764K2",
+        "room": "ComLab11",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "07:00",
+            "endTime": "08:00",
+            "room": "ComLab11"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "CITE1003": {
+        "instructorUid": "ogOvUr2qu2YmuVC7IfFtxdj764K2",
+        "room": "ComLab12",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "08:00",
+            "endTime": "09:00",
+            "room": "ComLab12"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "GEDC1002": {
+        "instructorUid": "ogOvUr2qu2YmuVC7IfFtxdj764K2",
+        "room": "ComLab12",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "09:00",
+            "endTime": "10:00",
+            "room": "ComLab12"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "STIC1002": {
+        "instructorUid": "f6bCQp3PG1bZ8CqZUbzh3XZgWs42",
+        "room": "ComLab10",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "10:00",
+            "endTime": "11:00",
+            "room": "ComLab10"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "GEDC1016": {
+        "instructorUid": "ccdxoq5acofFWgbZxcWxmZmfXqu2",
+        "room": "ComLab1",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "11:00",
+            "endTime": "12:00",
+            "room": "ComLab1"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "NSTP1008": {
+        "instructorUid": "f6bCQp3PG1bZ8CqZUbzh3XZgWs42",
+        "room": "ComLab10",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "12:00",
+            "endTime": "13:00",
+            "room": "ComLab10"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "PHED1005": {
+        "instructorUid": "ogOvUr2qu2YmuVC7IfFtxdj764K2",
+        "room": "ComLab12",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "13:00",
+            "endTime": "14:00",
+            "room": "ComLab12"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "GEDC1041": {
+        "instructorUid": "ogOvUr2qu2YmuVC7IfFtxdj764K2",
+        "room": "ComLab12",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "14:00",
+            "endTime": "15:00",
+            "room": "ComLab12"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "GEDC1008": {
+        "instructorUid": "ogOvUr2qu2YmuVC7IfFtxdj764K2",
+        "room": "ComLab11",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "15:00",
+            "endTime": "16:00",
+            "room": "ComLab11"
+          }
+        ],
+        "status": "OPEN"
+      }
+    },
+    "BSIT-104": {
+      "CITE1004": {
+        "instructorUid": "ogOvUr2qu2YmuVC7IfFtxdj764K2",
+        "room": "ComLab11",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "10:00",
+            "endTime": "11:00",
+            "room": "ComLab11"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "CITE1003": {
+        "instructorUid": "f6bCQp3PG1bZ8CqZUbzh3XZgWs42",
+        "room": "ComLab10",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "11:00",
+            "endTime": "12:00",
+            "room": "ComLab10"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "GEDC1002": {
+        "instructorUid": "ogOvUr2qu2YmuVC7IfFtxdj764K2",
+        "room": "ComLab11",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "12:00",
+            "endTime": "13:00",
+            "room": "ComLab11"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "STIC1002": {
+        "instructorUid": "ogOvUr2qu2YmuVC7IfFtxdj764K2",
+        "room": "ComLab11",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "16:00",
+            "endTime": "17:00",
+            "room": "ComLab11"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "GEDC1016": {
+        "instructorUid": "ogOvUr2qu2YmuVC7IfFtxdj764K2",
+        "room": "ComLab11",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "17:00",
+            "endTime": "18:00",
+            "room": "ComLab11"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "NSTP1008": {
+        "instructorUid": "ccdxoq5acofFWgbZxcWxmZmfXqu2",
+        "room": "ComLab1",
+        "scheduleSlots": [
+          {
+            "day": "Monday",
+            "startTime": "18:00",
+            "endTime": "19:00",
+            "room": "ComLab1"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "PHED1005": {
+        "instructorUid": "ccdxoq5acofFWgbZxcWxmZmfXqu2",
+        "room": "ComLab1",
+        "scheduleSlots": [
+          {
+            "day": "Tuesday",
+            "startTime": "07:00",
+            "endTime": "08:00",
+            "room": "ComLab1"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "GEDC1041": {
+        "instructorUid": "ccdxoq5acofFWgbZxcWxmZmfXqu2",
+        "room": "ComLab1",
+        "scheduleSlots": [
+          {
+            "day": "Tuesday",
+            "startTime": "08:00",
+            "endTime": "09:00",
+            "room": "ComLab1"
+          }
+        ],
+        "status": "OPEN"
+      },
+      "GEDC1008": {
+        "instructorUid": "ccdxoq5acofFWgbZxcWxmZmfXqu2",
+        "room": "ComLab1",
+        "scheduleSlots": [
+          {
+            "day": "Tuesday",
+            "startTime": "09:00",
+            "endTime": "10:00",
+            "room": "ComLab1"
+          }
+        ],
+        "status": "OPEN"
+      }
+    }
+  }
+}

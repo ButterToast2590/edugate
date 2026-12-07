@@ -5,6 +5,7 @@ import Drawer from './Drawer'
 import { useToast } from './toastContext'
 import shared, {
   filterAndGroupOfferings,
+  normalizeOfferingBatchCode,
   normalizeScheduleDay,
   readScheduleSlots,
   SCHEDULE_DAYS,
@@ -249,7 +250,7 @@ export default function OfferingsManager() {
     const initial = offering
       ? {
           subjectCode: offering.subjectCode,
-          section: offering.section || offering.batchCode || offering.sectionCode || '',
+          section: normalizeOfferingBatchCode(offering),
           instructor: selectedFaculty
             ? facultyDisplayName(selectedFaculty)
             : offering.instructor || '',
@@ -407,6 +408,7 @@ export default function OfferingsManager() {
       section: form.section,
       ...instructorSelection,
       batchCode: form.section,
+      sectionCode: form.section,
       maxSlots: Number(form.maxSlots),
       scheduleSlots,
     }
@@ -472,12 +474,18 @@ export default function OfferingsManager() {
   const groupedSections = useMemo(() => {
     const groups = new Map()
     filteredOfferings.forEach((offering) => {
-      const section = String(offering.section || offering.batchCode || 'Unassigned').trim()
-      const key = section.toUpperCase()
-      if (!groups.has(key)) groups.set(key, { section, offerings: [], totalUnits: 0 })
+      const section = normalizeOfferingBatchCode(offering) || 'Unassigned'
+      const key = section
+      if (!groups.has(key)) {
+        groups.set(key, { section, offerings: [], totalUnits: 0, unitsUnavailable: [] })
+      }
       const group = groups.get(key)
       group.offerings.push(offering)
-      group.totalUnits += Number(offering.units) || 0
+      if (offering.unitsAvailable === false) {
+        group.unitsUnavailable.push(offering.subjectCode)
+      } else {
+        group.totalUnits += Number(offering.units) || 0
+      }
     })
     return [...groups.values()].sort((left, right) => left.section.localeCompare(right.section))
   }, [filteredOfferings])
@@ -531,9 +539,11 @@ export default function OfferingsManager() {
                 >
                   <td className="px-4 py-3">
                     <span className="font-semibold">{offering.subjectCode}</span> — {offering.subjectTitle}{' '}
-                    <span className="text-xs text-muted">({offering.units}u)</span>
+                    <span className="text-xs text-muted">
+                      {offering.unitsAvailable === false ? '(units unavailable)' : `(${offering.units}u)`}
+                    </span>
                   </td>
-                  <td className="font-medium">{offering.section || offering.batchCode || '—'}</td>
+                  <td className="font-medium">{normalizeOfferingBatchCode(offering) || '—'}</td>
                   <td className="text-xs">
                     {scheduleSlots.length > 0 ? (
                       <div className="space-y-1">
@@ -715,7 +725,10 @@ export default function OfferingsManager() {
                 <h3 className="text-base font-semibold">Section / Batch: {sectionGroup.section}</h3>
                 <span className="text-sm text-muted">
                   {sectionGroup.offerings.length} {sectionGroup.offerings.length === 1 ? 'subject' : 'subjects'}
-                  {' · '}{sectionGroup.totalUnits} total units
+                  {' · '}
+                  {sectionGroup.unitsUnavailable.length > 0
+                    ? `unit total unavailable (${sectionGroup.unitsUnavailable.length} catalog values missing)`
+                    : `${sectionGroup.totalUnits} total units`}
                 </span>
               </div>
               <div className="mt-4">{renderOfferingTable(sectionGroup.offerings)}</div>

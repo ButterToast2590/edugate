@@ -5,8 +5,15 @@ import { apiFetch } from '../api'
 import { auth } from '../firebase'
 import ConfirmDialog from '../components/ConfirmDialog'
 import FreshmanPhaseOne from '../components/FreshmanPhaseOne'
+import SignOutButton from '../components/SignOutButton'
 import { useToast } from '../components/toastContext'
-import { findStudentScheduleConflict } from 'edugate-shared'
+import { filterBatchGroups, summarizeBatchSchedule } from '../lib/offerings'
+import { getRegularEnrollmentStepState } from '../lib/studentProgress'
+import {
+  findStudentScheduleConflict,
+  normalizeCourseKey,
+  normalizeOfferingBatchCode,
+} from 'edugate-shared'
 
 export const QUICK_SCORES = [95, 90, 85, 80, 75]
 
@@ -71,6 +78,28 @@ function conflictsWithScheduleFit(offering, excludeSaturday, excludeSevenAm) {
   })
 }
 
+function scheduleRows(offering) {
+  const slots = Array.isArray(offering.scheduleSlots) ? offering.scheduleSlots : []
+  if (slots.length === 0) {
+    return [{
+      key: 'legacy',
+      label: offering.schedule || 'To be announced',
+    }]
+  }
+  return slots.map((slot, index) => ({
+    key: `${slot.day}-${slot.startTime}-${index}`,
+    label: `${slot.day} ${slot.startTime}–${slot.endTime}`,
+  }))
+}
+
+function offeringRoomLabel(offering) {
+  const slotRooms = Array.isArray(offering.scheduleSlots)
+    ? offering.scheduleSlots.map((slot) => String(slot?.room ?? '').trim()).filter(Boolean)
+    : []
+  const rooms = [...new Set(slotRooms)]
+  return rooms.join(', ') || offering.room || 'To be announced'
+}
+
 export default function StudentDashboard() {
   const location = useLocation()
   const toastCtx = useToast()
@@ -85,6 +114,7 @@ export default function StudentDashboard() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [tab, setTab] = useState('enroll')
+  const [regularStepOneContinued, setRegularStepOneContinued] = useState(false)
   const [offeringScope, setOfferingScope] = useState('')
   const [selectedIds, setSelectedIds] = useState([])
   const [submitting, setSubmitting] = useState(false)
@@ -92,10 +122,14 @@ export default function StudentDashboard() {
   const [verificationCooldown, setVerificationCooldown] = useState(0)
   const [verificationCheckMessage, setVerificationCheckMessage] = useState('')
   const verificationCheckInProgress = useRef(false)
+  const initialTabInitialized = useRef(false)
   const [droppingId, setDroppingId] = useState('')
   const [confirmDrop, setConfirmDrop] = useState(null)
   const [confirmNotTaken, setConfirmNotTaken] = useState(null)
   const [selectedBatchCode, setSelectedBatchCode] = useState('')
+  const [batchStartPreference, setBatchStartPreference] = useState('all')
+  const [batchSaturdayPreference, setBatchSaturdayPreference] = useState('all')
+  const [showBatchComparison, setShowBatchComparison] = useState(false)
   const [excludeSaturday, setExcludeSaturday] = useState(false)
   const [excludeSevenAm, setExcludeSevenAm] = useState(false)
   const [paymentAssessment, setPaymentAssessment] = useState(null)
@@ -117,6 +151,14 @@ export default function StudentDashboard() {
       const res = await apiFetch('/api/students/me')
       if (res.error) throw new Error(res.error)
       setData(res)
+      if (!initialTabInitialized.current) {
+        const isRegular = String(res.profile?.studentType || '').toUpperCase() === 'REGULAR'
+        const hasSubmittedEnrollment = (res.currentEnrollments || []).some(
+          (enrollment) => String(enrollment.status || '').toUpperCase() !== 'DROPPED'
+        )
+        setTab(isRegular && !hasSubmittedEnrollment ? 'checklist' : 'enroll')
+        initialTabInitialized.current = true
+      }
       setPaymentAssessment(res.paymentAssessment || null)
       setPaymentPlanKey(res.paymentAssessment?.selectedPlan?.id || '')
       if (res.currentPeriod?.periodKey && !res.cashierConfirmation) {
@@ -359,6 +401,31 @@ export default function StudentDashboard() {
     () => (data?.currentEnrollments || []).filter((enrollment) => enrollment.status === 'REJECTED'),
     [data]
   )
+  const submittedEnrollments = useMemo(
+    () => (data?.currentEnrollments || []).filter((enrollment) => enrollment.status !== 'DROPPED'),
+    [data]
+  )
+  const submittedSchedule = useMemo(
+    () =>
+      submittedEnrollments
+        .map((enrollment) => {
+          const offering = (data?.offerings || []).find(
+            (item) => item.id === enrollment.offeringId
+          )
+          return {
+            ...offering,
+            ...enrollment,
+            scheduleSlots: Array.isArray(enrollment.scheduleSlots)
+              ? enrollment.scheduleSlots
+              : offering?.scheduleSlots || [],
+            schedule: enrollment.schedule || offering?.schedule || '',
+            room: enrollment.room || offering?.room || '',
+            instructor: enrollment.instructor || offering?.instructor || '',
+          }
+        })
+        .sort((a, b) => String(a.subjectCode || '').localeCompare(String(b.subjectCode || ''))),
+    [data, submittedEnrollments]
+  )
 
   const totalUnits = useMemo(
     () => activeEnrollments.reduce((sum, e) => sum + Number(e.units || 0), 0),
@@ -371,44 +438,50 @@ export default function StudentDashboard() {
   const checklistGatePending =
     data?.profile?.checklistComplete === false ||
     data?.profile?.checklistGradeReviewPending === true
-  const requiredBatchSubjects = (data?.curriculum || []).filter(
-    (item) =>
-      Number(item.semester) === Number(data?.currentPeriod?.semester) &&
-      Number(item.year) === Number(data?.profile?.yearLevel) &&
-      !['PASSED', 'ENROLLED'].includes(item.status)
-  )
-  const requiredBatchCodes = requiredBatchSubjects.map((item) =>
-    String(item.subjectCode || '').toUpperCase()
-  )
+  const requiredBatchSubjects = data?.batchCurriculum || []
+  const requiredBatchCodes = requiredBatchSubjects
+    .map((item) => normalizeCourseKey(item.subjectCode))
+    .filter(Boolean)
   const existingActiveBatchCodes = new Set(
-    activeEnrollments.map((enrollment) => String(enrollment.batchCode || '').trim().toUpperCase()).filter(Boolean)
+      activeEnrollments.map(normalizeOfferingBatchCode).filter(Boolean)
   )
   const activeOfferings = activeEnrollments
     .map((enrollment) => (data?.offerings || []).find((offering) => offering.id === enrollment.offeringId))
     .filter(Boolean)
   const batchGroups = [...new Set(
-    (data?.offerings || []).map((offering) => String(offering.batchCode || '').trim().toUpperCase()).filter(Boolean)
+    (data?.offerings || []).map(normalizeOfferingBatchCode).filter(Boolean)
   )].map((batchCode) => {
     const allOfferings = (data?.offerings || []).filter(
-      (offering) => String(offering.batchCode || '').trim().toUpperCase() === batchCode
+      (offering) => normalizeOfferingBatchCode(offering) === batchCode
     )
     const offerings = allOfferings.filter((offering) =>
-      requiredBatchCodes.includes(String(offering.subjectCode || '').toUpperCase())
+      requiredBatchCodes.includes(normalizeCourseKey(offering.subjectCode))
     )
     const subjectCounts = new Map()
     allOfferings.forEach((offering) => {
-      const subjectCode = String(offering.subjectCode || '').toUpperCase()
+      const subjectCode = normalizeCourseKey(offering.subjectCode)
+      if (!subjectCode) return
       subjectCounts.set(subjectCode, (subjectCounts.get(subjectCode) || 0) + 1)
     })
+    const missingSubjectCodes = requiredBatchCodes.filter((subjectCode) => !subjectCounts.has(subjectCode))
+    const duplicateSubjectCodes = requiredBatchCodes.filter(
+      (subjectCode) => subjectCounts.get(subjectCode) > 1
+    )
+    const missingUnitCodes = requiredBatchSubjects
+      .filter((subject) => subject.unitsAvailable === false)
+      .map((subject) => subject.subjectCode)
     const complete =
       requiredBatchCodes.length > 0 &&
+      missingSubjectCodes.length === 0 &&
+      duplicateSubjectCodes.length === 0 &&
+      missingUnitCodes.length === 0 &&
       existingActiveBatchCodes.size <= 1 &&
       (existingActiveBatchCodes.size === 0 || existingActiveBatchCodes.has(batchCode)) &&
       requiredBatchCodes.every(
         (subjectCode) =>
-          offerings.some((offering) => String(offering.subjectCode || '').toUpperCase() === subjectCode) &&
+          offerings.some((offering) => normalizeCourseKey(offering.subjectCode) === subjectCode) &&
           subjectCounts.get(subjectCode) === 1 &&
-          allOfferings.find((offering) => String(offering.subjectCode || '').toUpperCase() === subjectCode)
+          allOfferings.find((offering) => normalizeCourseKey(offering.subjectCode) === subjectCode)
             ?.eligibility === 'ELIGIBLE'
       )
     const scheduleConflict = offerings.some((offering) =>
@@ -424,8 +497,29 @@ export default function StudentDashboard() {
       (total, subject) => total + Number(subject.units || 0),
       0
     )
-    return { batchCode, offerings, complete: complete && !scheduleConflict, units }
+    return {
+      batchCode,
+      offerings,
+      missingSubjectCodes,
+      duplicateSubjectCodes,
+      missingUnitCodes,
+      scheduleConflict,
+      ...summarizeBatchSchedule(offerings),
+      complete: complete && !scheduleConflict,
+      units,
+    }
   })
+  const filteredBatchGroups = filterBatchGroups(
+    batchGroups,
+    batchStartPreference,
+    batchSaturdayPreference
+  )
+  const filteredBatchGroupsMissingSubjects = filteredBatchGroups.filter(
+    (group) => group.missingSubjectCodes.length > 0
+  )
+  const selectableBatchGroups = filteredBatchGroups.filter(
+    (group) => group.complete && totalUnits + group.units <= 27
+  )
   const selectedBatchGroup = batchGroups.find((group) => group.batchCode === selectedBatchCode) || null
   const selectedOfferings = (data?.offerings || []).filter((offering) =>
     selectedIds.includes(offering.id)
@@ -669,15 +763,19 @@ export default function StudentDashboard() {
   if (loading) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-slate-100 via-sky-50/70 to-indigo-50/60 p-6 text-sm text-slate-600">
-        Loading student portal...
+        <div className="mx-auto flex max-w-6xl justify-end">
+          <SignOutButton />
+        </div>
+        <p className="mx-auto mt-4 max-w-6xl">Loading student portal...</p>
       </div>
     )
   }
   if (error) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-slate-100 via-sky-50/70 to-indigo-50/60 p-6">
-        <div className="mx-auto max-w-6xl rounded-3xl border border-white/80 bg-white/75 p-4 text-sm text-slate-800 shadow-sm backdrop-blur-xl">
-          {error}
+        <div className="mx-auto flex max-w-6xl items-start justify-between gap-4 rounded-3xl border border-white/80 bg-white/75 p-4 text-sm text-slate-800 shadow-sm backdrop-blur-xl">
+          <p>{error}</p>
+          <SignOutButton />
         </div>
       </div>
     )
@@ -698,6 +796,64 @@ export default function StudentDashboard() {
     isApplicantOnboarding &&
     isTransferApplicant &&
     profile.documentSubmissionStatus === 'RECEIVED'
+  const isIncomingFreshman =
+    String(profile.admitType || '').toUpperCase() === 'NEW_ENROLLEE' ||
+    (profile.isNewApplicant &&
+      String(profile.enrollmentType || '').toUpperCase() === 'NEW' &&
+      String(profile.applicantType || '').toUpperCase() === 'FRESHMAN')
+  const isRegularGuidedFlow = isRegularScheduling && !isApplicantOnboarding
+  const isOfficiallyEnrolled = data.enrollmentStatus === 'OFFICIALLY_ENROLLED'
+  const regularStepState = getRegularEnrollmentStepState(
+    data.currentEnrollments,
+    data.cashierConfirmation,
+    isOfficiallyEnrolled,
+    regularStepOneContinued
+  )
+  const stepTwoLocked = isRegularGuidedFlow && !regularStepState.step2Unlocked
+  const stepThreeLocked = isRegularGuidedFlow && !regularStepState.step3Unlocked
+  const stepFourLocked = isRegularGuidedFlow && !regularStepState.step4Unlocked
+  const showIncomingFreshmanCurriculum =
+    isIncomingFreshman &&
+    !regularStepState.hasSubmittedEnrollment &&
+    !isOfficiallyEnrolled
+  const nextStepHint = !regularStepState.step2Unlocked
+    ? 'Complete Step 1 and click Next to unlock class enrollment.'
+    : !regularStepState.step3Unlocked
+      ? 'Submit your class schedule to unlock My enrollment.'
+      : !regularStepState.step4Unlocked
+        ? 'The payment plan unlocks after School Personnel approves your submitted classes.'
+        : ''
+  const submittedBatchCodes = [
+    ...new Set(submittedSchedule.map(normalizeOfferingBatchCode).filter(Boolean)),
+  ]
+  const studentTabs = isRegularGuidedFlow
+    ? [
+        { id: 'checklist', label: 'Step 1 · Curriculum checklist' },
+        {
+          id: 'enroll',
+          label: 'Step 2 · Enroll in classes',
+          locked: stepTwoLocked,
+          lockHint: 'Complete Step 1 and click Next to unlock.',
+        },
+        {
+          id: 'enrollment',
+          label: `Step 3 · My enrollment (${submittedEnrollments.length})`,
+          locked: stepThreeLocked,
+          lockHint: 'Submit a class schedule to unlock.',
+        },
+        {
+          id: 'payment',
+          label: 'Step 4 · Payment plan',
+          locked: stepFourLocked,
+          lockHint: 'Payment plan unlocks after School Personnel approves your submitted classes.',
+        },
+      ]
+    : [
+        { id: 'enroll', label: 'Enroll in classes' },
+        { id: 'enrollment', label: `My enrollment (${activeEnrollments.length})` },
+        { id: 'checklist', label: 'Curriculum checklist' },
+        { id: 'payment', label: 'Payment plan' },
+      ]
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-100 via-sky-50/70 to-indigo-50/60">
@@ -724,11 +880,16 @@ export default function StudentDashboard() {
               )}
             </div>
 
-            {profile.email && (
-              <div className="rounded-2xl border border-white/80 bg-white/60 px-3.5 py-2 text-xs text-slate-600 backdrop-blur-md">
-                {profile.email}
-              </div>
-            )}
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {profile.email && (
+                <div className="rounded-2xl border border-white/80 bg-white/60 px-3.5 py-2 text-xs text-slate-600 backdrop-blur-md">
+                  {profile.email}
+                </div>
+              )}
+              <SignOutButton
+                className="flex flex-col items-end"
+              />
+            </div>
           </div>
 
           {!profile.emailVerified && (
@@ -864,58 +1025,47 @@ export default function StudentDashboard() {
               <>
                 <div className="flex flex-wrap gap-2">
                   {!isApplicantOnboarding && (
-                    <button
-                      type="button"
-                      onClick={() => setTab('enroll')}
-                      className={`rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
-                        tab === 'enroll'
-                          ? 'bg-slate-900 text-white shadow-sm'
-                          : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
-                      }`}
-                    >
-                      Enroll in classes
-                    </button>
+                    studentTabs.map((studentTab) => (
+                      <button
+                        key={studentTab.id}
+                        type="button"
+                        onClick={() => setTab(studentTab.id)}
+                        disabled={studentTab.locked}
+                        title={studentTab.locked ? studentTab.lockHint : undefined}
+                        aria-disabled={studentTab.locked || undefined}
+                        className={`rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
+                          tab === studentTab.id
+                            ? 'bg-slate-900 text-white shadow-sm'
+                            : studentTab.locked
+                              ? 'cursor-not-allowed border border-slate-200 bg-slate-100/70 text-slate-400'
+                              : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
+                        }`}
+                      >
+                        {studentTab.label}
+                      </button>
+                    ))
                   )}
-                  {!isApplicantOnboarding && (
+                  {applicantChecklistAvailable && (
                     <button
                       type="button"
-                      onClick={() => setTab('enrollment')}
+                      onClick={() => setTab('checklist')}
                       className={`rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
-                        tab === 'enrollment'
+                        tab === 'checklist'
                           ? 'bg-slate-900 text-white shadow-sm'
                           : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
                       }`}
                     >
-                      My enrollment ({activeEnrollments.length})
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setTab('checklist')}
-                    className={`rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
-                      tab === 'checklist' || applicantChecklistAvailable
-                        ? 'bg-slate-900 text-white shadow-sm'
-                        : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
-                    }`}
-                  >
-                    {applicantChecklistAvailable ? 'Prior-term checklist' : 'Curriculum checklist'}
-                  </button>
-                  {!isApplicantOnboarding && (
-                    <button
-                      type="button"
-                      onClick={() => setTab('payment')}
-                      className={`rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
-                        tab === 'payment'
-                          ? 'bg-slate-900 text-white shadow-sm'
-                          : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
-                      }`}
-                    >
-                      Payment plan
+                      Prior-term checklist
                     </button>
                   )}
                 </div>
+                {isRegularGuidedFlow && nextStepHint && (
+                  <p role="status" className="mt-3 rounded-xl border border-slate-200 bg-white/70 px-3.5 py-2.5 text-xs text-slate-600">
+                    {nextStepHint}
+                  </p>
+                )}
 
-            {!isApplicantOnboarding && tab === 'enroll' && (
+            {!isApplicantOnboarding && tab === 'enroll' && !stepTwoLocked && (
               <form onSubmit={handleEnrollSubmit} className="space-y-4">
                 <div className="rounded-[24px] border border-white/85 bg-white/75 p-4 shadow-[0_10px_30px_rgba(15,23,42,0.05)] backdrop-blur-2xl">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -987,6 +1137,43 @@ export default function StudentDashboard() {
 
                   {isRegularScheduling ? (
                     <div className="mt-4">
+                      <div className="mb-4 grid gap-3 sm:grid-cols-2">
+                        <label className="flex flex-col gap-1.5 text-sm font-medium text-slate-800">
+                          Time preference
+                          <select
+                            value={batchStartPreference}
+                            disabled={submitting || classificationPending}
+                            onChange={(event) => {
+                              setBatchStartPreference(event.target.value)
+                              setSelectedBatchCode('')
+                            }}
+                            className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60"
+                          >
+                            <option value="all">All schedules</option>
+                            <option value="morning">Early / Morning start (before 12:00 PM)</option>
+                            <option value="afternoon">Afternoon start (12:00 PM or later)</option>
+                          </select>
+                        </label>
+                        <label className="flex flex-col gap-1.5 text-sm font-medium text-slate-800">
+                          Saturday classes
+                          <select
+                            value={batchSaturdayPreference}
+                            disabled={submitting || classificationPending}
+                            onChange={(event) => {
+                              setBatchSaturdayPreference(event.target.value)
+                              setSelectedBatchCode('')
+                            }}
+                            className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60"
+                          >
+                            <option value="all">All</option>
+                            <option value="without-saturday">No Saturday classes</option>
+                            <option value="with-saturday">Has Saturday classes</option>
+                          </select>
+                        </label>
+                      </div>
+                      <p className="mb-3 text-xs text-slate-500">
+                        Time preferences use each batch’s earliest structured class start. Batches without structured times do not match morning or afternoon filters; Saturday status is derived from schedule slots.
+                      </p>
                       <label className="flex max-w-md flex-col gap-1.5 text-sm font-medium text-slate-800">
                         Available batch
                         <select
@@ -999,14 +1186,24 @@ export default function StudentDashboard() {
                           className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60"
                         >
                           <option value="">Choose a complete batch</option>
-                          {batchGroups.map((group) => (
+                          {filteredBatchGroups.map((group) => (
                             <option
                               key={group.batchCode}
                               value={group.batchCode}
                               disabled={!group.complete || totalUnits + group.units > 27}
                             >
                               Batch {group.batchCode}
-                              {!group.complete ? ' — incomplete or conflicting schedule' : ''}
+                              {' · '}{group.earliestStartLabel}
+                              {' · '}{group.hasSaturday ? 'Saturday classes' : 'No Saturday'}
+                              {group.missingSubjectCodes.length > 0
+                                ? ` — missing: ${group.missingSubjectCodes.join(', ')}`
+                                : group.duplicateSubjectCodes.length > 0
+                                  ? ` — duplicate subjects: ${group.duplicateSubjectCodes.join(', ')}`
+                                  : group.scheduleConflict
+                                    ? ' — schedule conflict'
+                                    : !group.complete
+                                      ? ' — one or more subjects are unavailable'
+                                      : ''}
                               {group.complete && totalUnits + group.units > 27 ? ' — exceeds 27-unit limit' : ''}
                             </option>
                           ))}
@@ -1019,48 +1216,202 @@ export default function StudentDashboard() {
                       )}
                       {requiredBatchCodes.length === 0 ? (
                         <p role="status" className="mt-3 rounded-xl bg-slate-100 px-3.5 py-2.5 text-sm text-slate-700">
-                          There are no remaining batch subjects to submit for this term.
+                          {!currentPeriod
+                            ? 'An active academic period is not available. Contact the Registrar.'
+                            : !data.profile.curriculumAvailable
+                              ? 'Your program curriculum is unavailable. Contact the Registrar.'
+                              : !data.hasBatchCurriculumPlacements
+                                ? `No Year ${profile.yearLevel}, Term ${currentPeriod.semester} subjects are configured in your curriculum. Contact the Registrar.`
+                                : 'There are no remaining batch subjects to submit for this term.'}
                         </p>
                       ) : batchGroups.length === 0 ? (
                         <p role="status" className="mt-3 rounded-xl bg-amber-50 px-3.5 py-2.5 text-sm text-amber-800">
-                          No batch-coded schedules are available. Contact the Registrar to assign batch codes to this term&apos;s offerings.
+                          {(data.offerings || []).length > 0
+                            ? 'Current-term offerings were returned, but none have a usable section or batch identifier. Contact the Registrar.'
+                            : Number(data.periodOfferingCount || 0) > 0
+                              ? `${data.periodOfferingCount} offerings exist for this period, but none match your program, year, and semester. Contact the Registrar to check subject codes and curriculum placements.`
+                              : 'No offerings are configured for this active academic period. Contact the Registrar.'}
                         </p>
-                      ) : !batchGroups.some((group) => group.complete) ? (
-                        <p role="status" className="mt-3 rounded-xl bg-amber-50 px-3.5 py-2.5 text-sm text-amber-800">
-                          No complete, conflict-free batch is available for your remaining subjects. Contact the Registrar for help.
+                      ) : filteredBatchGroups.length === 0 ? (
+                        <p role="status" className="mt-3 rounded-xl bg-slate-100 px-3.5 py-2.5 text-sm text-slate-700">
+                          No batches match these schedule filters. Adjust the time or Saturday preference to see more sections.
                         </p>
-                      ) : null}
-                      {selectedBatchGroup && (
-                        <div className="mt-4 overflow-x-auto rounded-2xl border border-slate-200 bg-white/75">
-                          <table className="w-full text-left text-sm">
-                            <thead className="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                              <tr>
-                                <th className="p-3">Subject</th>
-                                <th className="p-3">Section</th>
-                                <th className="p-3">Schedule</th>
-                                <th className="p-3">Units</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-200/70">
-                              {selectedBatchGroup.offerings.map((offering) => (
-                                <tr key={offering.id}>
-                                  <td className="p-3">
-                                    <div className="font-semibold text-slate-900">{offering.subjectCode}</div>
-                                    <div className="text-xs text-slate-600">{offering.subjectTitle}</div>
-                                  </td>
-                                  <td className="p-3">{offering.section}</td>
-                                  <td className="p-3">
-                                    {offering.scheduleSlots?.length
-                                      ? offering.scheduleSlots.map((slot) =>
-                                          `${slot.day} ${slot.startTime}–${slot.endTime}`
-                                        ).join(' · ')
-                                      : offering.schedule || 'To be announced'}
-                                  </td>
-                                  <td className="p-3">{offering.units}</td>
-                                </tr>
+                      ) : selectableBatchGroups.length === 0 ? (
+                        <div role="status" className="mt-3 space-y-2 rounded-xl bg-amber-50 px-3.5 py-2.5 text-sm text-amber-800">
+                          <p>No complete batch can be selected. Review the blockers below or contact the Registrar.</p>
+                          {filteredBatchGroupsMissingSubjects.length > 0 && (
+                            <ul className="list-disc space-y-1 pl-5">
+                              {filteredBatchGroupsMissingSubjects.map((group) => (
+                                <li key={group.batchCode}>
+                                  Batch {group.batchCode} is missing curriculum subjects:{' '}
+                                  {group.missingSubjectCodes.join(', ')}.
+                                </li>
                               ))}
-                            </tbody>
-                          </table>
+                            </ul>
+                          )}
+                          {filteredBatchGroups.some((group) => group.missingUnitCodes.length > 0) && (
+                            <p>
+                              Catalog unit values are unavailable for:{' '}
+                              {[...new Set(filteredBatchGroups.flatMap((group) => group.missingUnitCodes))].join(', ')}.
+                              Contact the Registrar before submitting this batch.
+                            </p>
+                          )}
+                          {filteredBatchGroups.some((group) => group.complete && totalUnits + group.units > 27) && (
+                            <p>Complete batches exceed the 27-unit limit when added to your active load.</p>
+                          )}
+                          {filteredBatchGroupsMissingSubjects.length === 0 &&
+                            !filteredBatchGroups.some((group) => group.complete) && (
+                              <p>Required offerings may be closed, full, blocked by prerequisites, or conflict with another class.</p>
+                            )}
+                        </div>
+                      ) : null}
+                      {batchGroups.length > 0 && (
+                        <div className="mt-4">
+                          <button
+                            type="button"
+                            aria-expanded={showBatchComparison}
+                            aria-controls="regular-batch-comparison"
+                            onClick={() => setShowBatchComparison((shown) => !shown)}
+                            className="rounded-full border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-800 transition hover:bg-slate-50"
+                          >
+                            {showBatchComparison ? 'Hide batch comparison' : 'Compare batch schedules'}
+                          </button>
+                          {showBatchComparison && (
+                            <section
+                              id="regular-batch-comparison"
+                              aria-label="Batch schedule comparison"
+                              className="mt-3 rounded-2xl border border-slate-200 bg-slate-50/80 p-3 sm:p-4"
+                            >
+                              <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+                                <h3 className="text-sm font-semibold text-slate-900">Compare available batches</h3>
+                                <p className="text-xs text-slate-500">
+                                  Showing {filteredBatchGroups.length} of {batchGroups.length} batches matching your filters
+                                </p>
+                              </div>
+                              {filteredBatchGroups.length === 0 ? (
+                                <p className="text-sm text-slate-600">Adjust the filters to compare schedules.</p>
+                              ) : (
+                                <div className="grid gap-3 lg:grid-cols-2">
+                                  {filteredBatchGroups.map((group) => (
+                                    <details
+                                      key={group.batchCode}
+                                      className="min-w-0 rounded-xl border border-slate-200 bg-white"
+                                    >
+                                      <summary className="cursor-pointer list-none p-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ios-blue">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <span className="font-semibold text-slate-900">Batch {group.batchCode}</span>
+                                          <span className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                                            group.complete && totalUnits + group.units <= 27
+                                              ? 'bg-emerald-50 text-emerald-700'
+                                              : 'bg-amber-50 text-amber-800'
+                                          }`}>
+                                            {group.complete
+                                              ? totalUnits + group.units <= 27 ? 'Ready to select' : 'Over 27-unit limit'
+                                              : 'Incomplete or unavailable'}
+                                          </span>
+                                        </div>
+                                        <p className="mt-2 text-xs text-slate-600">
+                                          Daily spans: {group.dailySpanLabel}
+                                        </p>
+                                        <p className="mt-1 text-xs text-slate-500">
+                                          {group.hasSaturday ? 'Has Saturday classes' : 'No Saturday classes'}
+                                          {' · '}{group.units} units
+                                        </p>
+                                        <p className="mt-1 text-xs font-medium text-blue-700">
+                                          Expand to compare subject schedules
+                                        </p>
+                                      </summary>
+                                      <div className="overflow-x-auto border-t border-slate-100">
+                                        <table className="w-full min-w-[620px] text-left text-xs">
+                                          <thead className="bg-slate-50 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                                            <tr>
+                                              <th className="p-2.5">Subject</th>
+                                              <th className="p-2.5">Day / time</th>
+                                              <th className="p-2.5">Room</th>
+                                              <th className="p-2.5">Instructor</th>
+                                              <th className="p-2.5">Units</th>
+                                            </tr>
+                                          </thead>
+                                          <tbody className="divide-y divide-slate-100">
+                                            {group.offerings.map((offering) => (
+                                              <tr key={offering.id}>
+                                                <td className="p-2.5">
+                                                  <div className="font-semibold text-slate-800">{offering.subjectCode}</div>
+                                                  <div className="text-slate-500">{offering.subjectTitle || 'Title unavailable'}</div>
+                                                </td>
+                                                <td className="p-2.5 text-slate-700">
+                                                  {scheduleRows(offering).map((slot) => (
+                                                    <div key={slot.key}>{slot.label}</div>
+                                                  ))}
+                                                </td>
+                                                <td className="p-2.5 text-slate-700">{offeringRoomLabel(offering)}</td>
+                                                <td className="p-2.5 text-slate-700">{offering.instructor || 'To be announced'}</td>
+                                                <td className="p-2.5 text-slate-700">
+                                                  {offering.unitsAvailable === false ? 'Unavailable' : offering.units}
+                                                </td>
+                                              </tr>
+                                            ))}
+                                          </tbody>
+                                        </table>
+                                      </div>
+                                    </details>
+                                  ))}
+                                </div>
+                              )}
+                            </section>
+                          )}
+                        </div>
+                      )}
+                      {selectedBatchGroup && (
+                        <div className="mt-4 space-y-3">
+                          <div className="flex flex-wrap items-start justify-between gap-2 rounded-xl bg-blue-50 px-3.5 py-3">
+                            <div>
+                              <h3 className="text-sm font-semibold text-slate-900">
+                                Batch {selectedBatchGroup.batchCode} schedule
+                              </h3>
+                              <p className="mt-1 text-xs text-slate-600">
+                                Daily spans: {selectedBatchGroup.dailySpanLabel}
+                              </p>
+                            </div>
+                            <span className="rounded-full bg-white px-3 py-1 text-xs font-medium text-slate-700">
+                              {selectedBatchGroup.hasSaturday ? 'Has Saturday classes' : 'No Saturday classes'}
+                            </span>
+                          </div>
+                          <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white/75">
+                            <table className="w-full min-w-[760px] text-left text-sm">
+                              <thead className="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                                <tr>
+                                  <th className="p-3">Subject</th>
+                                  <th className="p-3">Section</th>
+                                  <th className="p-3">Day / time</th>
+                                  <th className="p-3">Room</th>
+                                  <th className="p-3">Instructor</th>
+                                  <th className="p-3">Units</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-200/70">
+                                {selectedBatchGroup.offerings.map((offering) => (
+                                  <tr key={offering.id}>
+                                    <td className="p-3">
+                                      <div className="font-semibold text-slate-900">{offering.subjectCode}</div>
+                                      <div className="text-xs text-slate-600">{offering.subjectTitle || 'Title unavailable'}</div>
+                                    </td>
+                                    <td className="p-3">{offering.section}</td>
+                                    <td className="p-3">
+                                      {scheduleRows(offering).map((slot) => (
+                                        <div key={slot.key}>{slot.label}</div>
+                                      ))}
+                                    </td>
+                                    <td className="p-3">{offeringRoomLabel(offering)}</td>
+                                    <td className="p-3">{offering.instructor || 'To be announced'}</td>
+                                    <td className="p-3">
+                                      {offering.unitsAvailable === false ? 'Unavailable' : offering.units}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
                         </div>
                       )}
                     </div>
@@ -1208,7 +1559,7 @@ export default function StudentDashboard() {
               </form>
             )}
 
-            {!isApplicantOnboarding && tab === 'enrollment' && (
+            {!isApplicantOnboarding && tab === 'enrollment' && !stepThreeLocked && (
               <div className="rounded-[24px] border border-white/85 bg-white/75 p-5 shadow-[0_10px_30px_rgba(15,23,42,0.05)] backdrop-blur-2xl">
                 <div className="mb-3 flex items-center justify-between">
                   <h2 className="text-base font-semibold text-slate-900">
@@ -1218,6 +1569,69 @@ export default function StudentDashboard() {
                     Total Units: {totalUnits}
                   </span>
                 </div>
+
+                {submittedEnrollments.length > 0 && (
+                  <section className="mb-5 rounded-2xl border border-slate-200 bg-white/75 p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <h3 className="text-sm font-semibold text-slate-900">Submitted schedule</h3>
+                        <p className="mt-1 text-xs text-slate-600">
+                          Show your enrollment number to your Faculty/adviser for class-request review.
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                          Enrollment reference
+                        </p>
+                        <p className="mt-1 font-mono text-sm font-bold text-slate-900">
+                          {profile.enrollmentNumber || 'Pending'}
+                        </p>
+                      </div>
+                    </div>
+                    {submittedBatchCodes.length > 0 && (
+                      <p className="mt-3 text-xs text-slate-700">
+                        Section / batch: <strong>{submittedBatchCodes.join(', ')}</strong>
+                      </p>
+                    )}
+                    <div className="mt-3 overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="border-b border-slate-200 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                          <tr>
+                            <th className="p-2">Subject</th>
+                            <th className="p-2">Units</th>
+                            <th className="p-2">Schedule</th>
+                            <th className="p-2">Room</th>
+                            <th className="p-2">Instructor</th>
+                            <th className="p-2">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200/70">
+                          {submittedSchedule.map((enrollment) => (
+                            <tr key={enrollment.id}>
+                              <td className="p-2">
+                                <span className="font-semibold text-slate-900">{enrollment.subjectCode}</span>
+                                <span className="mt-0.5 block text-slate-600">
+                                  {enrollment.subjectTitle || enrollment.subjectCode}
+                                </span>
+                              </td>
+                              <td className="p-2">{enrollment.units ?? '—'}</td>
+                              <td className="p-2">
+                                {scheduleRows(enrollment).map((slot) => (
+                                  <span key={slot.key} className="block whitespace-nowrap">
+                                    {slot.label}
+                                  </span>
+                                ))}
+                              </td>
+                              <td className="p-2">{offeringRoomLabel(enrollment)}</td>
+                              <td className="p-2">{enrollment.instructor || 'To be announced'}</td>
+                              <td className="p-2">{enrollment.status}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+                )}
 
                 {activeEnrollments.length === 0 && rejectedEnrollments.length === 0 ? (
                   <p className="text-sm text-slate-500">No subjects submitted yet for this period.</p>
@@ -1284,7 +1698,7 @@ export default function StudentDashboard() {
               </div>
             )}
 
-            {!isApplicantOnboarding && tab === 'payment' && (
+            {!isApplicantOnboarding && tab === 'payment' && !stepFourLocked && (
               <section className="rounded-[24px] border border-white/85 bg-white/75 p-5 shadow-[0_10px_30px_rgba(15,23,42,0.05)] backdrop-blur-2xl sm:p-6">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
@@ -1396,7 +1810,109 @@ export default function StudentDashboard() {
               </section>
             )}
 
-            {((!isApplicantOnboarding && tab === 'checklist') || applicantChecklistAvailable) && (
+            {((!isApplicantOnboarding && tab === 'checklist') || applicantChecklistAvailable) &&
+              isRegularGuidedFlow &&
+              showIncomingFreshmanCurriculum && (
+                <section className="rounded-[24px] border border-white/85 bg-white/75 p-5 shadow-[0_8px_26px_rgba(15,23,42,0.04)] backdrop-blur-2xl">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                        Incoming curriculum
+                      </p>
+                      <h2 className="mt-1 text-base font-semibold text-slate-900">
+                        Year {profile.yearLevel} · Semester {currentPeriod?.semester || '—'}
+                      </h2>
+                      <p className="mt-1 max-w-2xl text-sm text-slate-600">
+                        As a new enrollee, you have no prior-term grades to report. Review the subjects planned for your first term below.
+                      </p>
+                    </div>
+                    <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">
+                      {requiredBatchSubjects.reduce((sum, item) => sum + Number(item.units || 0), 0)} curriculum units
+                    </span>
+                  </div>
+                  {requiredBatchSubjects.length > 0 ? (
+                    <div className="mt-4 overflow-x-auto">
+                      <table className="w-full text-left text-sm">
+                        <thead className="border-b border-slate-200/70 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          <tr>
+                            <th className="p-2.5">Subject code</th>
+                            <th className="p-2.5">Subject title</th>
+                            <th className="p-2.5">Units</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200/60">
+                          {requiredBatchSubjects.map((item) => (
+                            <tr key={item.subjectCode}>
+                              <td className="p-2.5 font-semibold text-slate-900">{item.subjectCode}</td>
+                              <td className="p-2.5 text-slate-700">{item.subjectTitle || item.subjectCode}</td>
+                              <td className="p-2.5 text-slate-700">
+                                {item.unitsAvailable === false ? 'Not configured' : item.units}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <p role="status" className="mt-4 rounded-xl bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900">
+                      No curriculum subjects are configured for this term. Contact School Personnel before scheduling.
+                    </p>
+                  )}
+                </section>
+              )}
+            {!isApplicantOnboarding &&
+              tab === 'checklist' &&
+              isRegularGuidedFlow &&
+              isOfficiallyEnrolled &&
+              submittedSchedule.length > 0 && (
+                <section className="rounded-[24px] border border-emerald-200 bg-emerald-50/70 p-5">
+                  <h2 className="text-sm font-semibold text-emerald-950">
+                    Finalized current-term curriculum
+                  </h2>
+                  <p className="mt-1 text-xs text-emerald-900">
+                    Your cashier-approved classes are available here for reference.
+                  </p>
+                  <div className="mt-3 overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-emerald-200 text-[10px] font-semibold uppercase tracking-wide text-emerald-800">
+                        <tr>
+                          <th className="p-2">Subject</th>
+                          <th className="p-2">Units</th>
+                          <th className="p-2">Section</th>
+                          <th className="p-2">Schedule</th>
+                          <th className="p-2">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-emerald-200/70">
+                        {submittedSchedule.map((enrollment) => (
+                          <tr key={enrollment.id}>
+                            <td className="p-2">
+                              <span className="font-semibold text-slate-900">
+                                {enrollment.subjectCode}
+                              </span>
+                              <span className="mt-0.5 block text-slate-700">
+                                {enrollment.subjectTitle || enrollment.subjectCode}
+                              </span>
+                            </td>
+                            <td className="p-2">{enrollment.units ?? '—'}</td>
+                            <td className="p-2">{normalizeOfferingBatchCode(enrollment) || '—'}</td>
+                            <td className="p-2">
+                              {scheduleRows(enrollment).map((slot) => (
+                                <span key={slot.key} className="block whitespace-nowrap">
+                                  {slot.label}
+                                </span>
+                              ))}
+                            </td>
+                            <td className="p-2">{enrollment.status}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
+            {((!isApplicantOnboarding && tab === 'checklist') || applicantChecklistAvailable) &&
+              !(isRegularGuidedFlow && showIncomingFreshmanCurriculum) && (
               <div className="space-y-4">
                 {applicantChecklistAvailable && profile.documentStatuses?.FORM_137 !== 'RECEIVED' && (
                   <p role="status" className="rounded-2xl border border-amber-200 bg-amber-50/80 p-4 text-sm text-amber-900">
@@ -1594,6 +2110,29 @@ export default function StudentDashboard() {
                     </div>
                   ))
                 )}
+              </div>
+            )}
+            {isRegularGuidedFlow && tab === 'checklist' && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-[22px] border border-white/85 bg-white/75 p-4 shadow-sm backdrop-blur-2xl">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">Step 1 complete?</p>
+                  <p className="mt-1 text-xs text-slate-600">
+                    {checklistGatePending
+                      ? 'Finish the prior-term checklist and wait for School Personnel grade review before continuing.'
+                      : 'Continue to class enrollment when you are ready.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={checklistGatePending || savingBatch || dirtyCodes.length > 0}
+                  onClick={() => {
+                    setRegularStepOneContinued(true)
+                    setTab('enroll')
+                  }}
+                  className="rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Next: Enroll in classes
+                </button>
               </div>
             )}
               </>

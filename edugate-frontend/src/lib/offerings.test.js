@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { findOfferingCourseMapping } from './offerings.js'
+import {
+  filterBatchGroups,
+  findOfferingCourseMapping,
+  summarizeBatchSchedule,
+} from './offerings.js'
 
 const programs = [{ code: 'BSIT' }, { code: 'BS-IT' }, { code: 'BSBA' }]
 const placements = [
@@ -121,5 +125,54 @@ test('section prefix takes precedence when its subject is only placed in another
       [{ courseCode: 'BSIT', subjectCode: 'IT201', year: 2, semester: 1 }]
     ),
     { courseCode: 'BSBA', curriculumPlacement: null }
+  )
+})
+
+test('batch schedule summary derives daily spans, earliest start, and Saturday presence', () => {
+  assert.deepEqual(
+    summarizeBatchSchedule([
+      {
+        scheduleSlots: [
+          { day: 'Tuesday', startTime: '10:30', endTime: '11:30', room: 'R101' },
+          { day: 'Mon', startTime: '8:00 AM', endTime: '10:00 AM', room: 'R102' },
+          { day: 'SAT', startTime: '13:00', endTime: '14:00', room: 'R103' },
+          { day: '', startTime: '09:00', endTime: '10:00', room: 'R104' },
+        ],
+      },
+    ]),
+    {
+      earliestStartMinutes: 480,
+      earliestStartLabel: '8:00 AM',
+      latestEndMinutes: 840,
+      hasSaturday: true,
+      dailySpans: [
+        { day: 'Monday', startMinutes: 480, endMinutes: 600 },
+        { day: 'Tuesday', startMinutes: 630, endMinutes: 690 },
+        { day: 'Saturday', startMinutes: 780, endMinutes: 840 },
+      ],
+      dailySpanLabel: 'Mon 8:00 AM–10:00 AM · Tue 10:30 AM–11:30 AM · Sat 1:00 PM–2:00 PM',
+    }
+  )
+})
+
+test('batch filters distinguish morning, afternoon, and Saturday schedules and sort by start', () => {
+  const groups = [
+    { batchCode: 'BSIT-103', earliestStartMinutes: 13 * 60, hasSaturday: true },
+    { batchCode: 'BSIT-101', earliestStartMinutes: 8 * 60, hasSaturday: false },
+    { batchCode: 'BSIT-104', earliestStartMinutes: null, hasSaturday: false },
+    { batchCode: 'BSIT-102', earliestStartMinutes: 10 * 60, hasSaturday: true },
+  ]
+
+  assert.deepEqual(
+    filterBatchGroups(groups, 'morning', 'without-saturday').map((group) => group.batchCode),
+    ['BSIT-101']
+  )
+  assert.deepEqual(
+    filterBatchGroups(groups, 'afternoon', 'with-saturday').map((group) => group.batchCode),
+    ['BSIT-103']
+  )
+  assert.deepEqual(
+    filterBatchGroups(groups).map((group) => group.batchCode),
+    ['BSIT-101', 'BSIT-102', 'BSIT-103', 'BSIT-104']
   )
 })

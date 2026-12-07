@@ -12,7 +12,13 @@ const {
 const { isEnrollmentOpen } = require('./academicPeriods')
 const freshmanAppointmentsRouter = require('./freshmanAppointments')
 const { studentNameKey } = require('../lib/studentName')
-const { findCourseDocumentByCode } = require('../lib/courseRecordLookup')
+const {
+  findCourseDocumentByCode,
+  findCurriculumDocumentByCode,
+  subjectRecordMap,
+  canonicalSubjectCode,
+  readSubjectUnits,
+} = require('../lib/courseRecordLookup')
 const { calculateAssessment, findPaymentOption } = require('../lib/paymentAssessment')
 const {
   MAX_STUDENT_LOAD_UNITS,
@@ -21,6 +27,7 @@ const {
   isCurriculumItemThroughTerm,
   isPriorCurriculumItem,
   priorCurriculumItems,
+  requiredBatchCurriculumItems,
   isStudentChecklistMutationAllowed,
   isPriorChecklistComplete,
   studentTypeFromVerifiedCredits,
@@ -46,6 +53,7 @@ const {
   squash,
   normalizeStatus,
   normalizeCourseKey,
+  normalizeOfferingBatchCode,
   findStudentScheduleConflict,
 } = require('edugate-shared')
 
@@ -286,6 +294,37 @@ function assertStudentChecklistAccess(profile, emailVerified) {
 
 function curriculumItemsOf(snapshot) {
   return snapshot?.exists && Array.isArray(snapshot.data().items) ? snapshot.data().items : []
+}
+
+async function curriculumSnapshotForProgram(db, programCode, transaction = null) {
+  const code = String(programCode || '').trim()
+  if (!code) return null
+
+  const curriculaRef = db.collection('curricula')
+  const directRef = curriculaRef.doc(code)
+  const directSnapshot = transaction
+    ? await transaction.get(directRef)
+    : await directRef.get()
+  if (directSnapshot.exists && Array.isArray(directSnapshot.data().items)) {
+    return directSnapshot
+  }
+
+  const curriculaSnapshot = transaction
+    ? await transaction.get(curriculaRef)
+    : await curriculaRef.get()
+  const matchingSnapshot = findCurriculumDocumentByCode(curriculaSnapshot, code)
+  return matchingSnapshot || (directSnapshot.exists ? directSnapshot : null)
+}
+
+async function subjectMapForCodes(db, transaction, codes) {
+  const subjectCodes = [...new Set(codes.map(normalizeCourseKey).filter(Boolean))]
+  const snapshots = await Promise.all(
+    subjectCodes.map((code) => transaction.get(db.collection('subjects').doc(code)))
+  )
+  if (snapshots.some((snapshot) => !snapshot.exists)) {
+    return subjectRecordMap(await transaction.get(db.collection('subjects')))
+  }
+  return subjectRecordMap({ docs: snapshots })
 }
 
 function readBatchCode(value) {
@@ -721,7 +760,7 @@ router.post('/me/grades', requireRole('student'), async (req, res) => {
       assertStudentChecklistAccess(student, true)
       const [periodsSnapshot, curriculumSnapshot, existingSnapshot] = await Promise.all([
         transaction.get(db.collection('academicPeriods').where('isCurrent', '==', true)),
-        transaction.get(db.collection('curricula').doc(student.programCode || '')),
+        curriculumSnapshotForProgram(db, student.programCode, transaction),
         transaction.get(db.collection('studentGrades').where('studentUid', '==', uid)),
       ])
       const currentPeriod = periodsSnapshot.docs[0]
@@ -812,7 +851,7 @@ router.put('/me/checklist/:subjectCode', requireRole('student'), async (req, res
 
       const [periodsSnapshot, curriculumSnapshot, gradeSnapshot] = await Promise.all([
         transaction.get(db.collection('academicPeriods').where('isCurrent', '==', true)),
-        transaction.get(db.collection('curricula').doc(student.programCode || '')),
+        curriculumSnapshotForProgram(db, student.programCode, transaction),
         transaction.get(db.collection('studentGrades').doc(`${uid}__${subjectCode}`)),
       ])
       const currentPeriod = periodsSnapshot.docs[0]
@@ -921,11 +960,11 @@ router.get('/me', requireRole('student'), async (req, res) => {
         }
       : null
 
-    const subjectMap = new Map(subjectsSnap.docs.map((d) => [d.id, { code: d.id, ...d.data() }]))
+    const subjectMap = subjectRecordMap(subjectsSnap)
 
     const [currSnap, offSnap, cashierHandoffSnap, assessmentSnap, paymentSnap, rafSnap] = await Promise.all([
       rawProfile.programCode
-        ? db.collection('curricula').doc(rawProfile.programCode).get()
+        ? curriculumSnapshotForProgram(db, rawProfile.programCode)
         : Promise.resolve(null),
       currentPeriod
         ? db.collection('offerings').where('periodKey', '==', currentPeriod.periodKey).get()
@@ -953,7 +992,10 @@ router.get('/me', requireRole('student'), async (req, res) => {
       rafSnap.data().status === 'GENERATED' &&
       paymentSnap?.exists &&
       paymentSnap.data().status === 'PAID'
-    const rawCurrItems = curriculumItemsOf(currSnap)
+    const rawCurrItems = curriculumItemsOf(currSnap).map((item) => ({
+      ...item,
+      subjectCode: canonicalSubjectCode(subjectMap, item.subjectCode),
+    }))
 
     const allEnrollments = enrollmentsSnap.docs.map((d) => ({ id: d.id, ...d.data() }))
     const effectiveGrades = buildEffectiveGrades(allEnrollments, priorGradesSnap.docs)
@@ -979,7 +1021,7 @@ router.get('/me', requireRole('student'), async (req, res) => {
     const activeSubjectCodes = new Set(
       currentEnrollments
         .filter((e) => !['DROPPED', 'REJECTED'].includes(e.status))
-        .map((e) => normalizeCourseKey(e.subjectCode))
+        .map((e) => canonicalSubjectCode(subjectMap, e.subjectCode))
     )
 
     const curriculumThroughCurrentTerm = rawCurrItems
@@ -987,6 +1029,7 @@ router.get('/me', requireRole('student'), async (req, res) => {
       .map((item) => {
         const subjectCode = normalizeCourseKey(item.subjectCode)
         const subject = subjectMap.get(subjectCode)
+        const subjectUnits = readSubjectUnits(subject)
         const record = checklistRecords.get(subjectCode)
         const verifiedGrade = effectiveGrades.get(subjectCode)
         const isPassed =
@@ -1008,7 +1051,8 @@ router.get('/me', requireRole('student'), async (req, res) => {
         return {
           subjectCode,
           subjectTitle: subject?.title || subjectCode,
-          units: subject?.units ?? 0,
+          units: subjectUnits ?? 0,
+          unitsAvailable: subjectUnits !== null,
           year: Number(item.year) || 1,
           semester: Number(item.semester) || 1,
           prerequisites: subject?.prerequisites || [],
@@ -1044,14 +1088,75 @@ router.get('/me', requireRole('student'), async (req, res) => {
         )
         .map((item) => item.subjectCode)
     )
+    const batchCurriculum = requiredBatchCurriculumItems(
+      rawCurrItems,
+      yearLevel,
+      currentSemester,
+      activeSubjectCodes,
+      effectiveGrades
+    ).map((item) => {
+      const subjectCode = normalizeCourseKey(item.subjectCode)
+      const subject = subjectMap.get(subjectCode)
+      const subjectUnits = readSubjectUnits(subject)
+      return {
+        subjectCode,
+        subjectTitle: subject?.title || subjectCode,
+        units: subjectUnits ?? 0,
+        unitsAvailable: subjectUnits !== null,
+        year: Number(item.year),
+        semester: Number(item.semester),
+      }
+    })
+    const hasBatchCurriculumPlacements = Boolean(
+      currentPeriod &&
+      rawCurrItems.some(
+        (item) =>
+          Number(item.year) === yearLevel &&
+          Number(item.semester) === currentSemester
+      )
+    )
 
+    const offeringMatchDiagnostics = {
+      periodOfferings: offSnap.docs.length,
+      missingSubjectCatalogRecord: 0,
+      noProgramCurriculumPlacement: 0,
+      outsideStudentYearOrSemester: 0,
+      missingBatchIdentifier: 0,
+      missingUnitValue: 0,
+      included: 0,
+      samples: [],
+    }
     const offerings = offSnap.docs
       .map((d) => {
         const o = d.data()
-        const subjectCode = normalizeCourseKey(o.subjectCode)
-        const subj = subjectMap.get(subjectCode)
+        const catalogSubject = subjectMap.get(normalizeCourseKey(o.subjectCode))
+        if (!catalogSubject) offeringMatchDiagnostics.missingSubjectCatalogRecord += 1
+        const subjectCode = canonicalSubjectCode(subjectMap, o.subjectCode)
+        const subj = catalogSubject || subjectMap.get(subjectCode)
         const placement = curriculumPlacements.get(subjectCode)
-        if (!placement || !eligiblePlacements.has(subjectCode)) return null
+        let excludedReason = ''
+        if (!placement) {
+          offeringMatchDiagnostics.noProgramCurriculumPlacement += 1
+          excludedReason = 'no-program-curriculum-placement'
+        } else if (!eligiblePlacements.has(subjectCode)) {
+          offeringMatchDiagnostics.outsideStudentYearOrSemester += 1
+          excludedReason = 'outside-student-year-or-semester'
+        }
+        if (excludedReason) {
+          if (offeringMatchDiagnostics.samples.length < 10) {
+            offeringMatchDiagnostics.samples.push({
+              reason: excludedReason,
+              subjectCode: o.subjectCode || '',
+              canonicalSubjectCode: subjectCode,
+              sectionCode: normalizeOfferingBatchCode(o),
+              programCode: o.programCode || o.courseCode || o.curriculumCode || null,
+              curriculumId: o.curriculumId || null,
+              year: o.yearLevel ?? o.year ?? o.curriculumYear ?? null,
+              semester: o.semester ?? o.curriculumSemester ?? null,
+            })
+          }
+          return null
+        }
         const prereqs = subj?.prerequisites || []
         const missingPrereqs = []
 
@@ -1091,15 +1196,22 @@ router.get('/me', requireRole('student'), async (req, res) => {
           blockReason = 'Needs ' + missingPrereqs.join(', ')
         }
 
+        const sectionCode = normalizeOfferingBatchCode(o)
+        const units = readSubjectUnits(subj) ?? readSubjectUnits(o)
+        offeringMatchDiagnostics.included += 1
+        if (!sectionCode) offeringMatchDiagnostics.missingBatchIdentifier += 1
+        if (units === null) offeringMatchDiagnostics.missingUnitValue += 1
         return {
           id: d.id,
           periodKey: o.periodKey,
           periodLabel: o.periodLabel || currentPeriod.label,
           subjectCode,
           subjectTitle: subj?.title || subjectCode,
-          units: subj?.units ?? 0,
-          section: o.section,
-          batchCode: o.batchCode || '',
+          units: units ?? 0,
+          unitsAvailable: units !== null,
+          section: sectionCode,
+          batchCode: sectionCode,
+          sectionCode,
           curriculumYear: Number(placement.year),
           curriculumSemester: Number(placement.semester),
           instructor: o.instructor || '',
@@ -1119,6 +1231,24 @@ router.get('/me', requireRole('student'), async (req, res) => {
         (a, b) =>
           a.subjectCode.localeCompare(b.subjectCode) || a.section.localeCompare(b.section)
       )
+
+    if (
+      offSnap.docs.length > 0 &&
+      (
+        offerings.length === 0 ||
+        offeringMatchDiagnostics.missingBatchIdentifier > 0 ||
+        offeringMatchDiagnostics.missingUnitValue > 0
+      )
+    ) {
+      console.warn('[students/me] Current-period offerings did not fully match student curriculum', {
+        periodKey: currentPeriod?.periodKey || null,
+        programCode: rawProfile.programCode || '',
+        studentType: rawProfile.studentType || '',
+        yearLevel,
+        semester: currentSemester,
+        ...offeringMatchDiagnostics,
+      })
+    }
 
     const priorGrades = priorGradesSnap.docs
       .map((doc) => ({ id: doc.id, ...doc.data() }))
@@ -1172,8 +1302,11 @@ router.get('/me', requireRole('student'), async (req, res) => {
       currentPeriod,
       priorGrades,
       curriculum,
+      batchCurriculum,
+      hasBatchCurriculumPlacements,
       currentEnrollments,
       offerings,
+      periodOfferingCount: offSnap.docs.length,
       paymentAssessment: assessmentSnap?.exists ? assessmentSnap.data() : null,
       enrollmentStatus: rafReleased ? 'OFFICIALLY_ENROLLED' : null,
       paymentSummary: rafReleased
@@ -1489,7 +1622,7 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
         priorGradesSnapshot,
         assessmentSnapshot,
       ] = await Promise.all([
-        t.get(db.collection('curricula').doc(student.programCode || '')),
+        curriculumSnapshotForProgram(db, student.programCode, t),
         t.get(db.collection('offerings').where('periodKey', '==', currentPeriodId)),
         t.get(cashierHandoffRef),
         t.get(db.collection('enrollments').where('studentUid', '==', uid)),
@@ -1500,7 +1633,28 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
         throw new HttpError(409, 'Enrollment is complete and cannot be changed after payment and RAF release')
       }
 
-      const curriculumItems = curriculumItemsOf(curriculumSnapshot)
+      const periodOfferings = periodOfferingsSnapshot.docs.map((document) => ({
+        id: document.id,
+        ref: document.ref,
+        data: document.data(),
+      }))
+      const offeringsById = new Map(periodOfferings.map((offering) => [offering.id, offering]))
+      const subjectLookupOfferings = batchCode
+        ? periodOfferings.filter(
+            (offering) => normalizeOfferingBatchCode(offering.data) === batchCode
+          )
+        : offeringIds
+            .map((id) => offeringsById.get(id))
+            .filter(Boolean)
+      const rawCurriculumItems = curriculumItemsOf(curriculumSnapshot)
+      const subjectMap = await subjectMapForCodes(db, t, [
+        ...rawCurriculumItems.map((item) => item.subjectCode),
+        ...subjectLookupOfferings.map((offering) => offering.data.subjectCode),
+      ])
+      const curriculumItems = rawCurriculumItems.map((item) => ({
+        ...item,
+        subjectCode: canonicalSubjectCode(subjectMap, item.subjectCode),
+      }))
       if (curriculumItems.length === 0) {
         throw new HttpError(409, 'The curriculum checklist is unavailable until your program curriculum is set')
       }
@@ -1520,7 +1674,7 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
           !['DROPPED', 'REJECTED'].includes(enrollment.status)
       )
       const activeSubjectCodes = new Set(
-        activeEnrollments.map((enrollment) => normalizeCourseKey(enrollment.subjectCode))
+        activeEnrollments.map((enrollment) => canonicalSubjectCode(subjectMap, enrollment.subjectCode))
       )
       const termPlacements = curriculumItems.filter(
         (item) =>
@@ -1532,20 +1686,12 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
       const termPlacementByCode = new Map(
         termPlacements.map((item) => [normalizeCourseKey(item.subjectCode), item])
       )
-      const periodOfferings = periodOfferingsSnapshot.docs.map((document) => ({
-        id: document.id,
-        ref: document.ref,
-        data: document.data(),
-      }))
-      const offeringsById = new Map(periodOfferings.map((offering) => [offering.id, offering]))
       if (batchCode) {
         const existingBatchCodes = new Set(
           activeEnrollments
             .map((enrollment) => {
               const activeOffering = offeringsById.get(enrollment.offeringId)
-              return String(
-                activeOffering?.data.batchCode || enrollment.batchCode || ''
-              ).trim().toUpperCase()
+              return normalizeOfferingBatchCode(activeOffering?.data) || normalizeOfferingBatchCode(enrollment)
             })
             .filter(Boolean)
         )
@@ -1558,22 +1704,23 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
             if (student.studentType !== 'REGULAR') {
               throw new HttpError(400, 'Subject-based students must select individual offerings')
             }
-            const requiredSubjectCodes = [...termPlacementByCode.keys()].filter(
-              (subjectCode) =>
-                !activeSubjectCodes.has(subjectCode) &&
-                !(
-                  effectiveGrades.get(subjectCode)?.grade >= 1.0 &&
-                  effectiveGrades.get(subjectCode)?.grade <= 3.0
-                )
-            )
+            const requiredSubjectCodes = requiredBatchCurriculumItems(
+              curriculumItems,
+              yearLevel,
+              currentSemester,
+              activeSubjectCodes,
+              effectiveGrades
+            ).map((item) => canonicalSubjectCode(subjectMap, item.subjectCode))
             const batchOfferings = periodOfferings.filter(
               (offering) =>
-                String(offering.data.batchCode || '').trim().toUpperCase() === batchCode &&
-                termPlacementByCode.has(normalizeCourseKey(offering.data.subjectCode))
+                normalizeOfferingBatchCode(offering.data) === batchCode &&
+                termPlacementByCode.has(
+                  canonicalSubjectCode(subjectMap, offering.data.subjectCode)
+                )
             )
             const bySubject = new Map()
             for (const offering of batchOfferings) {
-              const subjectCode = normalizeCourseKey(offering.data.subjectCode)
+              const subjectCode = canonicalSubjectCode(subjectMap, offering.data.subjectCode)
               if (bySubject.has(subjectCode)) {
                 throw new HttpError(409, `Batch ${batchCode} has more than one offering for ${subjectCode}`)
               }
@@ -1601,20 +1748,12 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
         throw new HttpError(400, 'You can enroll in at most 15 subjects at once')
       }
 
-      const subjectCodes = [...new Set(offerings.map((offering) => normalizeCourseKey(offering.data.subjectCode)))]
+      const subjectCodes = [...new Set(
+        offerings.map((offering) => canonicalSubjectCode(subjectMap, offering.data.subjectCode))
+      )]
       if (subjectCodes.length !== offerings.length) {
         throw new HttpError(400, 'You cannot pick two sections of the same subject')
       }
-
-      const subjectSnaps = await Promise.all(
-        subjectCodes.map((code) => t.get(db.collection('subjects').doc(code)))
-      )
-
-      const subjectMap = new Map()
-      subjectSnaps.forEach((snap, i) => {
-        if (!snap.exists) throw new HttpError(404, `Subject ${subjectCodes[i]} not found`)
-        subjectMap.set(subjectCodes[i], snap.data())
-      })
 
       let totalUnits = activeEnrollments.reduce(
         (total, enrollment) => total + Number(enrollment.units || 0),
@@ -1622,8 +1761,13 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
       )
       for (const off of offerings) {
         const o = off.data
-        const subjectCode = normalizeCourseKey(o.subjectCode)
-        const subj = subjectMap.get(subjectCode)
+        const subjectCode = canonicalSubjectCode(subjectMap, o.subjectCode)
+        const subj = subjectMap.get(normalizeCourseKey(subjectCode))
+        if (!subj) throw new HttpError(404, `Subject ${subjectCode} not found`)
+        const subjectUnits = readSubjectUnits(subj) ?? readSubjectUnits(o)
+        if (subjectUnits === null || subjectUnits <= 0) {
+          throw new HttpError(409, `A valid unit value is unavailable for ${subjectCode}`)
+        }
         const placement = termPlacementByCode.get(subjectCode)
 
         if (o.periodKey !== currentPeriodId) {
@@ -1658,7 +1802,7 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
           }
         }
 
-        totalUnits += Number(subj.units || 0)
+        totalUnits += subjectUnits
         if (!Number.isFinite(totalUnits) || totalUnits > MAX_STUDENT_LOAD_UNITS) {
           throw new HttpError(400, `Your active load cannot exceed ${MAX_STUDENT_LOAD_UNITS} units`)
         }
@@ -1687,11 +1831,12 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
 
       for (const off of offerings) {
         const o = off.data
-        const subjectCode = normalizeCourseKey(o.subjectCode)
-        const subj = subjectMap.get(subjectCode)
+        const subjectCode = canonicalSubjectCode(subjectMap, o.subjectCode)
+        const subj = subjectMap.get(normalizeCourseKey(subjectCode))
         const placement = termPlacementByCode.get(subjectCode)
         const enrId = `${uid}__${off.id}`
         const enrRef = db.collection('enrollments').doc(enrId)
+        const sectionCode = normalizeOfferingBatchCode(o)
         t.set(enrRef, {
           studentUid: uid,
           enrollmentNumber: student.enrollmentNumber || '',
@@ -1704,9 +1849,10 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
           offeringId: off.id,
           subjectCode,
           subjectTitle: subj.title || subjectCode,
-          units: Number(subj.units || 0),
-          section: o.section,
-          batchCode: o.batchCode || '',
+          units: readSubjectUnits(subj) ?? readSubjectUnits(o) ?? 0,
+          section: sectionCode,
+          batchCode: sectionCode,
+          sectionCode,
           curriculumYear: Number(placement.year),
           curriculumSemester: Number(placement.semester),
           instructor: o.instructor || '',

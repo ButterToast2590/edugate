@@ -7,6 +7,14 @@ function normalizeCourseKey(value) {
     .replace(/[^A-Z0-9-]/g, '')
 }
 
+function normalizeOfferingBatchCode(offering) {
+  for (const value of [offering?.batchCode, offering?.sectionCode, offering?.section]) {
+    const batchCode = normalizeCourseKey(value)
+    if (batchCode) return batchCode
+  }
+  return ''
+}
+
 function normalizeCourseFamilyKey(value) {
   return normalizeCourseKey(value).replace(/-\d{2}-\d{2}$/, '')
 }
@@ -376,6 +384,7 @@ function filterAndGroupOfferings(offerings, programs, curriculumPlacements, filt
 
 module.exports = {
   normalizeCourseKey,
+  normalizeOfferingBatchCode,
   normalizeCourseFamilyKey,
   courseCodesMatch,
   findCourseRecordByCode,

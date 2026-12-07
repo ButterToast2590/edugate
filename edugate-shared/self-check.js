@@ -36,6 +36,22 @@ assert.strictEqual(shared.normalizeStatus('open', 'OPEN'), 'OPEN')
 assert.strictEqual(shared.normalizeStatus('', 'OPEN'), 'OPEN')
 assert.strictEqual(shared.normalizeStatus(null), 'ACTIVE')
 assert.strictEqual(shared.normalizeCourseKey(' BSCpE-26-01 '), 'BSCPE-26-01')
+assert.strictEqual(
+  shared.normalizeOfferingBatchCode({ batchCode: '', section: '', sectionCode: ' bsit-101 ' }),
+  'BSIT-101'
+)
+assert.strictEqual(
+  shared.normalizeOfferingBatchCode({
+    batchCode: '',
+    section: 'OLD-SECTION',
+    sectionCode: ' bsit-101 ',
+  }),
+  'BSIT-101'
+)
+assert.strictEqual(
+  shared.normalizeOfferingBatchCode({ batchCode: ' bsit-102 ', section: 'BSIT-101' }),
+  'BSIT-102'
+)
 assert.strictEqual(shared.normalizeCourseFamilyKey('BSCpE-26-01'), 'BSCPE')
 assert.strictEqual(shared.courseCodesMatch('BSCpE-22-01', 'BSCPE-26-01'), true)
 assert.strictEqual(shared.readCourseCode('bs-it'), 'BS-IT')

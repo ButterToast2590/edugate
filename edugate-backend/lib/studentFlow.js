@@ -1,3 +1,5 @@
+const { normalizeCourseKey } = require('edugate-shared')
+
 const MAX_STUDENT_LOAD_UNITS = 27
 const STUDENT_CHECKLIST_MUTATIONS = new Set(['SAVE_GRADE', 'MARK_NOT_TAKEN'])
 
@@ -29,6 +31,34 @@ function isPriorCurriculumItem(item, yearLevel, semester) {
 
 function priorCurriculumItems(curriculumItems, yearLevel, semester) {
   return curriculumItems.filter((item) => isPriorCurriculumItem(item, yearLevel, semester))
+}
+
+function requiredBatchCurriculumItems(
+  curriculumItems,
+  yearLevel,
+  semester,
+  activeSubjectCodes = new Set(),
+  effectiveGrades = new Map()
+) {
+  const activeCodes = new Set([...activeSubjectCodes].map(normalizeCourseKey))
+  const seenCodes = new Set()
+
+  return curriculumItems.filter((item) => {
+    const subjectCode = normalizeCourseKey(item?.subjectCode)
+    if (
+      !subjectCode ||
+      Number(item?.year) !== Number(yearLevel) ||
+      Number(item?.semester) !== Number(semester) ||
+      activeCodes.has(subjectCode) ||
+      seenCodes.has(subjectCode)
+    ) {
+      return false
+    }
+
+    seenCodes.add(subjectCode)
+    const grade = Number(effectiveGrades.get(subjectCode)?.grade)
+    return !(Number.isFinite(grade) && grade >= 1 && grade <= 3)
+  })
 }
 
 function isStudentChecklistMutationAllowed(mutation) {
@@ -67,6 +97,7 @@ module.exports = {
   isCurriculumItemThroughTerm,
   isPriorCurriculumItem,
   priorCurriculumItems,
+  requiredBatchCurriculumItems,
   isStudentChecklistMutationAllowed,
   checklistEntryState,
   isPriorChecklistComplete,

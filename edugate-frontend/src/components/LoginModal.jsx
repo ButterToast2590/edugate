@@ -93,8 +93,8 @@ export default function LoginModal({ onClose }) {
         await signOut(auth)
         setError(
           portal === 'student'
-            ? 'This is not a student account. Use the School Personnel Portal.'
-            : 'This is not a school personnel account. Use the Student Portal.'
+            ? 'This is not a student account. Use the Staff Portal.'
+            : 'This is not a staff account. Use the Student Portal.'
         )
         return
       }
@@ -147,7 +147,7 @@ export default function LoginModal({ onClose }) {
               onClick={() => setPortal('personnel')}
               className="w-full rounded-full bg-ios-blue py-3 font-semibold text-white hover:bg-ios-blue-dark"
             >
-              School Personnel Portal
+              Staff Portal
             </button>
           </div>
         )}
@@ -155,7 +155,7 @@ export default function LoginModal({ onClose }) {
         {portal && (
           <form onSubmit={handleLogin} className="space-y-3">
             <h2 className="text-xl font-bold">
-              {portal === 'student' ? 'Student Portal' : 'School Personnel Portal'}
+              {portal === 'student' ? 'Student Portal' : 'Staff Portal'}
             </h2>
             <input
               type="email"
@@ -165,7 +165,7 @@ export default function LoginModal({ onClose }) {
                 setError('')
                 setStatus('')
               }}
-              placeholder={portal === 'student' ? 'Personal email' : 'School Personnel email'}
+              placeholder={portal === 'student' ? 'Personal email' : 'Staff email'}
               className={field}
               required
             />

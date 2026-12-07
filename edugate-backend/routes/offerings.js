@@ -4,6 +4,12 @@ const { requireRole } = require('../middleware/auth')
 const { isYearOver } = require('../lib/dates')
 const { recordAuditLog } = require('../lib/auditLog')
 const {
+  subjectRecordMap,
+  findSubjectRecordByCode,
+  canonicalSubjectCode,
+  readSubjectUnits,
+} = require('../lib/courseRecordLookup')
+const {
   HttpError,
   sendError,
   readSubjectCode,
@@ -14,6 +20,8 @@ const {
   readRoom,
   readMaxSlots,
   normalizeStatus,
+  normalizeCourseKey,
+  normalizeOfferingBatchCode,
   readScheduleSlots,
   formatScheduleSummary,
   formatRoomSummary,
@@ -30,6 +38,10 @@ const validId = (raw) => {
   if (!id || id.includes('/')) throw new HttpError(404, 'Offering not found')
   return id
 }
+const sectionInput = (body) =>
+  [body.batchCode, body.sectionCode, body.section].find((value) =>
+    String(value ?? '').trim()
+  )
 
 // Reads a period inside a transaction. Returns null when it does not exist.
 async function readPeriod(t, db, periodKey) {
@@ -59,18 +71,21 @@ function readOfferingPayload(body, { requireSubjectAndSection = true } = {}) {
       throw new HttpError(400, 'Select a valid academic period')
     }
     const subjectCode = readSubjectCode(body.subjectCode)
-    const section = readSection(body.section ?? body.batchCode)
+    const section = readSection(sectionInput(body))
     out.periodKey = periodKey
     out.subjectCode = subjectCode
     out.section = section
     out.batchCode = section
+    out.sectionCode = section
   } else if (
     Object.prototype.hasOwnProperty.call(body, 'section') ||
-    Object.prototype.hasOwnProperty.call(body, 'batchCode')
+    Object.prototype.hasOwnProperty.call(body, 'batchCode') ||
+    Object.prototype.hasOwnProperty.call(body, 'sectionCode')
   ) {
-    const section = readSection(body.section ?? body.batchCode)
+    const section = readSection(sectionInput(body))
     out.section = section
     out.batchCode = section
+    out.sectionCode = section
   }
 
   if (requireSubjectAndSection || Object.prototype.hasOwnProperty.call(body, 'instructor')) {
@@ -215,19 +230,37 @@ router.get('/', requireRole('admin', 'faculty', 'cashier', 'student'), async (re
       db.collection('subjects').get(),
     ])
 
-    const subjectMap = new Map(subjSnap.docs.map((d) => [d.id, d.data()]))
+    const subjectMap = subjectRecordMap(subjSnap)
+    const unitLookupIssues = []
     const list = offSnap.docs.map((d) => {
       const o = d.data()
-      const s = subjectMap.get(o.subjectCode)
+      const s = subjectMap.get(normalizeCourseKey(o.subjectCode))
+      const sectionCode = normalizeOfferingBatchCode(o)
+      const units = readSubjectUnits(s) ?? readSubjectUnits(o)
+      if (units === null) {
+        unitLookupIssues.push({
+          offeringId: d.id,
+          subjectCode: o.subjectCode || '',
+          subjectRecordId: s?.id || null,
+          sectionCode,
+          unitFields: s
+            ? Object.keys(s).filter((key) =>
+                ['units', 'credits', 'creditUnits', 'lecUnits', 'labUnits'].includes(key)
+              )
+            : [],
+        })
+      }
       return {
         id: d.id,
         periodKey: o.periodKey,
         periodLabel: o.periodLabel || o.periodKey,
-        subjectCode: o.subjectCode,
+        subjectCode: canonicalSubjectCode(subjectMap, o.subjectCode),
         subjectTitle: s?.title || o.subjectCode,
-        units: s?.units ?? 0,
-        section: o.section || o.batchCode || o.sectionCode || '',
-        batchCode: o.batchCode || o.section || o.sectionCode || '',
+        units: units ?? 0,
+        unitsAvailable: units !== null,
+        section: sectionCode,
+        batchCode: sectionCode,
+        sectionCode,
         instructor: o.instructor || '',
         instructorUid: o.instructorUid || '',
         schedule: o.schedule || '',
@@ -239,6 +272,14 @@ router.get('/', requireRole('admin', 'faculty', 'cashier', 'student'), async (re
         status: normalizeStatus(o.status, 'OPEN'),
       }
     })
+
+    if (unitLookupIssues.length > 0) {
+      console.warn('[offerings] Unit values could not be resolved from subject or offering records', {
+        periodKey: periodKey || null,
+        issueCount: unitLookupIssues.length,
+        samples: unitLookupIssues.slice(0, 10),
+      })
+    }
 
     list.sort(
       (a, b) =>
@@ -257,28 +298,28 @@ router.post('/', requireRole('admin'), async (req, res) => {
     const docId = docIdFor(payload.periodKey, payload.subjectCode, payload.section)
 
     await db.runTransaction(async (t) => {
-      const subjRef = db.collection('subjects').doc(payload.subjectCode)
       const offRef = db.collection('offerings').doc(docId)
       const periodOfferingsQuery = db
         .collection('offerings')
         .where('periodKey', '==', payload.periodKey)
 
-      const [period, subjSnap, offSnap, selectedInstructor, existingOfferings] = await Promise.all([
+      const [period, subjectsSnapshot, offSnap, selectedInstructor, existingOfferings] = await Promise.all([
         readPeriod(t, db, payload.periodKey),
-        t.get(subjRef),
+        t.get(db.collection('subjects')),
         t.get(offRef),
         resolveInstructor(t, db, payload),
         t.get(periodOfferingsQuery),
       ])
+      const subject = findSubjectRecordByCode(subjectsSnapshot, payload.subjectCode)
       await assertRoomsExist(t, db, payload.scheduleSlots)
       readRequiredInstructor(selectedInstructor.instructor)
 
       if (!period) throw new HttpError(404, 'Academic period not found')
       assertEditable(period)
-      if (!subjSnap.exists) {
+      if (!subject) {
         throw new HttpError(404, 'Subject ' + payload.subjectCode + ' not found')
       }
-      if (normalizeStatus(subjSnap.data().status) === 'INACTIVE') {
+      if (normalizeStatus(subject.status) === 'INACTIVE') {
         throw new HttpError(400, payload.subjectCode + ' is inactive and cannot be offered')
       }
       if (offSnap.exists) {
@@ -376,7 +417,7 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
           if (document.id === id) return false
           const offering = document.data()
           return offering.subjectCode === current.subjectCode &&
-            (offering.section || offering.batchCode) === payload.section
+            normalizeOfferingBatchCode(offering) === payload.section
         })
         if (duplicateSection) {
           throw new HttpError(
@@ -415,9 +456,11 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
         ...selectedInstructor,
         updatedAt: new Date(),
       }
-      if (payload.section !== undefined) {
-        update.section = payload.section
-        update.batchCode = payload.section
+      const section = payload.section ?? normalizeOfferingBatchCode(current)
+      if (section) {
+        update.section = section
+        update.batchCode = section
+        update.sectionCode = section
       }
       if (payload.scheduleSlots !== undefined) {
         update.scheduleSlots = payload.scheduleSlots

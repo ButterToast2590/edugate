@@ -5,6 +5,7 @@ import shared, {
   findStudentScheduleConflict,
   findCurriculumByCourseCode,
   normalizeCourseKey,
+  normalizeOfferingBatchCode,
   normalizeStatus,
   readCurrencyAmount,
   readFeeName,
@@ -16,6 +17,18 @@ assert.strictEqual(typeof normalizeStatus, 'function')
 assert.strictEqual(normalizeStatus(' active '), 'ACTIVE')
 assert.strictEqual(shared.normalizeStatus('inactive'), 'INACTIVE')
 assert.strictEqual(normalizeCourseKey('BSCpE-26-01'), 'BSCPE-26-01')
+assert.strictEqual(
+  normalizeOfferingBatchCode({ batchCode: '', section: '', sectionCode: 'bsit-101' }),
+  'BSIT-101'
+)
+assert.strictEqual(
+  normalizeOfferingBatchCode({
+    batchCode: '',
+    section: 'OLD-SECTION',
+    sectionCode: ' bsit-101 ',
+  }),
+  'BSIT-101'
+)
 assert.strictEqual(typeof findCurriculumByCourseCode, 'function')
 assert.strictEqual(typeof filterAndGroupSubjects, 'function')
 assert.strictEqual(typeof findScheduleConflict, 'function')

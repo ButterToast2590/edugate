@@ -1,9 +1,7 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { signOut } from 'firebase/auth'
-import { auth } from '../firebase'
 import { apiFetch } from '../api'
 import ConfirmDialog from '../components/ConfirmDialog'
+import SignOutButton from '../components/SignOutButton'
 import { useToast } from '../components/toastContext'
 
 const DEFAULT_DOCS = [
@@ -38,7 +36,6 @@ function formatDateTimePH(iso) {
 }
 
 export default function FacultyDashboard() {
-  const navigate = useNavigate()
   const toast = useToast()
 
   const [codeInput, setCodeInput] = useState('')
@@ -400,20 +397,6 @@ export default function FacultyDashboard() {
     toast.success(`Class request ${reviewDecision.toLowerCase()}.`)
   }
 
-  async function doSignOut() {
-    await signOut(auth)
-    navigate('/login')
-  }
-
-  function handleSignOutClick() {
-    if (saving) return
-    if (dirty) {
-      setConfirmAction({ type: 'signout' })
-      return
-    }
-    doSignOut()
-  }
-
   function handleClearClick() {
     if (searching || saving) return
     if (dirty) {
@@ -435,14 +418,10 @@ export default function FacultyDashboard() {
           <p className="text-xs font-semibold uppercase tracking-wide text-muted">APSO University</p>
           <h1 className="text-2xl font-bold text-ink sm:text-3xl">Applicant Document & Enrollment Review</h1>
         </div>
-        <button
-          type="button"
-          onClick={handleSignOutClick}
+        <SignOutButton
           disabled={saving}
-          className="rounded-full border border-line bg-white px-4 py-2 text-sm font-medium text-ink hover:bg-surface disabled:opacity-50"
-        >
-          Sign out
-        </button>
+          warning={dirty ? 'Unsaved Phase 2 document changes will be discarded.' : ''}
+        />
       </div>
 
       {/* Code Lookup (Enrollment Code / Queue Code / UID) */}
@@ -956,19 +935,6 @@ export default function FacultyDashboard() {
         />
       )}
 
-      {confirmAction?.type === 'signout' && (
-        <ConfirmDialog
-          title="Discard unsaved audit changes?"
-          message="You have unsaved Phase 2 document changes. Signing out now will discard them."
-          confirmLabel="Sign out"
-          danger
-          onConfirm={() => {
-            setConfirmAction(null)
-            doSignOut()
-          }}
-          onCancel={() => setConfirmAction(null)}
-        />
-      )}
     </div>
   )
 }

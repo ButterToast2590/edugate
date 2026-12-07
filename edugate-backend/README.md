@@ -60,6 +60,78 @@ The script uses the local `serviceAccountKey.json` and indexes existing student 
 
 If multiple existing profiles have the same normalized full name, the backfill records every UID under one reserved name key and reports the number of duplicate name groups. Review those profiles; the index prevents new matching registrations but does not merge or modify existing accounts. Rerun the script after resolving records or when indexing newly imported student profiles.
 
+## BSIT Year 1 offering schedule setup
+
+`scripts/upsertBSITYearOneOfferings.js` can preview or upsert the nine
+`BSIT-26-01` Year 1, Semester 1 offerings for `2026-2027-S1`. It defaults to
+dry-run and writes only when both `APPLY=true` and `DRY_RUN=false` are set.
+Use `--sections BSIT-101,BSIT-102` (or repeat `--section`) to target multiple
+sections. Without `--config`, newly created offerings remain closed.
+
+For schedule setup, provide a JSON file with an entry for each of the nine
+curriculum subject codes in every selected section:
+
+```json
+{
+  "sections": {
+    "BSIT-101": {
+      "CITE1003": {
+        "instructorUid": "FACULTY_UID",
+        "room": "ROOM_CODE",
+        "scheduleSlots": [
+          { "day": "Monday", "startTime": "07:00", "endTime": "08:00" }
+        ],
+        "status": "OPEN"
+      }
+    }
+  }
+}
+```
+
+The abbreviated example above must be expanded to all nine target subjects.
+Rooms must resolve to records in `rooms`, and instructors must be active
+School Personnel (`role: "faculty"`) in `users`. Each slot must be at least one
+hour, between 7:00 AM and 7:00 PM; a slot-level `room` overrides the subject's
+default `room`. The script validates room/instructor references and schedule
+conflicts, prints the full proposed slots and assignments during dry-run, and
+refuses config-based schedule updates to offerings with enrollment history.
+
+Preview first:
+
+```powershell
+node scripts/upsertBSITYearOneOfferings.js --sections BSIT-101,BSIT-102 --config .\offering-assignments.json
+```
+
+Only after reviewing the preview, explicitly enable writes in the current
+PowerShell session and run the same command:
+
+```powershell
+$env:APPLY = "true"
+$env:DRY_RUN = "false"
+node scripts/upsertBSITYearOneOfferings.js --sections BSIT-101,BSIT-102 --config .\offering-assignments.json
+```
+
+The script merges into `offerings` only; it does not alter `subjects`,
+`curricula`, `users`, or `edugate-backend/env`.
+
+To list resource identifiers without accessing the offerings collection:
+
+```powershell
+node scripts/upsertBSITYearOneOfferings.js --list-resources
+```
+
+To create a local JSON template using active faculty UIDs and registered room
+codes, with one-hour weekday slots checked against current period offerings:
+
+```powershell
+node scripts/upsertBSITYearOneOfferings.js --write-sample-config .\offering-assignments.json
+```
+
+Sample generation defaults to `BSIT-101`; pass `--section` or `--sections` to
+choose other or multiple sections. It never writes to Firestore and refuses to
+overwrite an existing output file. Review and edit the generated schedule
+before using it with the regular dry-run/apply workflow above.
+
 ## New applicant document and enrollment flow
 
 New applicants use the student portal's document-submission appointment before class enrollment:

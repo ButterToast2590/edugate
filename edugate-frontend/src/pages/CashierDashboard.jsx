@@ -1,9 +1,7 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { signOut } from 'firebase/auth'
-import { auth } from '../firebase'
 import { apiFetch } from '../api'
 import ConfirmDialog from '../components/ConfirmDialog'
+import SignOutButton from '../components/SignOutButton'
 
 function formatCurrency(cents) {
   return new Intl.NumberFormat('en-PH', {
@@ -25,7 +23,6 @@ function formatPaymentDate(value) {
 }
 
 export default function CashierDashboard() {
-  const navigate = useNavigate()
   const [code, setCode] = useState('')
   const [receiptNumber, setReceiptNumber] = useState('')
   const [paymentPlanId, setPaymentPlanId] = useState('')
@@ -97,11 +94,6 @@ export default function CashierDashboard() {
     )
   }
 
-  async function handleSignOut() {
-    await signOut(auth)
-    navigate('/login')
-  }
-
   const cashierPaymentOptions = (record?.cashierPaymentOptions || []).filter(Boolean)
   const selectedPlan = cashierPaymentOptions.find((option) => option.id === paymentPlanId)
   const studentSelectedPlan = record?.assessment?.selectedPlan
@@ -114,13 +106,9 @@ export default function CashierDashboard() {
             <p className="text-xs font-semibold uppercase tracking-wide text-muted">APSO University</p>
             <h1 className="text-2xl font-bold">Cashier Portal</h1>
           </div>
-          <button
-            type="button"
-            onClick={handleSignOut}
-            className="rounded-full border border-line bg-white px-4 py-2 text-sm font-semibold text-ink hover:bg-surface"
-          >
-            Sign out
-          </button>
+          <SignOutButton
+            disabled={processing}
+          />
         </header>
 
         <section className="rounded-card border border-line bg-white p-5 shadow-sm sm:p-6 print:hidden">
