@@ -82,7 +82,7 @@ function getShiftTimerStatus(appointment, nowMs) {
     return {
       label: 'Shift status',
       text: `Scheduled for ${appointment.date} (timer starts on visit date)`,
-      tone: 'text-[#007AFF]',
+      tone: 'text-navy-primary',
     }
   }
   if (appointment.date < todayManila) {
@@ -109,7 +109,7 @@ function getShiftTimerStatus(appointment, nowMs) {
     return {
       label: 'Active shift — ends in',
       text: formatDuration(endMs - nowMs),
-      tone: 'text-[#007AFF]',
+      tone: 'text-navy-primary',
     }
   }
 
@@ -348,7 +348,7 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
             <div>
               <div className="font-semibold text-slate-900">Core requirements still needed</div>
               {missingDocIds.length === 0 ? (
-                <p className="mt-1.5 font-medium text-[#007AFF]">All required documents accounted for</p>
+                <p className="mt-1.5 font-medium text-navy-primary">All required documents accounted for</p>
               ) : (
                 <ul className="mt-1.5 list-disc space-y-1 pl-4 text-slate-700">
                   {missingDocIds.map((id) => (
@@ -473,10 +473,10 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
                       checked={isChecked}
                       disabled={booking || cancelling}
                       onChange={() => (isCore ? toggleDoc(doc.id) : toggleToFollow(doc.id))}
-                      className="h-4 w-4 rounded accent-[#007AFF]"
+                      className="h-4 w-4 rounded accent-soft-gold"
                     />
                     <span className="flex-1">{doc.label}</span>
-                    <span className={`text-[10px] font-semibold ${isCore ? 'text-[#007AFF]' : 'text-amber-700'}`}>
+                    <span className={`text-[10px] font-semibold ${isCore ? 'text-navy-primary' : 'text-amber-700'}`}>
                       {isCore ? 'CORE REQUIREMENT' : isChecked ? 'TO FOLLOW / PENDING RELEASE' : 'SUBMIT WHEN AVAILABLE'}
                     </span>
                   </label>
@@ -516,7 +516,7 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
                         slot.isFull
                           ? 'cursor-not-allowed border-white/60 bg-white/35 text-slate-400'
                           : picked
-                            ? 'border-[#007AFF]/60 bg-white/90 text-slate-900 shadow-sm'
+                            ? 'border-soft-gold bg-warm-beige/70 text-slate-900 shadow-sm'
                             : 'border-white/80 bg-white/60 hover:bg-white/85'
                       }`}
                     >
@@ -527,7 +527,7 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
                           disabled={slot.isFull || booking || cancelling}
                           checked={picked}
                           onChange={() => setSelectedWindowId(slot.id)}
-                          className="accent-[#007AFF]"
+                          className="accent-soft-gold"
                         />
                         <span className="font-medium">{slot.label}</span>
                       </div>
@@ -543,7 +543,7 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
             <button
               type="submit"
               disabled={booking || cancelling || !profile?.emailVerified || !allDocsChecked || loadingSlots}
-              className="mt-5 w-full rounded-full bg-[#007AFF] px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-600 disabled:opacity-40"
+              className="mt-5 w-full rounded-full bg-soft-gold px-4 py-2.5 text-xs font-semibold text-navy-primary shadow-sm transition hover:brightness-95 disabled:opacity-40"
             >
               {!profile?.emailVerified
                 ? 'Verify email to request appointment'

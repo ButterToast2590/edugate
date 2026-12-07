@@ -99,7 +99,7 @@ export default function CashierDashboard() {
   const studentSelectedPlan = record?.assessment?.selectedPlan
 
   return (
-    <main className="min-h-screen bg-surface px-4 py-8 text-ink sm:px-6">
+    <main className="playful-page-background min-h-screen px-4 py-8 text-ink sm:px-6">
       <div className="mx-auto max-w-5xl">
         <header className="mb-6 flex flex-wrap items-center justify-between gap-3 print:hidden">
           <div>

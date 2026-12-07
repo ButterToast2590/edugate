@@ -762,7 +762,7 @@ export default function StudentDashboard() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-100 via-sky-50/70 to-indigo-50/60 p-6 text-sm text-slate-600">
+      <div className="playful-page-background min-h-screen p-6 text-sm text-slate-600">
         <div className="mx-auto flex max-w-6xl justify-end">
           <SignOutButton />
         </div>
@@ -772,7 +772,7 @@ export default function StudentDashboard() {
   }
   if (error) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-100 via-sky-50/70 to-indigo-50/60 p-6">
+      <div className="playful-page-background min-h-screen p-6">
         <div className="mx-auto flex max-w-6xl items-start justify-between gap-4 rounded-3xl border border-white/80 bg-white/75 p-4 text-sm text-slate-800 shadow-sm backdrop-blur-xl">
           <p>{error}</p>
           <SignOutButton />
@@ -856,7 +856,7 @@ export default function StudentDashboard() {
       ]
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-100 via-sky-50/70 to-indigo-50/60">
+    <div className="playful-page-background min-h-screen">
       <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
         <div className="rounded-[28px] border border-white/85 bg-white/75 p-5 shadow-[0_10px_34px_rgba(15,23,42,0.06)] ring-1 ring-slate-900/5 backdrop-blur-2xl sm:p-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
@@ -959,7 +959,7 @@ export default function StudentDashboard() {
               <>
                 Active Period: <strong className="text-slate-900">{currentPeriod.label}</strong> •{' '}
                 {currentPeriod.enrollmentOpen ? (
-                  <span className="font-medium text-[#007AFF]">Enrollment open</span>
+                  <span className="font-medium text-navy-primary">Enrollment open</span>
                 ) : (
                   <span className="font-medium text-slate-500">Enrollment closed</span>
                 )}
@@ -1035,7 +1035,7 @@ export default function StudentDashboard() {
                         aria-disabled={studentTab.locked || undefined}
                         className={`rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
                           tab === studentTab.id
-                            ? 'bg-slate-900 text-white shadow-sm'
+                            ? 'bg-soft-gold text-navy-primary shadow-sm'
                             : studentTab.locked
                               ? 'cursor-not-allowed border border-slate-200 bg-slate-100/70 text-slate-400'
                               : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
@@ -1051,7 +1051,7 @@ export default function StudentDashboard() {
                       onClick={() => setTab('checklist')}
                       className={`rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
                         tab === 'checklist'
-                          ? 'bg-slate-900 text-white shadow-sm'
+                          ? 'bg-soft-gold text-navy-primary shadow-sm'
                           : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
                       }`}
                     >
@@ -1094,7 +1094,7 @@ export default function StudentDashboard() {
                           onClick={() => setOfferingScope('curriculum')}
                           className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
                             activeOfferingScope === 'curriculum'
-                              ? 'bg-[#007AFF] text-white shadow-sm'
+                              ? 'bg-soft-gold text-navy-primary shadow-sm'
                               : 'text-slate-700 hover:text-slate-900'
                           }`}
                         >
@@ -1105,7 +1105,7 @@ export default function StudentDashboard() {
                           onClick={() => setOfferingScope('all')}
                           className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
                             activeOfferingScope === 'all'
-                              ? 'bg-[#007AFF] text-white shadow-sm'
+                              ? 'bg-soft-gold text-navy-primary shadow-sm'
                               : 'text-slate-700 hover:text-slate-900'
                           }`}
                         >
@@ -1118,7 +1118,7 @@ export default function StudentDashboard() {
                             type="checkbox"
                             checked={excludeSaturday}
                             onChange={(event) => setExcludeSaturday(event.target.checked)}
-                            className="h-4 w-4 accent-[#007AFF]"
+                            className="h-4 w-4 accent-soft-gold"
                           />
                           Exclude Saturday
                         </label>
@@ -1127,7 +1127,7 @@ export default function StudentDashboard() {
                             type="checkbox"
                             checked={excludeSevenAm}
                             onChange={(event) => setExcludeSevenAm(event.target.checked)}
-                            className="h-4 w-4 accent-[#007AFF]"
+                            className="h-4 w-4 accent-soft-gold"
                           />
                           Exclude 7:00 AM
                         </label>
@@ -1491,7 +1491,7 @@ export default function StudentDashboard() {
                                         }
                                         checked={checked}
                                         onChange={() => toggleOffering(offering.id)}
-                                        className="h-4 w-4 rounded accent-[#007AFF]"
+                                        className="h-4 w-4 rounded accent-soft-gold"
                                       />
                                     </td>
                                     <td className="p-3.5">
@@ -1545,7 +1545,7 @@ export default function StudentDashboard() {
                         ? !selectedBatchGroup?.complete
                         : selectedIds.length === 0 || uniqueSelectedConflicts.length > 0)
                     }
-                    className="rounded-full bg-[#007AFF] px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-600 disabled:opacity-45"
+                    className="rounded-full bg-soft-gold px-5 py-2.5 text-sm font-semibold text-navy-primary shadow-sm transition hover:brightness-95 disabled:opacity-45"
                   >
                     {submitting
                       ? 'Submitting...'
@@ -1929,7 +1929,7 @@ export default function StudentDashboard() {
                     type="button"
                     disabled={savingBatch || dirtyCodes.length === 0}
                     onClick={handleSaveBatchGrades}
-                    className="rounded-full bg-[#007AFF] px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-600 disabled:opacity-40"
+                    className="rounded-full bg-soft-gold px-4 py-2 text-xs font-semibold text-navy-primary shadow-sm transition hover:brightness-95 disabled:opacity-40"
                   >
                     {savingBatch ? 'Saving all...' : `Save all changes (${dirtyCodes.length})`}
                   </button>
@@ -1948,7 +1948,7 @@ export default function StudentDashboard() {
                       onClick={() => setChecklistFilter(key)}
                       className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
                         checklistFilter === key
-                          ? 'bg-slate-900 text-white'
+                          ? 'bg-soft-gold text-navy-primary'
                           : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
                       }`}
                     >
@@ -2059,7 +2059,7 @@ export default function StudentDashboard() {
                                       {displayGrade}
                                     </span>
                                     {isDirty && (
-                                      <div className="mt-1 text-[11px] font-medium text-[#007AFF]">
+                                      <div className="mt-1 text-[11px] font-medium text-navy-primary">
                                         Unsaved
                                       </div>
                                     )}

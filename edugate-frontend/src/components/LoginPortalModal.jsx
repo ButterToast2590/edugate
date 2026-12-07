@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { createPortal } from 'react-dom'
 import { signInWithEmailAndPassword, signOut } from 'firebase/auth'
 import { auth } from '../firebase'
 import shared from 'edugate-shared'
@@ -8,17 +9,17 @@ const PERSONNEL_ROLES = ['admin', 'faculty', 'cashier']
 const API = import.meta.env.VITE_API_URL || 'http://localhost:5000'
 const FORGOT_PASSWORD_COOLDOWN_SECONDS = 60
 
-export default function LoginModal({ onClose }) {
+export default function LoginPortalModal({ onClose }) {
   const navigate = useNavigate()
-  const [portal, setPortal] = useState(null)
+  const [activePortalRole, setActivePortalRole] = useState(null)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [showPassword, setShowPassword] = useState(false)
+  const [isPasswordVisible, setIsPasswordVisible] = useState(false)
   const [error, setError] = useState('')
   const [status, setStatus] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [forgotLoading, setForgotLoading] = useState(false)
-  const [forgotCooldown, setForgotCooldown] = useState(0)
+  const [isLoginRequestLoading, setIsLoginRequestLoading] = useState(false)
+  const [isForgotPasswordRequestLoading, setIsForgotPasswordRequestLoading] = useState(false)
+  const [forgotPasswordCooldownSeconds, setForgotPasswordCooldownSeconds] = useState(0)
 
   useEffect(() => {
     const onKey = (e) => e.key === 'Escape' && onClose()
@@ -27,15 +28,15 @@ export default function LoginModal({ onClose }) {
   }, [onClose])
 
   useEffect(() => {
-    if (forgotCooldown <= 0) return
+    if (forgotPasswordCooldownSeconds <= 0) return
     const timer = window.setTimeout(() => {
-      setForgotCooldown((seconds) => Math.max(0, seconds - 1))
+      setForgotPasswordCooldownSeconds((seconds) => Math.max(0, seconds - 1))
     }, 1000)
     return () => window.clearTimeout(timer)
-  }, [forgotCooldown])
+  }, [forgotPasswordCooldownSeconds])
 
   function back() {
-    setPortal(null)
+    setActivePortalRole(null)
     setError('')
     setStatus('')
     setEmail('')
@@ -44,10 +45,10 @@ export default function LoginModal({ onClose }) {
 
   async function handleForgotPassword(event) {
     event.preventDefault()
-    if (forgotLoading || forgotCooldown > 0) return
+    if (isForgotPasswordRequestLoading || forgotPasswordCooldownSeconds > 0) return
     setError('')
     setStatus('')
-    setForgotLoading(true)
+    setIsForgotPasswordRequestLoading(true)
     try {
       const personalEmail = shared.readStudentEmail(email)
       const response = await fetch(API + '/api/students/forgot-password', {
@@ -59,12 +60,12 @@ export default function LoginModal({ onClose }) {
       if (response.status === 429) {
         const retryHeader = response.headers.get('Retry-After')
         const seconds = Number(result?.retryAfterSeconds || retryHeader || 60)
-        setForgotCooldown(Number.isFinite(seconds) && seconds > 0 ? seconds : 60)
+        setForgotPasswordCooldownSeconds(Number.isFinite(seconds) && seconds > 0 ? seconds : 60)
         setStatus(result?.error || 'Too many password reset requests. Please wait before trying again.')
       } else if (!response.ok) {
         setError(result?.error || 'Could not process the password reset request. Please try again.')
       } else {
-        setForgotCooldown(FORGOT_PASSWORD_COOLDOWN_SECONDS)
+        setForgotPasswordCooldownSeconds(FORGOT_PASSWORD_COOLDOWN_SECONDS)
         setStatus(result?.message || 'If an account exists for this personal email, password reset instructions have been sent.')
       }
     } catch (error) {
@@ -74,25 +75,25 @@ export default function LoginModal({ onClose }) {
       }
       setStatus('If an account exists for this personal email, password reset instructions have been sent.')
     } finally {
-      setForgotLoading(false)
+      setIsForgotPasswordRequestLoading(false)
     }
   }
 
   async function handleLogin(e) {
     e.preventDefault()
     setError('')
-    setLoading(true)
+    setIsLoginRequestLoading(true)
     try {
       const cred = await signInWithEmailAndPassword(auth, email, password)
       const token = await cred.user.getIdTokenResult()
       const role = token.claims.role
       const allowed =
-        portal === 'student' ? role === 'student' : PERSONNEL_ROLES.includes(role)
+        activePortalRole === 'student' ? role === 'student' : PERSONNEL_ROLES.includes(role)
 
       if (!allowed) {
         await signOut(auth)
         setError(
-          portal === 'student'
+          activePortalRole === 'student'
             ? 'This is not a student account. Use the Staff Portal.'
             : 'This is not a staff account. Use the Student Portal.'
         )
@@ -102,60 +103,63 @@ export default function LoginModal({ onClose }) {
     } catch {
       setError('Incorrect email or password.')
     } finally {
-      setLoading(false)
+      setIsLoginRequestLoading(false)
     }
   }
 
   const field =
-    'w-full rounded-xl bg-surface px-4 py-3 outline-none focus:ring-2 focus:ring-ios-blue'
+    'w-full rounded-xl bg-page-surface px-4 py-3 outline-none focus:ring-2 focus:ring-soft-gold'
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-navy-deep/70 p-4 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-sm rounded-card bg-white p-6 shadow-2xl"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="login-modal-title"
+        className="w-full max-w-sm rounded-[28px] border border-border-subtle bg-card-surface p-6 text-navy-primary shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-5 flex items-center justify-between">
-          {portal ? (
-            <button onClick={back} className="text-sm font-semibold text-ios-blue">
+          {activePortalRole ? (
+            <button onClick={back} className="text-sm font-semibold text-navy-primary">
               ‹ Back
             </button>
           ) : (
-            <h2 className="text-lg font-bold">Log in</h2>
+            <h2 id="login-modal-title" className="text-lg font-bold">Log in</h2>
           )}
           <button
             onClick={onClose}
             aria-label="Close"
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-surface text-muted hover:bg-line"
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-page-surface text-text-secondary hover:bg-warm-beige"
           >
             ✕
           </button>
         </div>
 
-        {!portal && (
+        {!activePortalRole && (
           <div className="space-y-3">
             <button
-              onClick={() => setPortal('student')}
-              className="w-full rounded-full border border-line py-3 font-semibold hover:bg-surface"
+              onClick={() => setActivePortalRole('student')}
+              className="w-full rounded-full border border-border-subtle py-3 font-semibold hover:bg-page-surface"
             >
               Student Portal
             </button>
             <button
-              onClick={() => setPortal('personnel')}
-              className="w-full rounded-full bg-ios-blue py-3 font-semibold text-white hover:bg-ios-blue-dark"
+              onClick={() => setActivePortalRole('personnel')}
+              className="w-full rounded-full bg-soft-gold py-3 font-semibold text-navy-primary hover:brightness-95"
             >
               Staff Portal
             </button>
           </div>
         )}
 
-        {portal && (
+        {activePortalRole && (
           <form onSubmit={handleLogin} className="space-y-3">
-            <h2 className="text-xl font-bold">
-              {portal === 'student' ? 'Student Portal' : 'Staff Portal'}
+            <h2 id="login-modal-title" className="text-xl font-bold">
+              {activePortalRole === 'student' ? 'Student Portal' : 'Staff Portal'}
             </h2>
             <input
               type="email"
@@ -165,13 +169,13 @@ export default function LoginModal({ onClose }) {
                 setError('')
                 setStatus('')
               }}
-              placeholder={portal === 'student' ? 'Personal email' : 'Staff email'}
+              placeholder={activePortalRole === 'student' ? 'Personal email' : 'Staff email'}
               className={field}
               required
             />
             <div className="relative">
               <input
-                type={showPassword ? 'text' : 'password'}
+                type={isPasswordVisible ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Password"
@@ -181,25 +185,30 @@ export default function LoginModal({ onClose }) {
               />
               <button
                 type="button"
-                onClick={() => setShowPassword((visible) => !visible)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                aria-pressed={showPassword}
-                className="absolute inset-y-0 right-3 text-sm font-medium text-ios-blue"
+                onClick={() => setIsPasswordVisible((visible) => !visible)}
+                aria-label={isPasswordVisible ? 'Hide password' : 'Show password'}
+                aria-pressed={isPasswordVisible}
+                className="absolute inset-y-0 right-3 text-sm font-medium text-navy-primary"
               >
-                {showPassword ? 'Hide' : 'Show'}
+                {isPasswordVisible ? 'Hide' : 'Show'}
               </button>
             </div>
-            {portal === 'student' && (
+            {activePortalRole === 'student' && (
               <button
                 type="button"
                 onClick={handleForgotPassword}
-                disabled={loading || forgotLoading || forgotCooldown > 0 || !email.trim()}
-                className="text-sm font-medium text-ios-blue hover:underline disabled:opacity-50"
+                disabled={
+                  isLoginRequestLoading ||
+                  isForgotPasswordRequestLoading ||
+                  forgotPasswordCooldownSeconds > 0 ||
+                  !email.trim()
+                }
+                className="text-sm font-medium text-navy-primary hover:underline disabled:opacity-50"
               >
-                {forgotLoading
+                {isForgotPasswordRequestLoading
                   ? 'Sending...'
-                  : forgotCooldown > 0
-                    ? `Try again in ${forgotCooldown}s`
+                  : forgotPasswordCooldownSeconds > 0
+                    ? `Try again in ${forgotPasswordCooldownSeconds}s`
                     : 'Forgot password?'}
               </button>
             )}
@@ -207,14 +216,15 @@ export default function LoginModal({ onClose }) {
             {status && <p role="status" className="text-sm text-green-700">{status}</p>}
             <button
               type="submit"
-              disabled={loading}
-              className="w-full rounded-full bg-ios-blue py-3 font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
+              disabled={isLoginRequestLoading}
+              className="w-full rounded-full bg-soft-gold py-3 font-semibold text-navy-primary hover:brightness-95 disabled:opacity-50"
             >
-              {loading ? 'Logging in...' : 'Log in'}
+              {isLoginRequestLoading ? 'Logging in...' : 'Log in'}
             </button>
           </form>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   )
 }

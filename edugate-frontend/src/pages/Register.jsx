@@ -259,7 +259,7 @@ export default function Register() {
   const selectedProgram = programs.find((program) => program.code === form.programCode)
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-100 via-sky-50/70 to-indigo-50/60 px-4 py-8 sm:px-6 sm:py-12">
+    <div className="playful-page-background min-h-screen px-4 py-8 sm:px-6 sm:py-12">
       <div className="mx-auto max-w-3xl">
         <div className="mb-6 flex items-center justify-between">
           <div>
@@ -276,14 +276,14 @@ export default function Register() {
 
         <ol
           aria-label="Registration progress"
-          className="relative mb-5 grid grid-cols-4 overflow-hidden rounded-2xl border border-white/80 bg-white/70 p-2 shadow-sm backdrop-blur-xl"
+          className="relative mb-5 grid grid-cols-4 overflow-hidden rounded-[24px] border border-line bg-white/75 p-2 shadow-sm backdrop-blur-xl"
         >
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute left-[12.5%] right-[12.5%] top-[31px] h-0.5 bg-slate-200"
+            className="pointer-events-none absolute left-[12.5%] right-[12.5%] top-[31px] h-0 border-t border-dashed border-border-subtle"
           >
             <span
-              className="block h-full bg-[#007AFF] transition-[width] duration-300"
+              className="absolute left-0 top-[-1px] block h-0.5 rounded-full bg-soft-gold transition-[width] duration-300"
               style={{ width: `${((step - 1) / (REGISTRATION_STEPS.length - 1)) * 100}%` }}
             />
           </span>
@@ -295,7 +295,7 @@ export default function Register() {
                 <span
                   className={`mx-auto flex h-7 w-7 items-center justify-center rounded-full text-xs font-semibold ring-4 ring-white ${
                     active
-                      ? 'bg-[#007AFF] text-white ring-4 ring-blue-100'
+                      ? 'bg-soft-gold text-navy-primary ring-4 ring-warm-beige'
                       : complete
                         ? 'bg-slate-800 text-white'
                         : 'bg-slate-200 text-slate-600'
@@ -326,7 +326,7 @@ export default function Register() {
           {step === 1 && (
             <section aria-labelledby="student-type-heading" className="space-y-4">
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wide text-[#007AFF]">Stage 1 of 4</p>
+                <p className="text-xs font-semibold uppercase tracking-wide text-navy-primary">Stage 1 of 4</p>
                 <h2 id="student-type-heading" className="mt-1 text-xl font-semibold text-ink sm:text-2xl">
                   What type of student are you?
                 </h2>
@@ -352,7 +352,7 @@ export default function Register() {
                     key={option.value}
                     className={`flex cursor-pointer items-start gap-3 rounded-2xl border p-4 transition ${
                       form.enrollmentType === option.value
-                        ? 'border-[#007AFF]/60 bg-blue-50/70 ring-2 ring-blue-100'
+                        ? 'border-soft-gold bg-warm-beige/70 ring-2 ring-warm-beige'
                         : 'border-line bg-white/70 hover:bg-surface'
                     }`}
                   >
@@ -368,7 +368,7 @@ export default function Register() {
                       }}
                       aria-invalid={Boolean(fieldErrors.enrollmentType)}
                       aria-describedby={fieldErrors.enrollmentType ? 'enrollmentType-error' : undefined}
-                      className="mt-1 h-4 w-4 accent-[#007AFF]"
+                      className="mt-1 h-4 w-4 accent-soft-gold"
                     />
                     <span>
                       <span className="block text-sm font-semibold text-ink">{option.title}</span>
@@ -385,7 +385,7 @@ export default function Register() {
                   <p className="mt-1 text-muted">
                     Existing student accounts are provided by the school. Continue to sign in rather than creating a new application.
                   </p>
-                  <Link to="/login" className="mt-3 inline-flex rounded-full bg-[#007AFF] px-4 py-2 text-xs font-semibold text-white hover:bg-blue-600">
+                  <Link to="/login" className="mt-3 inline-flex rounded-full bg-soft-gold px-4 py-2 text-xs font-semibold text-navy-primary hover:brightness-95">
                     Go to student login
                   </Link>
                 </div>
@@ -396,7 +396,7 @@ export default function Register() {
           {step === 2 && (
             <section aria-labelledby="program-heading" className="space-y-5">
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wide text-[#007AFF]">Stage 2 of 4</p>
+                <p className="text-xs font-semibold uppercase tracking-wide text-navy-primary">Stage 2 of 4</p>
                 <h2 id="program-heading" className="mt-1 text-xl font-semibold text-ink sm:text-2xl">
                   Choose your program
                 </h2>
@@ -459,7 +459,7 @@ export default function Register() {
                   <p className="mt-1 text-sm text-muted">
                     New enrollees begin in Year 1. Your academic standing will be confirmed during evaluation.
                   </p>
-                  <p className="mt-3 inline-flex rounded-full bg-white px-3 py-1 text-xs font-semibold text-[#007AFF]">
+                  <p className="mt-3 inline-flex rounded-full bg-white px-3 py-1 text-xs font-semibold text-navy-primary">
                     Year 1
                   </p>
                 </div>
@@ -489,7 +489,7 @@ export default function Register() {
           {step === 3 && (
             <section aria-labelledby="personal-info-heading" className="space-y-5">
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wide text-[#007AFF]">Stage 3 of 4</p>
+                <p className="text-xs font-semibold uppercase tracking-wide text-navy-primary">Stage 3 of 4</p>
                 <h2 id="personal-info-heading" className="mt-1 text-xl font-semibold text-ink sm:text-2xl">
                   Personal information
                 </h2>
@@ -587,7 +587,7 @@ export default function Register() {
                     onClick={() => setShowPassword((visible) => !visible)}
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
                     aria-pressed={showPassword}
-                    className="absolute inset-y-0 right-3 my-auto h-8 rounded-md px-2 text-xs font-semibold text-[#007AFF] hover:bg-blue-50"
+                    className="absolute inset-y-0 right-3 my-auto h-8 rounded-full px-2 text-xs font-semibold text-navy-primary hover:bg-warm-beige"
                   >
                     {showPassword ? 'Hide' : 'Show'}
                   </button>
@@ -617,7 +617,7 @@ export default function Register() {
           {step === 4 && (
             <section aria-labelledby="review-heading" className="space-y-5">
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wide text-[#007AFF]">Stage 4 of 4</p>
+                <p className="text-xs font-semibold uppercase tracking-wide text-navy-primary">Stage 4 of 4</p>
                 <h2 id="review-heading" className="mt-1 text-xl font-semibold text-ink sm:text-2xl">
                   Review your application
                 </h2>

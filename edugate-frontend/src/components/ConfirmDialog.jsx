@@ -37,7 +37,7 @@ export default function ConfirmDialog({
         aria-labelledby="confirm-title"
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
-        className="dialog-pop w-full max-w-md rounded-xl border border-line bg-white p-6 shadow-xl"
+        className="dialog-pop w-full max-w-md rounded-[24px] border border-line bg-white p-6 shadow-xl"
       >
         <h3 id="confirm-title" className="text-lg font-semibold">{title}</h3>
         <p className="mt-2 text-sm/relaxed text-muted">{message}</p>
