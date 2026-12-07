@@ -4,9 +4,14 @@ const { HttpError, sendError } = require('edugate-shared')
 const { requireRole } = require('../middleware/auth')
 const { recordAuditLog } = require('../lib/auditLog')
 const { CASHIER_HANDOFF_COLLECTION } = require('../lib/cashierHandoff')
+const {
+  CASHIER_PAYMENT_OPTIONS,
+  findCashierPaymentOption,
+} = require('../lib/paymentAssessment')
 
 const router = express.Router()
 const db = getFirestore()
+const PAYMENT_METHODS = new Set(['CASH', 'BANK_TRANSFER', 'EWALLET', 'CHECK'])
 
 function readConfirmationCode(value) {
   const code = String(value || '').trim().toUpperCase()
@@ -28,6 +33,14 @@ function readReceiptNumber(value) {
   return receiptNumber
 }
 
+function readPaymentMethod(value) {
+  const paymentMethod = String(value || '').trim().toUpperCase()
+  if (!PAYMENT_METHODS.has(paymentMethod)) {
+    throw new HttpError(400, 'Choose a valid payment method.', 'paymentMethod')
+  }
+  return paymentMethod
+}
+
 function cashierHandoffQuery(code) {
   return db
     .collection(CASHIER_HANDOFF_COLLECTION)
@@ -37,7 +50,6 @@ function cashierHandoffQuery(code) {
 
 function readStudentSummary(student) {
   return {
-    uid: student.uid || '',
     enrollmentNumber: student.enrollmentNumber || '',
     name: [student.firstName, student.middleName, student.lastName].filter(Boolean).join(' '),
     programCode: student.programCode || '',
@@ -85,6 +97,9 @@ router.get('/lookup', requireRole('cashier'), async (req, res) => {
       student: readStudentSummary(studentSnapshot.data()),
       periodKey,
       assessment: assessmentSnapshot.data(),
+      cashierPaymentOptions: CASHIER_PAYMENT_OPTIONS.map(
+        (option) => findCashierPaymentOption(assessmentSnapshot.data(), option.id)
+      ),
       payment: paymentSnapshot.exists ? paymentSnapshot.data() : null,
       raf: rafSnapshot.exists ? rafSnapshot.data() : null,
     })
@@ -97,7 +112,10 @@ router.post('/payments', requireRole('cashier'), async (req, res) => {
   try {
     const code = readConfirmationCode(req.body?.code)
     const receiptNumber = readReceiptNumber(req.body?.receiptNumber)
+    const paymentMethod = readPaymentMethod(req.body?.paymentMethod)
+    const planId = String(req.body?.planId || '').trim().toUpperCase()
     const receivedAmountCents = req.body?.amountCents
+    if (!planId) throw new HttpError(400, 'Choose a payment plan.', 'planId')
     if (!Number.isSafeInteger(receivedAmountCents) || receivedAmountCents < 1) {
       throw new HttpError(400, 'Enter the amount received in whole cents.', 'amountCents')
     }
@@ -156,23 +174,18 @@ router.post('/payments', requireRole('cashier'), async (req, res) => {
       }
 
       const assessment = assessmentSnapshot.data()
-      const selectedPlan = assessment.selectedPlan
-      const expectedAmountCents = selectedPlan?.downPaymentCents
-      if (
-        !selectedPlan ||
-        selectedPlan.id !== handoff.paymentPlanKey ||
-        !Number.isSafeInteger(expectedAmountCents) ||
-        expectedAmountCents < 1
-      ) {
-        return {
-          errorStatus: 409,
-          error: 'The selected payment plan does not match the Cashier handoff. Contact an administrator.',
-        }
-      }
-      if (receivedAmountCents !== expectedAmountCents) {
+      const selectedPlan = findCashierPaymentOption(assessment, planId)
+      if (!selectedPlan) {
         return {
           errorStatus: 400,
-          error: 'Enter the exact selected down-payment amount shown.',
+          error: 'Choose a valid Cashier payment plan.',
+          field: 'planId',
+        }
+      }
+      if (receivedAmountCents !== selectedPlan.downPaymentCents) {
+        return {
+          errorStatus: 400,
+          error: 'Enter the exact amount due for the selected payment plan.',
           field: 'amountCents',
         }
       }
@@ -190,11 +203,15 @@ router.post('/payments', requireRole('cashier'), async (req, res) => {
         periodKey,
         confirmationCode: code,
         paymentPlanKey: selectedPlan.id,
+        paymentPlanLabel: selectedPlan.label,
         amountCents: receivedAmountCents,
+        totalAssessmentCents: assessment.totalCents,
+        paymentMethod,
         receiptNumber,
         status: 'PAID',
         processedByUid: req.user.uid,
         processedByEmail: req.user.email || '',
+        cashierName: req.user.name || req.user.displayName || req.user.email || 'Cashier',
         paidAt: now,
         createdAt: now,
       }
@@ -215,6 +232,11 @@ router.post('/payments', requireRole('cashier'), async (req, res) => {
         totalCents: Number(assessment.totalCents || 0),
         selectedPlan,
         paymentId: paymentRef.id,
+        paymentMethod,
+        receiptNumber,
+        paidAt: now,
+        processedByUid: req.user.uid,
+        cashierName: payment.cashierName,
         status: 'GENERATED',
         generatedAt: now,
       }
@@ -231,7 +253,12 @@ router.post('/payments', requireRole('cashier'), async (req, res) => {
       })
       transaction.set(
         assessmentRef,
-        { paymentStatus: 'PAID', paymentId: paymentRef.id, paidAt: now },
+        {
+          cashierSelectedPlan: selectedPlan,
+          paymentStatus: 'PAID',
+          paymentId: paymentRef.id,
+          paidAt: now,
+        },
         { merge: true }
       )
 
@@ -248,8 +275,7 @@ router.post('/payments', requireRole('cashier'), async (req, res) => {
       await recordAuditLog(db, req.user, {
         action: 'cashier.payment.processed',
         targetType: 'student_payment',
-        targetId: result.payment?.id,
-        summary: 'Processed the student down payment and generated the RAF.',
+        summary: `Processed a ${result.payment.paymentMethod} payment and released the official RAF.`,
       })
     }
     res.json(result)

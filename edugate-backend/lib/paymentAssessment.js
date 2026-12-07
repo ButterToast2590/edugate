@@ -2,6 +2,10 @@ const DOWN_PAYMENT_OPTIONS = [
   { id: 'LOW', label: 'Low down payment', percentage: 30 },
   { id: 'HIGH', label: 'High down payment', percentage: 50 },
 ]
+const CASHIER_PAYMENT_OPTIONS = [
+  ...DOWN_PAYMENT_OPTIONS,
+  { id: 'FULL', label: 'Full payment', percentage: 100 },
+]
 
 function calculateAssessment(units, tuitionRateCents, fixedFees) {
   const numericUnits = Number(units)
@@ -56,8 +60,25 @@ function findPaymentOption(assessment, optionId) {
   return assessment.paymentOptions.find((option) => option.id === normalizedOptionId) || null
 }
 
+function findCashierPaymentOption(assessment, optionId) {
+  const normalizedOptionId = String(optionId || '').trim().toUpperCase()
+  const option = CASHIER_PAYMENT_OPTIONS.find((candidate) => candidate.id === normalizedOptionId)
+  if (!option || !Number.isSafeInteger(assessment?.totalCents) || assessment.totalCents < 1) {
+    return null
+  }
+  const amountCents = Math.round((assessment.totalCents * option.percentage) / 100)
+  if (!Number.isSafeInteger(amountCents) || amountCents < 1) return null
+  return {
+    ...option,
+    downPaymentCents: amountCents,
+    remainingCents: assessment.totalCents - amountCents,
+  }
+}
+
 module.exports = {
   DOWN_PAYMENT_OPTIONS,
+  CASHIER_PAYMENT_OPTIONS,
   calculateAssessment,
   findPaymentOption,
+  findCashierPaymentOption,
 }

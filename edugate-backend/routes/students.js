@@ -834,7 +834,7 @@ router.get('/me', requireRole('student'), async (req, res) => {
 
     const subjectMap = new Map(subjectsSnap.docs.map((d) => [d.id, { code: d.id, ...d.data() }]))
 
-    const [currSnap, offSnap, cashierHandoffSnap, assessmentSnap, rafSnap] = await Promise.all([
+    const [currSnap, offSnap, cashierHandoffSnap, assessmentSnap, paymentSnap, rafSnap] = await Promise.all([
       rawProfile.programCode
         ? db.collection('curricula').doc(rawProfile.programCode).get()
         : Promise.resolve(null),
@@ -851,9 +851,19 @@ router.get('/me', requireRole('student'), async (req, res) => {
         ? db.collection('studentAssessments').doc(`${uid}__${currentPeriod.periodKey}`).get()
         : Promise.resolve(null),
       currentPeriod
+        ? db.collection('studentPayments').doc(`${uid}__${currentPeriod.periodKey}`).get()
+        : Promise.resolve(null),
+      currentPeriod
         ? db.collection('rafRecords').doc(`${uid}__${currentPeriod.periodKey}`).get()
         : Promise.resolve(null),
     ])
+    const rafReleased =
+      cashierHandoffSnap?.exists &&
+      cashierHandoffSnap.data().status === 'PAID' &&
+      rafSnap?.exists &&
+      rafSnap.data().status === 'GENERATED' &&
+      paymentSnap?.exists &&
+      paymentSnap.data().status === 'PAID'
     const rawCurrItems = curriculumItemsOf(currSnap)
 
     const allEnrollments = enrollmentsSnap.docs.map((d) => ({ id: d.id, ...d.data() }))
@@ -1074,7 +1084,21 @@ router.get('/me', requireRole('student'), async (req, res) => {
       currentEnrollments,
       offerings,
       paymentAssessment: assessmentSnap?.exists ? assessmentSnap.data() : null,
-      rafRecord: rafSnap?.exists ? rafSnap.data() : null,
+      enrollmentStatus: rafReleased ? 'OFFICIALLY_ENROLLED' : null,
+      paymentSummary: rafReleased
+        ? {
+            amountCents: Number(paymentSnap.data().amountCents || 0),
+            totalAssessmentCents: Number(paymentSnap.data().totalAssessmentCents || 0),
+            paymentPlanLabel:
+              paymentSnap.data().paymentPlanLabel ||
+              rafSnap.data().selectedPlan?.label ||
+              paymentSnap.data().paymentPlanKey ||
+              '',
+            paymentMethod: paymentSnap.data().paymentMethod || '',
+            receiptNumber: paymentSnap.data().receiptNumber || '',
+            paidAt: paymentSnap.data().paidAt || null,
+          }
+        : null,
       cashierConfirmation: cashierHandoffSnap?.exists
         ? cashierHandoffSnap.data().status === 'READY' &&
           cashierHandoffSnap.data().paymentPlanKey

@@ -365,10 +365,6 @@ export default function StudentDashboard() {
     () => activeEnrollments.reduce((sum, e) => sum + Number(e.units || 0), 0),
     [activeEnrollments]
   )
-  const finalizedUnits = useMemo(
-    () => finalizedEnrollments.reduce((sum, e) => sum + Number(e.units || 0), 0),
-    [finalizedEnrollments]
-  )
   const activePaymentAssessment = paymentAssessment || data?.paymentAssessment || null
   const activePaymentPlanKey =
     paymentPlanKey || activePaymentAssessment?.selectedPlan?.id || ''
@@ -862,9 +858,17 @@ export default function StudentDashboard() {
               Faculty has finalized your load. Choose a down-payment option in the Payment plan tab to receive your Cashier code.
             </div>
           )}
-          {profile.emailVerified && data.cashierConfirmation?.status === 'PAID' && (
+          {profile.emailVerified && data.enrollmentStatus === 'OFFICIALLY_ENROLLED' && (
             <div role="status" className="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-sm text-emerald-900">
-              Your payment is recorded. Your RAF is available in Schedule / RAF.
+              <p className="font-semibold">Officially Enrolled — RAF Released at Cashier</p>
+              {data.paymentSummary && (
+                <p className="mt-1 text-xs">
+                  {data.paymentSummary.paymentPlanLabel} · Paid {formatCurrency(data.paymentSummary.amountCents)}
+                  {data.paymentSummary.receiptNumber
+                    ? ` · OR / Reference ${data.paymentSummary.receiptNumber}`
+                    : ''}
+                </p>
+              )}
             </div>
           )}
         </div>
@@ -906,17 +910,6 @@ export default function StudentDashboard() {
                 }`}
               >
                 Curriculum checklist
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('schedule')}
-                className={`rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
-                  tab === 'schedule'
-                    ? 'bg-slate-900 text-white shadow-sm'
-                    : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
-                }`}
-              >
-                Schedule / RAF
               </button>
               <button
                 type="button"
@@ -1298,74 +1291,6 @@ export default function StudentDashboard() {
                   </div>
                 )}
               </div>
-            )}
-
-            {tab === 'schedule' && (
-              <section id="raf-print-area" className="rounded-[24px] border border-white/85 bg-white/75 p-5 shadow-[0_10px_30px_rgba(15,23,42,0.05)] backdrop-blur-2xl print:border-0 print:bg-white print:p-0 print:shadow-none">
-                <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">APSO University</p>
-                    <h2 className="text-lg font-semibold text-slate-900">Registration and Advising Form (RAF)</h2>
-                    <p className="mt-1 text-xs text-slate-600">
-                      {currentPeriod?.label || 'Active Period'} · {profile.programName || profile.programCode} ·
-                      {' '}Year {profile.yearLevel} · {classificationPending ? 'Classification pending' : profile.studentType}
-                    </p>
-                    <p className="mt-1 text-xs text-slate-600">
-                      {profile.firstName} {profile.middleName} {profile.lastName} · Enrollment No. {profile.enrollmentNumber || 'Pending'}
-                    </p>
-                  </div>
-                  {data.rafRecord?.status === 'GENERATED' && data.cashierConfirmation?.status === 'PAID' && (
-                    <button
-                      type="button"
-                      onClick={() => window.print()}
-                      className="rounded-full bg-[#007AFF] px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-600 print:hidden"
-                    >
-                      Print / Save as PDF
-                    </button>
-                  )}
-                </div>
-                {data.rafRecord?.status !== 'GENERATED' || data.cashierConfirmation?.status !== 'PAID' ? (
-                  <p className="rounded-2xl bg-white/70 p-4 text-sm text-slate-600">
-                    The RAF will be generated and made available here after the Cashier records your selected down payment.
-                  </p>
-                ) : (
-                  <>
-                    <div className="mb-3 text-xs font-semibold text-slate-800">
-                      Approved load: {data.rafRecord.units ?? finalizedUnits} units · Down payment received:{' '}
-                      {formatCurrency(data.paymentAssessment?.selectedPlan?.downPaymentCents)}
-                    </div>
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-sm">
-                        <thead className="border-b border-slate-200/70 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                          <tr>
-                            <th className="p-3">Subject</th>
-                            <th className="p-3">Section</th>
-                            <th className="p-3">Schedule</th>
-                            <th className="p-3">Room</th>
-                            <th className="p-3">Instructor</th>
-                            <th className="p-3">Units</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-200/60">
-                          {(data.rafRecord.approvedEnrollments || []).map((enrollment) => (
-                            <tr key={enrollment.id}>
-                              <td className="p-3">
-                                <div className="font-semibold text-slate-900">{enrollment.subjectCode}</div>
-                                <div className="text-xs text-slate-600">{enrollment.subjectTitle}</div>
-                              </td>
-                              <td className="p-3">{enrollment.section}</td>
-                              <td className="p-3">{enrollment.schedule || 'To be announced'}</td>
-                              <td className="p-3">{enrollment.room || 'To be announced'}</td>
-                              <td className="p-3">{enrollment.instructor || 'To be announced'}</td>
-                              <td className="p-3">{enrollment.units}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </>
-                )}
-              </section>
             )}
 
             {tab === 'payment' && (
