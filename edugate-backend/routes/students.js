@@ -19,6 +19,9 @@ const {
   checklistEntryState,
   hasPendingPriorGradeReviews,
   isCurriculumItemThroughTerm,
+  isPriorCurriculumItem,
+  priorCurriculumItems,
+  isStudentChecklistMutationAllowed,
   isPriorChecklistComplete,
   studentTypeFromVerifiedCredits,
 } = require('../lib/studentFlow')
@@ -54,6 +57,42 @@ const MAX_SELF_REPORTED_GRADES = 40
 const VERIFICATION_EMAIL_COOLDOWN_MS = 60 * 1000
 const VERIFICATION_EMAIL_WINDOW_MS = 60 * 60 * 1000
 const MAX_VERIFICATION_EMAILS_PER_WINDOW = 5
+const FORGOT_PASSWORD_WINDOW_MS = 15 * 60 * 1000
+const FORGOT_PASSWORD_MAX_ATTEMPTS = 3
+const forgotPasswordAttemptsByEmail = new Map()
+const forgotPasswordAttemptsByIp = new Map()
+const FIREBASE_WEB_API_KEY =
+  process.env.FIREBASE_WEB_API_KEY || 'AIzaSyCLzoL3jmCDrmoMtkFpt9-j5YRSHE4PAsI'
+
+function pruneForgotPasswordAttempts(attempts, nowMs) {
+  for (const [key, timestamps] of attempts.entries()) {
+    const recent = timestamps.filter((timestamp) => nowMs - timestamp < FORGOT_PASSWORD_WINDOW_MS)
+    if (recent.length === 0) attempts.delete(key)
+    else attempts.set(key, recent)
+  }
+}
+
+function forgotPasswordRateLimit(email, ip) {
+  const nowMs = Date.now()
+  pruneForgotPasswordAttempts(forgotPasswordAttemptsByEmail, nowMs)
+  pruneForgotPasswordAttempts(forgotPasswordAttemptsByIp, nowMs)
+
+  const emailAttempts = forgotPasswordAttemptsByEmail.get(email) || []
+  const ipAttempts = forgotPasswordAttemptsByIp.get(ip) || []
+  if (emailAttempts.length >= FORGOT_PASSWORD_MAX_ATTEMPTS ||
+      ipAttempts.length >= FORGOT_PASSWORD_MAX_ATTEMPTS) {
+    const latest = Math.max(
+      emailAttempts.at(-1) || 0,
+      ipAttempts.at(-1) || 0
+    )
+    return Math.max(1, Math.ceil((FORGOT_PASSWORD_WINDOW_MS - (nowMs - latest)) / 1000))
+  }
+  emailAttempts.push(nowMs)
+  ipAttempts.push(nowMs)
+  forgotPasswordAttemptsByEmail.set(email, emailAttempts)
+  forgotPasswordAttemptsByIp.set(ip, ipAttempts)
+  return 0
+}
 
 const ADMIT_TYPE_MAP = {
   NEW_ENROLLEE: 'FRESHMAN',
@@ -204,7 +243,7 @@ function buildEffectiveGrades(enrollments, priorGradeDocs) {
     })
   }
 
-  // Faculty-approved enrollment grades are the only enrollment grades that count.
+  // School Personnel-approved enrollment grades are the only enrollment grades that count.
   for (const enr of enrollments) {
     if (enr.facultyCheckStatus !== 'APPROVED') continue
     const g = Number(enr.grade)
@@ -266,10 +305,10 @@ function buildApprovedLoadAssessment(student, periodKey, periodLabel, periodEnro
     (enrollment) => enrollment.status === 'APPROVED'
   )
   if (pendingRequests.length > 0) {
-    throw new HttpError(409, 'Wait for Faculty to finish reviewing your class requests before choosing a payment plan')
+    throw new HttpError(409, 'Wait for School Personnel to finish reviewing your class requests before choosing a payment plan')
   }
   if (approvedEnrollments.length === 0) {
-    throw new HttpError(409, 'At least one Faculty-approved class is required before an assessment can be created')
+    throw new HttpError(409, 'At least one School Personnel-approved class is required before an assessment can be created')
   }
   if (!feeSchedule) {
     throw new HttpError(404, 'A tuition and fee schedule is not configured for this program and period')
@@ -326,6 +365,63 @@ router.get('/programs', async (req, res) => {
 })
 
 // Public registration for new enrollees (Freshman, Transferee, Shiftee)
+router.post('/forgot-password', async (req, res) => {
+  try {
+    const email = readStudentEmail(req.body?.email)
+    const ip = String(req.ip || req.socket?.remoteAddress || 'unknown')
+      .trim()
+      .toLowerCase()
+    const retryAfterSeconds = forgotPasswordRateLimit(email, ip)
+    if (retryAfterSeconds > 0) {
+      res.set('Retry-After', String(retryAfterSeconds))
+      res.set('Cache-Control', 'no-store')
+      return res.status(429).json({
+        error: `Too many password reset requests. Try again in ${retryAfterSeconds} seconds.`,
+        retryAfterSeconds,
+        field: 'email',
+      })
+    }
+
+    try {
+      const student = await getAuth().getUserByEmail(email)
+      const role = student.customClaims?.role
+      if (!student.disabled && role === 'student') {
+        try {
+          const resetResponse = await fetch(
+            `https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${encodeURIComponent(FIREBASE_WEB_API_KEY)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                requestType: 'PASSWORD_RESET',
+                email,
+              }),
+            }
+          )
+          if (!resetResponse.ok) {
+            const resetResult = await resetResponse.text()
+            console.error('Firebase password reset email request failed:', resetResult)
+          }
+        } catch (resetError) {
+          console.error('Could not request a Firebase password reset email:', resetError)
+        }
+      }
+    } catch (error) {
+      if (error.code !== 'auth/user-not-found' && !(error instanceof HttpError)) {
+        console.error('Could not verify the student account for password reset:', error)
+      }
+    }
+
+    res.set('Cache-Control', 'no-store')
+    res.json({
+      ok: true,
+      message: 'If an account exists for this personal email, password reset instructions have been sent.',
+    })
+  } catch (err) {
+    sendError(res, err, { authErrors: studentAuthErrors })
+  }
+})
+
 router.post('/register/check', async (req, res) => {
   try {
     const firstName = readFirstName(req.body.firstName)
@@ -454,8 +550,6 @@ router.post('/register', async (req, res) => {
       studentNumber: null,
       email,
       personalEmail: email,
-      institutionalEmail: null,
-      isPersonalEmailActive: true,
       emailVerified: false,
       lifecycleStatus: 'APPLICANT_PENDING_VERIFICATION',
       enrollmentType,
@@ -588,9 +682,12 @@ router.post('/me/verification-email-request', requireRole('student'), async (req
   }
 })
 
-// Save self-inputted prior grades (raw percentage -> 1.00-5.00, UNVERIFIED until faculty check)
+// Save self-inputted prior grades (raw percentage -> 1.00-5.00, UNVERIFIED until School Personnel check)
 router.post('/me/grades', requireRole('student'), async (req, res) => {
   try {
+    if (!isStudentChecklistMutationAllowed('SAVE_GRADE')) {
+      throw new HttpError(403, 'Student grade entry is not available')
+    }
     const rawList = Array.isArray(req.body.grades) ? req.body.grades : [req.body]
     if (rawList.length === 0) {
       throw new HttpError(400, 'Enter at least one grade before saving')
@@ -631,23 +728,22 @@ router.post('/me/grades', requireRole('student'), async (req, res) => {
       const currentSemester = currentPeriod ? Number(currentPeriod.data().semester) || 0 : 0
       const yearLevel = Number(student.yearLevel || 1)
       const eligibleCodes = new Set(
-        curriculumItemsOf(curriculumSnapshot)
-          .filter((item) => isCurriculumItemThroughTerm(item, yearLevel, currentSemester))
+        priorCurriculumItems(curriculumItemsOf(curriculumSnapshot), yearLevel, currentSemester)
           .map((item) => normalizeCourseKey(item.subjectCode))
       )
       if (eligibleCodes.size === 0) {
-        throw new HttpError(409, 'The curriculum checklist is unavailable until your program curriculum is set')
+        throw new HttpError(409, 'Your program has no prior-term subjects available for checklist updates')
       }
 
       const existingByCode = recordsBySubject(existingSnapshot)
       let totalAfterSave = existingByCode.size
       for (const code of uniqueByCode.keys()) {
         if (!eligibleCodes.has(normalizeCourseKey(code))) {
-          throw new HttpError(400, `${code} is outside your current year and semester checklist`, 'subjectCode')
+          throw new HttpError(400, `${code} is not in your prior-term checklist`, 'subjectCode')
         }
         const previous = existingByCode.get(normalizeCourseKey(code))
         if (previous?.status === 'VERIFIED') {
-          throw new HttpError(409, `${code} is already verified by Faculty and cannot be changed`)
+          throw new HttpError(409, `${code} is already verified by School Personnel and cannot be changed`)
         }
         if (!previous) totalAfterSave += 1
       }
@@ -690,6 +786,9 @@ router.post('/me/grades', requireRole('student'), async (req, res) => {
 
 router.put('/me/checklist/:subjectCode', requireRole('student'), async (req, res) => {
   try {
+    if (!isStudentChecklistMutationAllowed('MARK_NOT_TAKEN')) {
+      throw new HttpError(403, 'Student checklist updates are not available')
+    }
     const subjectCode = readSubjectCode(req.params.subjectCode, { field: 'subjectCode' })
     if (String(req.body?.status || '').toUpperCase() !== 'NOT_TAKEN') {
       throw new HttpError(400, 'Choose Not Taken for this checklist item.', 'status')
@@ -718,18 +817,18 @@ router.put('/me/checklist/:subjectCode', requireRole('student'), async (req, res
       ])
       const currentPeriod = periodsSnapshot.docs[0]
       const currentSemester = currentPeriod ? Number(currentPeriod.data().semester) : 0
-      const curriculumItem = curriculumItemsOf(curriculumSnapshot).find(
-        (item) => normalizeCourseKey(item.subjectCode) === normalizeCourseKey(subjectCode)
-      )
-      if (!curriculumItem || !isCurriculumItemThroughTerm(
-        curriculumItem,
+      const curriculumItem = priorCurriculumItems(
+        curriculumItemsOf(curriculumSnapshot),
         Number(student.yearLevel || 1),
         currentSemester
-      )) {
-        throw new HttpError(400, `${subjectCode} is outside your current year and semester checklist`, 'subjectCode')
+      ).find(
+        (item) => normalizeCourseKey(item.subjectCode) === normalizeCourseKey(subjectCode)
+      )
+      if (!curriculumItem) {
+        throw new HttpError(400, `${subjectCode} is not in your prior-term checklist`, 'subjectCode')
       }
       if (gradeSnapshot.exists && gradeSnapshot.data().status === 'VERIFIED') {
-        throw new HttpError(409, 'A Faculty-verified grade cannot be changed to Not Taken')
+        throw new HttpError(409, 'A School Personnel-verified grade cannot be changed to Not Taken')
       }
 
       const record = {
@@ -758,23 +857,13 @@ router.put('/me/checklist/:subjectCode', requireRole('student'), async (req, res
   }
 })
 
-// Remove an UNVERIFIED self-inputted grade
+// Checklist entries are retained so students can fill up and edit prior-term records.
 router.delete('/me/grades/:subjectCode', requireRole('student'), async (req, res) => {
   try {
-    const subjectCode = readSubjectCode(req.params.subjectCode, { field: 'subjectCode' })
-
-    const uid = req.user.uid
-    const docRef = db.collection('studentGrades').doc(`${uid}__${subjectCode}`)
-    const snap = await docRef.get()
-    if (!snap.exists || snap.data().studentUid !== uid) {
-      throw new HttpError(404, 'Self-reported grade not found')
-    }
-    if (snap.data().status === 'VERIFIED') {
-      throw new HttpError(409, 'Verified grades cannot be removed by a student')
-    }
-
-    await docRef.delete()
-    res.json({ ok: true, subjectCode })
+    throw new HttpError(
+      403,
+      'Student checklist entries cannot be deleted. Update the prior-term checklist instead.'
+    )
   } catch (err) {
     sendError(res, err)
   }
@@ -893,7 +982,7 @@ router.get('/me', requireRole('student'), async (req, res) => {
         .map((e) => normalizeCourseKey(e.subjectCode))
     )
 
-    const curriculum = rawCurrItems
+    const curriculumThroughCurrentTerm = rawCurrItems
       .filter((item) => isCurriculumItemThroughTerm(item, yearLevel, currentSemester))
       .map((item) => {
         const subjectCode = normalizeCourseKey(item.subjectCode)
@@ -938,12 +1027,15 @@ router.get('/me', requireRole('student'), async (req, res) => {
           a.semester - b.semester ||
           a.subjectCode.localeCompare(b.subjectCode)
       )
+    const curriculum = curriculumThroughCurrentTerm.filter((item) =>
+      isPriorCurriculumItem(item, yearLevel, currentSemester)
+    )
 
     const curriculumPlacements = new Map(
       rawCurrItems.map((item) => [normalizeCourseKey(item.subjectCode), item])
     )
     const eligiblePlacements = new Set(
-      curriculum
+      curriculumThroughCurrentTerm
         .filter((item) => item.semester === currentSemester)
         .filter((item) =>
           String(rawProfile.studentType || '').toUpperCase() === 'IRREGULAR'
@@ -1044,8 +1136,6 @@ router.get('/me', requireRole('student'), async (req, res) => {
         email: rawProfile.email || '',
         verificationResendAfterSeconds: Math.ceil(verificationResendAfterMs / 1000),
         personalEmail: rawProfile.personalEmail || rawProfile.email || '',
-        institutionalEmail: rawProfile.institutionalEmail || null,
-        isPersonalEmailActive: rawProfile.isPersonalEmailActive !== false,
         emailVerified,
         lifecycleStatus:
           rawProfile.lifecycleStatus === 'CONVERTED_TO_STUDENT'
@@ -1068,6 +1158,7 @@ router.get('/me', requireRole('student'), async (req, res) => {
         academicCredentialsReceived: rawProfile.academicCredentialsReceived === true,
         documentSubmissionStatus: rawProfile.documentSubmissionStatus || 'NOT_REQUESTED',
         documentStatuses: rawProfile.documentStatuses || {},
+        curriculumAvailable: Boolean(currSnap?.exists && Array.isArray(currSnap.data().items)),
         followUpDeadlines: rawProfile.followUpDeadlines || {},
         yearLevel: rawProfile.yearLevel || 1,
         contactNumber: rawProfile.contactNumber || '',
@@ -1089,6 +1180,14 @@ router.get('/me', requireRole('student'), async (req, res) => {
         ? {
             amountCents: Number(paymentSnap.data().amountCents || 0),
             totalAssessmentCents: Number(paymentSnap.data().totalAssessmentCents || 0),
+            cashierSelectedPlan:
+              assessmentSnap?.data()?.cashierSelectedPlan || {
+                id: paymentSnap.data().paymentPlanKey || '',
+                label:
+                  paymentSnap.data().paymentPlanLabel ||
+                  paymentSnap.data().paymentPlanKey ||
+                  '',
+              },
             paymentPlanLabel:
               paymentSnap.data().paymentPlanLabel ||
               rafSnap.data().selectedPlan?.label ||
@@ -1287,7 +1386,7 @@ router.post('/me/payment-plan', requireRole('student'), async (req, res) => {
         paymentPlanKey: selectedPlan.id,
       })
       if (handoff.status !== 'READY') {
-        throw new HttpError(409, 'Finish Faculty review before displaying a Cashier confirmation code')
+        throw new HttpError(409, 'Finish School Personnel review before displaying a Cashier confirmation code')
       }
 
       transaction.set(
@@ -1318,7 +1417,7 @@ router.post('/me/payment-plan', requireRole('student'), async (req, res) => {
   }
 })
 
-// Submit selected offerings for final faculty check (enforces current period + isEnrollmentOpen)
+// Submit selected offerings for final School Personnel check (enforces current period + isEnrollmentOpen)
 router.post('/me/enroll', requireRole('student'), async (req, res) => {
   try {
     const uid = req.user.uid
@@ -1352,7 +1451,7 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
       }
       const student = userSnap.data()
       if (student.studentType !== 'REGULAR' && student.studentType !== 'IRREGULAR') {
-        throw new HttpError(403, 'Your academic classification is pending faculty review')
+        throw new HttpError(403, 'Your academic classification is pending School Personnel review')
       }
       if (student.studentType === 'REGULAR' && !batchCode) {
         throw new HttpError(400, 'Regular students must choose a batch schedule')
@@ -1554,7 +1653,7 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
           if (!rec || rec.grade < 1.0 || rec.grade > required) {
             throw new HttpError(
               400,
-              `${subjectCode} requires ${prerequisite.code} with a Faculty-verified grade of ${required.toFixed(2)} or better`
+              `${subjectCode} requires ${prerequisite.code} with a School Personnel-verified grade of ${required.toFixed(2)} or better`
             )
           }
         }
@@ -1653,7 +1752,7 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
   }
 })
 
-// Drop a subject while still awaiting final faculty check
+// Drop a subject while still awaiting final School Personnel check
 router.post('/me/drop', requireRole('student'), async (req, res) => {
   try {
     const enrollmentId = squash(req.body.enrollmentId)
@@ -1672,7 +1771,7 @@ router.post('/me/drop', requireRole('student'), async (req, res) => {
       if (enr.status !== 'PENDING_FACULTY_CHECK') {
         throw new HttpError(
           400,
-          'Only subjects awaiting final faculty check can be dropped online.'
+          'Only subjects awaiting final School Personnel check can be dropped online.'
         )
       }
 

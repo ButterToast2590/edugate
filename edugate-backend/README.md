@@ -7,6 +7,14 @@ The role-filtered Admin Audit Log requires the composite index defined in
 root with `firebase deploy --only firestore:indexes --project <firebase-project-id>`.
 This deploys the query index only; it does not seed, clear, or modify Firestore documents.
 
+## Cashier account administration
+
+Admins manage Cashier accounts through `GET` and `POST /api/cashier-accounts`
+and `PATCH /api/cashier-accounts/:uid/status`. New accounts receive the
+`cashier` Firebase role and a generated temporary password shown only once.
+Deactivation disables the Firebase account and revokes refresh tokens.
+Creation and status changes are recorded in the Admin Audit Log.
+
 ## Tuition & Fees and Cashier handoff
 
 The Admin Tuition & Fees tab stores one schedule per academic period and course
@@ -20,14 +28,14 @@ Course codes are displayed in uppercase. Backend lookups match existing
 program and curriculum document IDs or stored course codes without regard to
 capitalization; existing Firestore document IDs and data are not renamed.
 
-After all Faculty class requests for a student's current-period load are
+After all School Personnel class requests for a student's current-period load are
 decided, a student can review the tuition assessment and select a 30% Low or
 50% High down-payment option. The opaque 12-character Cashier code is stored in
 `cashierHandoffs`, keyed by student UID and period, and is only returned after
 the plan is saved. A later pending request pauses the handoff and clears the
 selected plan; final review reactivates the same code, and the student must
 confirm the updated assessment. The code is unavailable while any class request
-for that period is awaiting Faculty review.
+for that period is awaiting School Personnel review.
 
 Cashiers use `GET /api/cashier/lookup?code=...` to review the student and
 itemized assessment, then `POST /api/cashier/payments` with the code, selected
@@ -58,12 +66,25 @@ New applicants use the student portal's document-submission appointment before c
 
 - The student confirms the core requirements (PSA Birth Certificate and Chest X-Ray / Medical Certificate), selects a fixed appointment slot, and requests an appointment. Form 137 can be marked **To Follow / Pending Release**.
 - The appointment is stored in `freshmanAppointments` for compatibility with existing queue records. A new request has status `PENDING`; the appointment includes `purpose: DOCUMENT_SUBMISSION`.
-- Faculty records physical receipt in the same record. `documentSubmissionStatus` becomes `RECEIVED` only when both core requirements are received. Form 137 has its own `RECEIVED` / `TO_FOLLOW` state and optional deadline in `users/{uid}.followUpDeadlines.FORM_137`.
-- For Shiftee and Transferee applicants, recording Form 137 as received enables Faculty review of prior-term checklist grades. Student-entered grades remain unverified and do not count as credit or satisfy prerequisites. Faculty-verified passing credits determine `REGULAR` (no verified credits) versus `IRREGULAR` (one or more verified credits).
-- Class enrollment is blocked for new applicants until document receipt and classification are complete. Regular students submit a fixed batch; irregular students select individual offerings. Faculty approves or rejects each request. After Faculty review, the student selects a payment plan and the Cashier settles payment and releases the RAF. The student sees enrollment confirmation and payment summary; only Cashier staff can view or print the RAF.
+- School Personnel lookup uses the enrollment number, queue code, or student UID as plain text. QR generation and QR payload parsing are not used.
+- School Personnel records physical receipt in the same record. `documentSubmissionStatus` becomes `RECEIVED` only when both core requirements are received. Form 137 has its own `RECEIVED` / `TO_FOLLOW` state and optional deadline in `users/{uid}.followUpDeadlines.FORM_137`.
+- For Shiftee and Transferee applicants, recording Form 137 as received enables School Personnel review of prior-term checklist grades. Student-entered grades remain unverified and do not count as credit or satisfy prerequisites. School Personnel-verified passing credits determine `REGULAR` (no verified credits) versus `IRREGULAR` (one or more verified credits).
+- Class enrollment is blocked for new applicants until document receipt and classification are complete. Regular students submit a fixed batch; irregular students select individual offerings. School Personnel approves or rejects each request. After School Personnel review, the student selects a payment plan and the Cashier settles payment and releases the RAF. The student sees enrollment confirmation and payment summary; only Cashier staff can view or print the RAF.
 
 The backend enforces these transitions; frontend states are informational only. The relevant route groups are mounted at `/api/students` and `/api/faculty-appointments`.
 
 ## Registration password policy
 
 New applicant passwords must contain 8–64 characters. Registration validates the limit in both the form and API before creating the Firebase Authentication user. No uppercase, lowercase, number, or symbol requirement is currently applied.
+
+## Student password reset
+
+Students reset passwords using their personal email. The public
+`POST /api/students/forgot-password` endpoint validates the personal email
+format, applies a 3-attempt-per-15-minute limit per email and per IP, and
+returns the same success response whether or not a matching student account
+exists. The login UI starts a 60-second submit cooldown after a request and
+shows friendly cooldown feedback. Firebase Authentication sends the actual
+password-reset email for eligible student accounts through a server-side
+Identity Toolkit request; the backend does not expose account existence or
+reset links.

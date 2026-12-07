@@ -59,18 +59,18 @@ function readOfferingPayload(body, { requireSubjectAndSection = true } = {}) {
       throw new HttpError(400, 'Select a valid academic period')
     }
     const subjectCode = readSubjectCode(body.subjectCode)
-    const section = readSection(body.section)
+    const section = readSection(body.section ?? body.batchCode)
     out.periodKey = periodKey
     out.subjectCode = subjectCode
     out.section = section
-  }
-
-  if (requireSubjectAndSection || Object.prototype.hasOwnProperty.call(body, 'batchCode')) {
-    const batchCode = String(body.batchCode ?? '').trim().toUpperCase()
-    if (batchCode && !/^[A-Z0-9][A-Z0-9-]{0,19}$/.test(batchCode)) {
-      throw new HttpError(400, 'Batch code can contain only letters, numbers, and dashes.', 'batchCode')
-    }
-    out.batchCode = batchCode
+    out.batchCode = section
+  } else if (
+    Object.prototype.hasOwnProperty.call(body, 'section') ||
+    Object.prototype.hasOwnProperty.call(body, 'batchCode')
+  ) {
+    const section = readSection(body.section ?? body.batchCode)
+    out.section = section
+    out.batchCode = section
   }
 
   if (requireSubjectAndSection || Object.prototype.hasOwnProperty.call(body, 'instructor')) {
@@ -105,7 +105,7 @@ function readOfferingPayload(body, { requireSubjectAndSection = true } = {}) {
 function readInstructorUid(value) {
   const instructorUid = String(value ?? '').trim()
   if (instructorUid.length > 128 || instructorUid.includes('/')) {
-    throw new HttpError(400, 'Select a valid faculty member', 'instructor')
+    throw new HttpError(400, 'Select a valid School Personnel member', 'instructor')
   }
   return instructorUid
 }
@@ -117,11 +117,11 @@ async function resolveInstructor(t, db, payload) {
 
   const facultySnapshot = await t.get(db.collection('users').doc(payload.instructorUid))
   if (!facultySnapshot.exists || facultySnapshot.data().role !== 'faculty') {
-    throw new HttpError(404, 'Selected faculty member not found', 'instructor')
+    throw new HttpError(404, 'Selected School Personnel member not found', 'instructor')
   }
   const faculty = facultySnapshot.data()
   if (normalizeStatus(faculty.status) === 'INACTIVE') {
-    throw new HttpError(400, 'Only active faculty members can be assigned as instructors', 'instructor')
+    throw new HttpError(400, 'Only active School Personnel can be assigned as instructors', 'instructor')
   }
 
   const facultyName = [faculty.firstName, faculty.lastName].filter(Boolean).join(' ')
@@ -156,6 +156,22 @@ async function assertRoomsExist(t, db, scheduleSlots) {
 
 function recordsFromSnapshot(snapshot) {
   return snapshot.docs.map((document) => ({ ...document.data(), id: document.id }))
+}
+
+function hasLegacyScheduleDetails(offering) {
+  return (
+    (!Array.isArray(offering.scheduleSlots) || offering.scheduleSlots.length === 0) &&
+    Boolean(String(offering.schedule || '').trim() || String(offering.room || '').trim())
+  )
+}
+
+function warnAboutLegacyScheduleConflicts(offerings) {
+  const legacyCount = offerings.filter(hasLegacyScheduleDetails).length
+  if (legacyCount > 0) {
+    console.warn(
+      `Schedule conflicts could not be fully checked against ${legacyCount} legacy offering(s) without structured schedule slots.`
+    )
+  }
 }
 
 function scheduleConflictMessage(conflict) {
@@ -210,13 +226,14 @@ router.get('/', requireRole('admin', 'faculty', 'cashier', 'student'), async (re
         subjectCode: o.subjectCode,
         subjectTitle: s?.title || o.subjectCode,
         units: s?.units ?? 0,
-        section: o.section,
-        batchCode: o.batchCode || '',
+        section: o.section || o.batchCode || o.sectionCode || '',
+        batchCode: o.batchCode || o.section || o.sectionCode || '',
         instructor: o.instructor || '',
         instructorUid: o.instructorUid || '',
         schedule: o.schedule || '',
         room: o.room || '',
         scheduleSlots: Array.isArray(o.scheduleSlots) ? o.scheduleSlots : [],
+        legacyScheduleNeedsReview: hasLegacyScheduleDetails(o),
         maxSlots: o.maxSlots ?? 40,
         enrolledCount: o.enrolledCount ?? 0,
         status: normalizeStatus(o.status, 'OPEN'),
@@ -271,6 +288,8 @@ router.post('/', requireRole('admin'), async (req, res) => {
         )
       }
 
+      const existingOfferingRecords = recordsFromSnapshot(existingOfferings)
+      warnAboutLegacyScheduleConflicts(existingOfferingRecords)
       const conflict = findScheduleConflict(
         {
           ...payload,
@@ -278,7 +297,7 @@ router.post('/', requireRole('admin'), async (req, res) => {
           id: docId,
           periodKey: payload.periodKey,
         },
-        recordsFromSnapshot(existingOfferings)
+        existingOfferingRecords
       )
       if (conflict) throw new HttpError(409, scheduleConflictMessage(conflict))
 
@@ -349,6 +368,24 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
       }
 
       await assertRoomsExist(t, db, scheduleSlots)
+      if (payload.section !== undefined && payload.section !== current.section) {
+        const periodOfferings = await t.get(
+          db.collection('offerings').where('periodKey', '==', current.periodKey)
+        )
+        const duplicateSection = periodOfferings.docs.some((document) => {
+          if (document.id === id) return false
+          const offering = document.data()
+          return offering.subjectCode === current.subjectCode &&
+            (offering.section || offering.batchCode) === payload.section
+        })
+        if (duplicateSection) {
+          throw new HttpError(
+            409,
+            `${current.subjectCode} section ${payload.section} already exists for this academic period`,
+            'section'
+          )
+        }
+      }
       if (
         payload.scheduleSlots !== undefined ||
         payload.instructor !== undefined ||
@@ -357,6 +394,8 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
         const periodOfferings = await t.get(
           db.collection('offerings').where('periodKey', '==', current.periodKey)
         )
+        const existingOfferings = recordsFromSnapshot(periodOfferings)
+        warnAboutLegacyScheduleConflicts(existingOfferings)
         const conflict = findScheduleConflict(
           {
             ...current,
@@ -366,7 +405,7 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
             id,
             periodKey: current.periodKey,
           },
-          recordsFromSnapshot(periodOfferings)
+          existingOfferings
         )
         if (conflict) throw new HttpError(409, scheduleConflictMessage(conflict))
       }
@@ -376,7 +415,10 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
         ...selectedInstructor,
         updatedAt: new Date(),
       }
-      if (payload.batchCode !== undefined) update.batchCode = payload.batchCode
+      if (payload.section !== undefined) {
+        update.section = payload.section
+        update.batchCode = payload.section
+      }
       if (payload.scheduleSlots !== undefined) {
         update.scheduleSlots = payload.scheduleSlots
         update.schedule = payload.schedule

@@ -6,6 +6,8 @@ const { HttpError, sendError } = require('edugate-shared')
 
 const router = express.Router()
 const db = getFirestore()
+const OPERATING_START_HOUR = 7
+const OPERATING_END_HOUR = 19
 
 // Two 4-hour blocks daily; raise capacity if more staff audit freshman docs
 const FIXED_TIME_WINDOWS = [
@@ -52,9 +54,20 @@ function buildSlotISO(dateStr, hour) {
   return `${dateStr}T${hh}:00:00+08:00`
 }
 
+function assertOperatingWindow(window) {
+  if (
+    window.startHour < OPERATING_START_HOUR ||
+    window.endHour > OPERATING_END_HOUR ||
+    window.endHour <= window.startHour
+  ) {
+    throw new HttpError(400, 'Appointment slots must be between 7:00 AM and 7:00 PM.')
+  }
+}
+
 // Load fixed time windows, slot counts, and any active appointment for the student
 router.get('/me/appointment-slots', requireRole('student'), async (req, res) => {
   try {
+    FIXED_TIME_WINDOWS.forEach(assertOperatingWindow)
     const uid = req.user.uid
     const dateStr = isValidDateYMD(req.query.date) ? String(req.query.date).trim() : getManilaTodayYMD()
     const userSnap = await db.collection('users').doc(uid).get()
@@ -123,6 +136,7 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
     if (!win) {
       throw new HttpError(400, 'Invalid time slot selected', 'windowId')
     }
+    assertOperatingWindow(win)
 
     const checkedSet = new Set(
       Array.isArray(checkedDocIds)
@@ -150,6 +164,7 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
     const targetSlotRef = db.collection('appointmentSlots').doc(slotDocId(date, win.id))
 
     const savedAppointment = await db.runTransaction(async (tx) => {
+      assertOperatingWindow(win)
       const [userSnap, existingApptSnap, targetSlotSnap] = await Promise.all([
         tx.get(userRef),
         tx.get(apptRef),
@@ -235,12 +250,6 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
         gracePeriodMinutes: 20,
         queueNumber,
         purpose: 'DOCUMENT_SUBMISSION',
-        qrPayload: JSON.stringify({
-          queueNumber,
-          uid,
-          date,
-          windowId: win.id,
-        }),
         checkedDocIds: Array.from(checkedSet),
         toFollowDocIds: Array.from(toFollowSet),
         documentStatuses,

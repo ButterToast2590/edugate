@@ -305,7 +305,7 @@ function filterAndGroupOfferings(offerings, programs, curriculumPlacements, filt
       !searchText ||
       normalizeCourseKey(offering.subjectCode).toLowerCase().includes(searchText) ||
       String(offering.subjectTitle || '').toLowerCase().includes(searchText) ||
-      normalizeCourseKey(offering.section).toLowerCase().includes(searchText) ||
+      normalizeCourseKey(offering.section || offering.batchCode).toLowerCase().includes(searchText) ||
       String(offering.instructor || '').toLowerCase().includes(searchText)
     const matchesCourse =
       selectedCourseCode === 'ALL' ||

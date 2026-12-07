@@ -8,6 +8,7 @@ const router = express.Router()
 
 const PERIOD_ID = /^\d{4}-\d{4}-S[123]$/
 const MAX_WINDOW_MS = 366 * 24 * 60 * 60 * 1000
+const MIN_WINDOW_MS = 24 * 60 * 60 * 1000
 
 const validId = (raw) => {
   const id = String(raw || '')
@@ -35,6 +36,9 @@ function readWindow(body) {
     throw new HttpError(400, 'Enrollment opening and closing date and time are required')
   }
   if (end <= start) throw new HttpError(400, 'Closing time must be after the opening time', 'enrollmentEnd')
+  if (end - start < MIN_WINDOW_MS) {
+    throw new HttpError(400, 'Enrollment window must be at least 24 hours long.', 'enrollmentEnd')
+  }
   if (end <= new Date()) throw new HttpError(400, 'The closing time must be in the future', 'enrollmentEnd')
   if (end - start > MAX_WINDOW_MS) {
     throw new HttpError(400, 'Enrollment cannot stay open for more than a year', 'enrollmentEnd')

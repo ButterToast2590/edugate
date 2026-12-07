@@ -109,7 +109,6 @@ export default function StudentDashboard() {
   const [checklistFilter, setChecklistFilter] = useState('all')
   const [savingCode, setSavingCode] = useState('')
   const [savingBatch, setSavingBatch] = useState(false)
-  const [deletingCode, setDeletingCode] = useState('')
 
   async function loadPortal() {
     setLoading(true)
@@ -498,8 +497,8 @@ export default function StudentDashboard() {
       )
       return
     }
-    if (totalUnits + selectedSubjectUnits + Number(offering.units || 0) > 26) {
-      showToast('Your active load cannot exceed 26 units.', 'error')
+    if (totalUnits + selectedSubjectUnits + Number(offering.units || 0) > 27) {
+      showToast('Your active load cannot exceed 27 units.', 'error')
       return
     }
     setSelectedIds((previousIds) => [...previousIds, id])
@@ -524,11 +523,11 @@ export default function StudentDashboard() {
       return
     }
     if (checklistGatePending) {
-      showToast('Complete the prior-term checklist and wait for Faculty grade review before enrolling.', 'error')
+      showToast('Complete the prior-term checklist and wait for School Personnel grade review before enrolling.', 'error')
       return
     }
-    if (proposedLoadUnits > 26) {
-      showToast('Your active load cannot exceed 26 units.', 'error')
+    if (proposedLoadUnits > 27) {
+      showToast('Your active load cannot exceed 27 units.', 'error')
       return
     }
     if (!isRegularScheduling && uniqueSelectedConflicts.length > 0) {
@@ -544,8 +543,8 @@ export default function StudentDashboard() {
       if (result.error) throw new Error(result.error)
       showToast(
         isRegularScheduling
-          ? `Submitted batch ${selectedBatchGroup.batchCode} for Faculty review.`
-          : 'Submitted subjects for final Faculty review.',
+          ? `Submitted batch ${selectedBatchGroup.batchCode} for School Personnel review.`
+          : 'Submitted subjects for final School Personnel review.',
         'success'
       )
       setSelectedIds([])
@@ -584,6 +583,7 @@ export default function StudentDashboard() {
   }
 
   async function handleSaveSingleGrade(subjectCode) {
+    if (savingCode || savingBatch) return
     const rawVal = String(rawInputs[subjectCode] ?? '').trim()
     const preview = previewGradeFromRaw(rawVal)
     if (!preview.valid) {
@@ -598,7 +598,7 @@ export default function StudentDashboard() {
         body: JSON.stringify({ subjectCode, rawGrade: rawVal }),
       })
       if (result.error) throw new Error(result.error)
-      showToast(`Saved ${subjectCode} (${preview.gradePoint.toFixed(2)}) — pending faculty check`, 'success')
+      showToast(`Saved ${subjectCode} (${preview.gradePoint.toFixed(2)}) — pending School Personnel check`, 'success')
       await loadPortal()
     } catch (err) {
       showToast(err.message || `Could not save grade for ${subjectCode}`, 'error')
@@ -608,6 +608,7 @@ export default function StudentDashboard() {
   }
 
   async function handleSaveBatchGrades() {
+    if (savingBatch || savingCode) return
     if (dirtyCodes.length === 0) {
       showToast('Type a 0–100 grade on at least one subject first', 'info')
       return
@@ -635,38 +636,12 @@ export default function StudentDashboard() {
         body: JSON.stringify({ grades: payload }),
       })
       if (result.error) throw new Error(result.error)
-      showToast(`Saved ${payload.length} subject grade(s) — pending faculty check`, 'success')
+      showToast(`Saved ${payload.length} subject grade(s) — pending School Personnel check`, 'success')
       await loadPortal()
     } catch (err) {
       showToast(err.message || 'Could not save grades', 'error')
     } finally {
       setSavingBatch(false)
-    }
-  }
-
-  async function handleRemoveGrade(subjectCode) {
-    setDeletingCode(subjectCode)
-    try {
-      const result = await apiFetch(`/api/students/me/grades/${encodeURIComponent(subjectCode)}`, {
-        method: 'DELETE',
-      })
-      if (result.error) throw new Error(result.error)
-      showToast(`Cleared grade for ${subjectCode}`, 'success')
-      setRawInputs((prev) => {
-        const next = { ...prev }
-        delete next[subjectCode]
-        return next
-      })
-      setSavedRawMap((prev) => {
-        const next = { ...prev }
-        delete next[subjectCode]
-        return next
-      })
-      await loadPortal()
-    } catch (err) {
-      showToast(err.message || `Could not clear grade for ${subjectCode}`, 'error')
-    } finally {
-      setDeletingCode('')
     }
   }
 
@@ -716,6 +691,13 @@ export default function StudentDashboard() {
   const isApplicantOnboarding =
     profile.isNewApplicant &&
     (profile.documentSubmissionStatus !== 'RECEIVED' || classificationPending)
+  const isTransferApplicant = ['TRANSFEREE', 'SHIFTEE'].includes(
+    String(profile.applicantType || '').toUpperCase()
+  )
+  const applicantChecklistAvailable =
+    isApplicantOnboarding &&
+    isTransferApplicant &&
+    profile.documentSubmissionStatus === 'RECEIVED'
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-100 via-sky-50/70 to-indigo-50/60">
@@ -788,7 +770,7 @@ export default function StudentDashboard() {
 
           {profile.emailVerified && classificationPending && (
             <div role="status" className="mt-4 rounded-2xl border border-white/80 bg-white/55 p-4 text-sm text-slate-800 shadow-sm backdrop-blur-xl ring-1 ring-slate-900/5">
-              <p className="font-semibold">Academic classification is pending faculty review.</p>
+              <p className="font-semibold">Academic classification is pending School Personnel review.</p>
               <p className="mt-1 text-xs text-slate-600">
                 Class enrollment will be available after your application or submitted credentials have been reviewed.
               </p>
@@ -799,7 +781,7 @@ export default function StudentDashboard() {
             <div role="status" className="mt-4 rounded-2xl border border-amber-200 bg-amber-50/80 p-4 text-sm text-amber-900">
               <p className="font-semibold">Complete your prior-term checklist before scheduling.</p>
               <p className="mt-1 text-xs">
-                Mark each prior subject Not Taken or report its grade. Unverified grades do not count as credit or satisfy prerequisites; Faculty must review reported grades before scheduling unlocks.
+                Mark each prior subject Not Taken or report its grade. Unverified grades do not count as credit or satisfy prerequisites; School Personnel must review reported grades before scheduling unlocks.
               </p>
               <button
                 type="button"
@@ -850,12 +832,12 @@ export default function StudentDashboard() {
           )}
           {profile.emailVerified && data.cashierConfirmation?.status === 'PENDING_FACULTY_REVIEW' && (
             <div role="status" className="mt-4 rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-sm text-amber-900">
-              Your Cashier confirmation code will be available after Faculty finishes reviewing all class requests for this period.
+              Your Cashier confirmation code will be available after School Personnel finishes reviewing all class requests for this period.
             </div>
           )}
           {profile.emailVerified && data.cashierConfirmation?.status === 'PENDING_PAYMENT_PLAN' && (
             <div role="status" className="mt-4 rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-sm text-amber-900">
-              Faculty has finalized your load. Choose a down-payment option in the Payment plan tab to receive your Cashier code.
+              School Personnel has finalized your load. Choose a down-payment option in the Payment plan tab to receive your Cashier code.
             </div>
           )}
           {profile.emailVerified && data.enrollmentStatus === 'OFFICIALLY_ENROLLED' && (
@@ -873,58 +855,67 @@ export default function StudentDashboard() {
           )}
         </div>
 
-        {profile.emailVerified && (isApplicantOnboarding ? (
-          <FreshmanPhaseOne profile={profile} showToast={showToast} onBooked={loadPortal} />
-        ) : (
+        {profile.emailVerified && (
           <>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => setTab('enroll')}
-                className={`rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
-                  tab === 'enroll'
-                    ? 'bg-slate-900 text-white shadow-sm'
-                    : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
-                }`}
-              >
-                Enroll in classes
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('enrollment')}
-                className={`rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
-                  tab === 'enrollment'
-                    ? 'bg-slate-900 text-white shadow-sm'
-                    : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
-                }`}
-              >
-                My enrollment ({activeEnrollments.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('checklist')}
-                className={`rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
-                  tab === 'checklist'
-                    ? 'bg-slate-900 text-white shadow-sm'
-                    : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
-                }`}
-              >
-                Curriculum checklist
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('payment')}
-                className={`rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
-                  tab === 'payment'
-                    ? 'bg-slate-900 text-white shadow-sm'
-                    : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
-                }`}
-              >
-                Payment plan
-              </button>
-            </div>
+            {isApplicantOnboarding && (
+              <FreshmanPhaseOne profile={profile} showToast={showToast} onBooked={loadPortal} />
+            )}
+            {(!isApplicantOnboarding || applicantChecklistAvailable) && (
+              <>
+                <div className="flex flex-wrap gap-2">
+                  {!isApplicantOnboarding && (
+                    <button
+                      type="button"
+                      onClick={() => setTab('enroll')}
+                      className={`rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
+                        tab === 'enroll'
+                          ? 'bg-slate-900 text-white shadow-sm'
+                          : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
+                      }`}
+                    >
+                      Enroll in classes
+                    </button>
+                  )}
+                  {!isApplicantOnboarding && (
+                    <button
+                      type="button"
+                      onClick={() => setTab('enrollment')}
+                      className={`rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
+                        tab === 'enrollment'
+                          ? 'bg-slate-900 text-white shadow-sm'
+                          : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
+                      }`}
+                    >
+                      My enrollment ({activeEnrollments.length})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setTab('checklist')}
+                    className={`rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
+                      tab === 'checklist' || applicantChecklistAvailable
+                        ? 'bg-slate-900 text-white shadow-sm'
+                        : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
+                    }`}
+                  >
+                    {applicantChecklistAvailable ? 'Prior-term checklist' : 'Curriculum checklist'}
+                  </button>
+                  {!isApplicantOnboarding && (
+                    <button
+                      type="button"
+                      onClick={() => setTab('payment')}
+                      className={`rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
+                        tab === 'payment'
+                          ? 'bg-slate-900 text-white shadow-sm'
+                          : 'border border-white/80 bg-white/65 text-slate-700 backdrop-blur-xl hover:bg-white/85'
+                      }`}
+                    >
+                      Payment plan
+                    </button>
+                  )}
+                </div>
 
-            {tab === 'enroll' && (
+            {!isApplicantOnboarding && tab === 'enroll' && (
               <form onSubmit={handleEnrollSubmit} className="space-y-4">
                 <div className="rounded-[24px] border border-white/85 bg-white/75 p-4 shadow-[0_10px_30px_rgba(15,23,42,0.05)] backdrop-blur-2xl">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -939,9 +930,9 @@ export default function StudentDashboard() {
                       </p>
                     </div>
                     <p className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                      proposedLoadUnits > 26 ? 'bg-red-50 text-red-700' : 'bg-slate-100 text-slate-800'
+                      proposedLoadUnits > 27 ? 'bg-red-50 text-red-700' : 'bg-slate-100 text-slate-800'
                     }`}>
-                      Load: {isRegularScheduling ? totalUnits + (selectedBatchGroup?.units || 0) : totalUnits + selectedSubjectUnits}/26 units
+                      Load: {isRegularScheduling ? totalUnits + (selectedBatchGroup?.units || 0) : totalUnits + selectedSubjectUnits}/27 units
                     </p>
                   </div>
 
@@ -1012,11 +1003,11 @@ export default function StudentDashboard() {
                             <option
                               key={group.batchCode}
                               value={group.batchCode}
-                              disabled={!group.complete || totalUnits + group.units > 26}
+                              disabled={!group.complete || totalUnits + group.units > 27}
                             >
                               Batch {group.batchCode}
                               {!group.complete ? ' — incomplete or conflicting schedule' : ''}
-                              {group.complete && totalUnits + group.units > 26 ? ' — exceeds 26-unit limit' : ''}
+                              {group.complete && totalUnits + group.units > 27 ? ' — exceeds 27-unit limit' : ''}
                             </option>
                           ))}
                         </select>
@@ -1096,7 +1087,7 @@ export default function StudentDashboard() {
                       <div className="mt-4 flex flex-wrap gap-2 text-xs text-slate-700">
                         <span className="rounded-full bg-slate-100 px-3 py-1.5">Active load: {totalUnits} units</span>
                         <span className="rounded-full bg-slate-100 px-3 py-1.5">Selected: {selectedSubjectUnits} units</span>
-                        <span className="rounded-full bg-slate-100 px-3 py-1.5">Maximum: 26 units</span>
+                        <span className="rounded-full bg-slate-100 px-3 py-1.5">Maximum: 27 units</span>
                       </div>
                       <div className="mt-4 overflow-x-auto rounded-[24px] border border-white/85 bg-white/75 shadow-[0_10px_30px_rgba(15,23,42,0.05)] backdrop-blur-2xl">
                         <table className="w-full text-left text-sm">
@@ -1145,7 +1136,7 @@ export default function StudentDashboard() {
                                           (!eligible && !checked) ||
                                           classificationPending ||
                                           submitting ||
-                                          (!checked && totalUnits + selectedSubjectUnits + Number(offering.units || 0) > 26)
+                                          (!checked && totalUnits + selectedSubjectUnits + Number(offering.units || 0) > 27)
                                         }
                                         checked={checked}
                                         onChange={() => toggleOffering(offering.id)}
@@ -1198,7 +1189,7 @@ export default function StudentDashboard() {
                       classificationPending ||
                       checklistGatePending ||
                       !currentPeriod?.enrollmentOpen ||
-                      proposedLoadUnits > 26 ||
+                      proposedLoadUnits > 27 ||
                       (isRegularScheduling
                         ? !selectedBatchGroup?.complete
                         : selectedIds.length === 0 || uniqueSelectedConflicts.length > 0)
@@ -1209,15 +1200,15 @@ export default function StudentDashboard() {
                       ? 'Submitting...'
                       : isRegularScheduling
                         ? selectedBatchGroup
-                          ? `Submit batch ${selectedBatchGroup.batchCode} for Faculty review`
+                          ? `Submit batch ${selectedBatchGroup.batchCode} for School Personnel review`
                           : 'Choose a batch schedule'
-                        : `Submit ${selectedIds.length} subject${selectedIds.length === 1 ? '' : 's'} for Faculty review`}
+                        : `Submit ${selectedIds.length} subject${selectedIds.length === 1 ? '' : 's'} for School Personnel review`}
                   </button>
                 </div>
               </form>
             )}
 
-            {tab === 'enrollment' && (
+            {!isApplicantOnboarding && tab === 'enrollment' && (
               <div className="rounded-[24px] border border-white/85 bg-white/75 p-5 shadow-[0_10px_30px_rgba(15,23,42,0.05)] backdrop-blur-2xl">
                 <div className="mb-3 flex items-center justify-between">
                   <h2 className="text-base font-semibold text-slate-900">
@@ -1281,7 +1272,7 @@ export default function StudentDashboard() {
                       {rejectedEnrollments.map((enrollment) => (
                         <li key={enrollment.id}>
                           <strong>{enrollment.subjectCode} · {enrollment.section}:</strong>{' '}
-                          {enrollment.facultyReviewNotes || 'Faculty requested a different offering.'}
+                          {enrollment.facultyReviewNotes || 'School Personnel requested a different offering.'}
                         </li>
                       ))}
                     </ul>
@@ -1293,13 +1284,13 @@ export default function StudentDashboard() {
               </div>
             )}
 
-            {tab === 'payment' && (
+            {!isApplicantOnboarding && tab === 'payment' && (
               <section className="rounded-[24px] border border-white/85 bg-white/75 p-5 shadow-[0_10px_30px_rgba(15,23,42,0.05)] backdrop-blur-2xl sm:p-6">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <h2 className="text-lg font-semibold text-slate-900">Tuition assessment and payment plan</h2>
                     <p className="mt-1 text-sm text-slate-600">
-                      Choose a down-payment option after Faculty has finalized your approved class load.
+                      Choose a down-payment option after School Personnel has finalized your approved class load.
                     </p>
                   </div>
                   <button
@@ -1365,7 +1356,13 @@ export default function StudentDashboard() {
                         </button>
                       ))}
                     </div>
-                    {activePaymentAssessment.selectedPlan && (
+                    {data.paymentSummary ? (
+                      <p role="status" className="mt-4 rounded-xl bg-emerald-50 px-3.5 py-2.5 text-sm text-emerald-900">
+                        Settled by Cashier: <strong>
+                          {data.paymentSummary.cashierSelectedPlan?.label || data.paymentSummary.paymentPlanLabel}
+                        </strong>.
+                      </p>
+                    ) : activePaymentAssessment.selectedPlan && (
                       <p role="status" className="mt-4 rounded-xl bg-emerald-50 px-3.5 py-2.5 text-sm text-emerald-900">
                         Saved plan: <strong>{activePaymentAssessment.selectedPlan.label}</strong>. Your Cashier code is ready.
                       </p>
@@ -1392,20 +1389,25 @@ export default function StudentDashboard() {
                 ) : (
                   <div className="mt-5 rounded-2xl bg-white/80 p-4 text-sm text-slate-600">
                     {finalizedEnrollments.length === 0
-                      ? 'A payment assessment will appear after at least one class is approved by Faculty.'
-                      : 'Load your assessment after Faculty has completed review of all class requests.'}
+                      ? 'A payment assessment will appear after at least one class is approved by School Personnel.'
+                      : 'Load your assessment after School Personnel has completed review of all class requests.'}
                   </div>
                 )}
               </section>
             )}
 
-            {tab === 'checklist' && (
+            {((!isApplicantOnboarding && tab === 'checklist') || applicantChecklistAvailable) && (
               <div className="space-y-4">
+                {applicantChecklistAvailable && profile.documentStatuses?.FORM_137 !== 'RECEIVED' && (
+                  <p role="status" className="rounded-2xl border border-amber-200 bg-amber-50/80 p-4 text-sm text-amber-900">
+                    You can complete this checklist while Form 137 is To Follow. School Personnel must record Form 137 as received before assigning your academic classification.
+                  </p>
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-[22px] border border-white/85 bg-white/75 p-4 text-xs text-slate-700 backdrop-blur-2xl">
                   <div>
                     Enter a raw grade (<strong className="text-slate-900">0–100</strong>) to preview the{' '}
                     <strong className="text-slate-900">1.00–5.00</strong> grade point. Self-inputted grades stay{' '}
-                    <strong className="text-slate-900">UNVERIFIED</strong> until faculty confirms them.
+                    <strong className="text-slate-900">UNVERIFIED</strong> until School Personnel confirms them.
                   </div>
                   <button
                     type="button"
@@ -1441,7 +1443,13 @@ export default function StudentDashboard() {
 
                 {groupedCurriculum.length === 0 ? (
                   <div className="rounded-[24px] border border-white/85 bg-white/75 p-5 text-sm text-slate-500 backdrop-blur-2xl">
-                    No subjects match this filter.
+                    {!currentPeriod
+                      ? 'The prior-term checklist is unavailable until an active academic period is set.'
+                      : !profile.curriculumAvailable
+                        ? 'The curriculum for your program is unavailable. Contact School Personnel.'
+                        : (data?.curriculum || []).length === 0
+                          ? 'There are no prior-term subjects to report. School Personnel can continue your classification review.'
+                          : 'No subjects match this filter.'}
                   </div>
                 ) : (
                   groupedCurriculum.map(([groupTitle, items]) => (
@@ -1465,7 +1473,6 @@ export default function StudentDashboard() {
                             {items.map((item) => {
                               const code = item.subjectCode
                               const isVerified = item.verificationStatus === 'VERIFIED'
-                              const isSelfInput = item.gradeSource === 'STUDENT_SELF_INPUT'
                               const draftRaw = rawInputs[code] ?? ''
                               const preview = previewGradeFromRaw(draftRaw)
                               const isDirty =
@@ -1553,23 +1560,12 @@ export default function StudentDashboard() {
                                           {savingCode === code ? 'Saving...' : 'Save'}
                                         </button>
                                       )}
-                                      {isSelfInput && !isVerified && (
-                                        <button
-                                          type="button"
-                                          disabled={deletingCode === code || savingBatch}
-                                          onClick={() => handleRemoveGrade(code)}
-                                          className="rounded-full border border-slate-300/80 bg-white/75 px-2.5 py-1 text-xs text-slate-700 transition hover:bg-white disabled:opacity-50"
-                                        >
-                                          {deletingCode === code ? 'Clearing...' : 'Clear'}
-                                        </button>
-                                      )}
                                       {!isVerified && item.status !== 'PASSED' && (
                                         <button
                                           type="button"
                                           disabled={
                                             savingCode === code ||
                                             savingBatch ||
-                                            deletingCode === code ||
                                             isDirty
                                           }
                                           onClick={() =>
@@ -1600,8 +1596,10 @@ export default function StudentDashboard() {
                 )}
               </div>
             )}
+              </>
+            )}
           </>
-        ))}
+        )}
 
         {confirmDrop && (
           <ConfirmDialog

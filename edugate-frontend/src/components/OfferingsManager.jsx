@@ -33,7 +33,6 @@ function periodLabelOf(p) {
 const emptyForm = {
   subjectCode: '',
   section: '',
-  batchCode: '',
   instructor: '',
   instructorUid: '',
   instructorMode: 'none',
@@ -113,7 +112,7 @@ export default function OfferingsManager() {
         return
       }
       if (!Array.isArray(facultyData)) {
-        setLoadError(facultyData?.error || 'Could not load faculty for offerings')
+        setLoadError(facultyData?.error || 'Could not load School Personnel for offerings')
         return
       }
       if (!Array.isArray(roomData)) {
@@ -250,8 +249,7 @@ export default function OfferingsManager() {
     const initial = offering
       ? {
           subjectCode: offering.subjectCode,
-          section: offering.section,
-        batchCode: offering.batchCode || '',
+          section: offering.section || offering.batchCode || offering.sectionCode || '',
           instructor: selectedFaculty
             ? facultyDisplayName(selectedFaculty)
             : offering.instructor || '',
@@ -283,7 +281,6 @@ export default function OfferingsManager() {
     drawer !== null &&
     (form.subjectCode !== drawer.initial.subjectCode ||
       form.section !== drawer.initial.section ||
-      form.batchCode !== drawer.initial.batchCode ||
       form.instructor !== drawer.initial.instructor ||
       form.instructorUid !== drawer.initial.instructorUid ||
       form.instructorMode !== drawer.initial.instructorMode ||
@@ -292,7 +289,7 @@ export default function OfferingsManager() {
       form.maxSlots !== drawer.initial.maxSlots)
 
   const set = (key) => (e) => {
-    const val = ['section', 'batchCode'].includes(key) ? cleanCode(e.target.value) : e.target.value
+    const val = key === 'section' ? cleanCode(e.target.value) : e.target.value
     setForm({ ...form, [key]: val })
     setFieldErrors((current) => ({ ...current, [key]: '' }))
     setFormError('')
@@ -406,10 +403,10 @@ export default function OfferingsManager() {
             periodKey: selectedPeriodKey,
             periodLabel: activePeriodLabel,
             subjectCode: form.subjectCode,
-            section: form.section,
           }),
+      section: form.section,
       ...instructorSelection,
-      batchCode: form.batchCode,
+      batchCode: form.section,
       maxSlots: Number(form.maxSlots),
       scheduleSlots,
     }
@@ -464,7 +461,7 @@ export default function OfferingsManager() {
     loadOfferings(selectedPeriodKey)
   }
 
-  const { filteredOfferings, groupedCourses, unmappedOfferings } = useMemo(
+  const { filteredOfferings } = useMemo(
     () =>
       filterAndGroupOfferings(offerings, programs, curriculumPlacements, {
         search,
@@ -472,6 +469,18 @@ export default function OfferingsManager() {
       }),
     [offerings, programs, curriculumPlacements, search, selectedCourseCode]
   )
+  const groupedSections = useMemo(() => {
+    const groups = new Map()
+    filteredOfferings.forEach((offering) => {
+      const section = String(offering.section || offering.batchCode || 'Unassigned').trim()
+      const key = section.toUpperCase()
+      if (!groups.has(key)) groups.set(key, { section, offerings: [], totalUnits: 0 })
+      const group = groups.get(key)
+      group.offerings.push(offering)
+      group.totalUnits += Number(offering.units) || 0
+    })
+    return [...groups.values()].sort((left, right) => left.section.localeCompare(right.section))
+  }, [filteredOfferings])
 
   const field =
     'w-full rounded-xl bg-surface px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60'
@@ -501,8 +510,7 @@ export default function OfferingsManager() {
           <thead>
             <tr className="border-b border-line text-muted">
               <th className="px-4 py-2.5 font-medium">Subject</th>
-              <th className="font-medium">Section</th>
-              <th className="font-medium">Batch</th>
+              <th className="font-medium">Section / Batch</th>
               <th className="font-medium">Schedule</th>
               <th className="font-medium">Instructor</th>
               <th className="font-medium">Slots</th>
@@ -525,8 +533,7 @@ export default function OfferingsManager() {
                     <span className="font-semibold">{offering.subjectCode}</span> — {offering.subjectTitle}{' '}
                     <span className="text-xs text-muted">({offering.units}u)</span>
                   </td>
-                  <td className="font-medium">{offering.section}</td>
-                  <td className="font-medium">{offering.batchCode || '—'}</td>
+                  <td className="font-medium">{offering.section || offering.batchCode || '—'}</td>
                   <td className="text-xs">
                     {scheduleSlots.length > 0 ? (
                       <div className="space-y-1">
@@ -664,6 +671,15 @@ export default function OfferingsManager() {
         Showing {filteredOfferings.length} of {offerings.length} offerings for {activePeriodLabel}
       </p>
 
+      {!loadingBase &&
+        !loadingList &&
+        offerings.some((offering) => offering.legacyScheduleNeedsReview) && (
+          <p role="status" className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            Some legacy offerings have only plain-text schedules. Conflict checks cannot reliably compare them
+            until each legacy offering is edited to add structured schedule slots.
+          </p>
+        )}
+
       {loadingBase || loadingList ? (
         <p className="mt-4 rounded-card border border-line bg-white px-4 py-6 text-sm text-muted">
           Loading offerings and course curricula...
@@ -690,66 +706,21 @@ export default function OfferingsManager() {
         </p>
       ) : (
         <div className="mt-4 space-y-4">
-          {groupedCourses.map((courseGroup) => (
+          {groupedSections.map((sectionGroup) => (
             <section
-              key={courseGroup.courseCode}
+              key={sectionGroup.section}
               className="rounded-card border border-line bg-white p-4"
             >
-              <h3 className="text-base font-semibold">
-                {courseGroup.courseCode} — {courseGroup.courseName}
-              </h3>
-              <div className="mt-4 space-y-4">
-                {courseGroup.yearGroups.map((yearGroup) => (
-                  <section key={yearGroup.year}>
-                    <h4 className="mb-2 text-sm font-semibold text-muted">Year {yearGroup.year}</h4>
-                    <div className="space-y-3">
-                      {yearGroup.semesterGroups.map((semesterGroup) => (
-                        <section
-                          key={semesterGroup.semester}
-                          className="overflow-hidden rounded-xl border border-line"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-4 py-2.5">
-                            <h5 className="text-sm font-semibold">
-                              {semesterText[semesterGroup.semester]}
-                            </h5>
-                            <span className="text-xs text-muted">
-                              {semesterGroup.offerings.length}{' '}
-                              {semesterGroup.offerings.length === 1 ? 'offering' : 'offerings'}
-                            </span>
-                          </div>
-                          {renderOfferingTable(semesterGroup.offerings)}
-                        </section>
-                      ))}
-                    </div>
-                  </section>
-                ))}
-                {courseGroup.unplacedOfferings.length > 0 && (
-                  <section className="overflow-hidden rounded-xl border border-line">
-                    <div className="border-b border-line bg-surface px-4 py-2.5">
-                      <h4 className="text-sm font-semibold">No curriculum placement</h4>
-                      <p className="mt-1 text-xs text-muted">
-                        The section identifies this course, but these offerings have no single year
-                        and semester placement.
-                      </p>
-                    </div>
-                    {renderOfferingTable(courseGroup.unplacedOfferings)}
-                  </section>
-                )}
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="text-base font-semibold">Section / Batch: {sectionGroup.section}</h3>
+                <span className="text-sm text-muted">
+                  {sectionGroup.offerings.length} {sectionGroup.offerings.length === 1 ? 'subject' : 'subjects'}
+                  {' · '}{sectionGroup.totalUnits} total units
+                </span>
               </div>
+              <div className="mt-4">{renderOfferingTable(sectionGroup.offerings)}</div>
             </section>
           ))}
-
-          {unmappedOfferings.length > 0 && (
-            <section className="overflow-hidden rounded-card border border-line bg-white">
-              <div className="border-b border-line px-4 py-3">
-                <h3 className="text-base font-semibold">Shared / Unmapped</h3>
-                <p className="mt-1 text-sm text-muted">
-                  The section and curriculum data do not identify a course for these offerings.
-                </p>
-              </div>
-              {renderOfferingTable(unmappedOfferings)}
-            </section>
-          )}
         </div>
       )}
 
@@ -840,9 +811,9 @@ export default function OfferingsManager() {
                   )}
                 </label>
 
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <label className={label}>
-                    Section code
+                    Section / Batch code
                     <input
                       className={fieldClass('section')}
                       placeholder="e.g. BSIT-101"
@@ -859,20 +830,6 @@ export default function OfferingsManager() {
                         {fieldErrors.section}
                       </span>
                     )}
-                  </label>
-                  <label className={label}>
-                    Batch code
-                    <input
-                      className={fieldClass('batchCode')}
-                      placeholder="e.g. BATCH-101"
-                      value={form.batchCode}
-                      onChange={set('batchCode')}
-                      maxLength={20}
-                      disabled={busy}
-                      aria-invalid={Boolean(fieldErrors.batchCode)}
-                      aria-describedby={fieldErrors.batchCode ? 'offering-batchCode-error' : undefined}
-                    />
-                    {fieldError('batchCode')}
                   </label>
                   <label className={label}>
                     Max slots
@@ -901,6 +858,21 @@ export default function OfferingsManager() {
                     · Section {drawer.editing.section} · {drawer.editing.periodLabel}
                   </span>
                 </div>
+                <label className={label}>
+                  Section / Batch code
+                  <input
+                    className={fieldClass('section')}
+                    placeholder="e.g. BSIT-101"
+                    value={form.section}
+                    onChange={set('section')}
+                    maxLength={20}
+                    disabled={busy}
+                    aria-invalid={Boolean(fieldErrors.section)}
+                    aria-describedby={fieldErrors.section ? 'offering-section-error' : undefined}
+                    required
+                  />
+                  {fieldError('section')}
+                </label>
                 <label className={label}>
                   Max slots
                   <input
@@ -1039,6 +1011,8 @@ export default function OfferingsManager() {
                       <input
                         className={fieldClass('scheduleSlots', scheduleFieldsInvalid)}
                         type="time"
+                        min="07:00"
+                        max="19:00"
                         value={slot.startTime}
                         onChange={(event) =>
                           updateScheduleSlot(slotIndex, 'startTime', event.target.value)
@@ -1053,6 +1027,8 @@ export default function OfferingsManager() {
                       <input
                         className={fieldClass('scheduleSlots', scheduleFieldsInvalid)}
                         type="time"
+                        min="07:00"
+                        max="19:00"
                         value={slot.endTime}
                         onChange={(event) =>
                           updateScheduleSlot(slotIndex, 'endTime', event.target.value)

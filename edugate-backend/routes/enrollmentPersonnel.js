@@ -28,7 +28,7 @@ function validPeriodId(raw) {
 
 function validUid(raw) {
   const uid = String(raw || '')
-  if (!uid || uid.includes('/')) throw new HttpError(404, 'Faculty member not found')
+  if (!uid || uid.includes('/')) throw new HttpError(404, 'School Personnel account not found')
   return uid
 }
 
@@ -146,7 +146,7 @@ router.post('/', requireRole('admin'), async (req, res) => {
 
       userSnaps.forEach((snap, i) => {
         if (!snap.exists || snap.data().role !== 'faculty') {
-          throw new HttpError(404, 'One of the selected faculty members was not found')
+          throw new HttpError(404, 'One of the selected School Personnel accounts was not found')
         }
         const u = snap.data()
         if (normalizeStatus(u.status) !== 'ACTIVE') {
@@ -165,7 +165,7 @@ router.post('/', requireRole('admin'), async (req, res) => {
       action: 'enrollment_assignment.created',
       targetType: 'enrollment_assignment',
       targetId: periodId,
-      summary: 'Assigned ' + uids.length + ' faculty member' + (uids.length === 1 ? '' : 's') +
+      summary: 'Assigned ' + uids.length + ' School Personnel account' + (uids.length === 1 ? '' : 's') +
         ' to enrollment duty for ' + periodId + '.',
     })
     res.status(201).json({ ok: true })

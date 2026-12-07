@@ -10,6 +10,14 @@ import { normalizeStatus } from '../lib/status'
 // Must match EMAIL_DOMAIN in the backend (routes/faculty.js)
 const EMAIL_DOMAIN = 'apso.edu.ph'
 const SUFFIX = '@' + EMAIL_DOMAIN
+const ADMIN_DEPARTMENTS = [
+  'Admissions',
+  'Academic Affairs',
+  'Enrollment Services',
+  'Finance',
+  'Registrar',
+  'Student Affairs',
+]
 
 const {
   HttpError,
@@ -30,6 +38,8 @@ const periods = (n) => n + (n === 1 ? ' enrollment period' : ' enrollment period
 export default function FacultyManagement() {
   const toast = useToast()
   const [faculty, setFaculty] = useState([])
+  const [departments, setDepartments] = useState([])
+  const [departmentLoadError, setDepartmentLoadError] = useState('')
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [drawer, setDrawer] = useState(null) // { editing: faculty or null, initial: form values }
@@ -65,6 +75,21 @@ export default function FacultyManagement() {
 
   useEffect(() => {
     load()
+    apiFetch('/api/programs')
+      .then((data) => {
+        if (!Array.isArray(data)) {
+          setDepartmentLoadError(data?.error || shared.MESSAGES.misunderstood)
+          return
+        }
+        setDepartmentLoadError('')
+        setDepartments(data.filter((program) => normalizeStatus(program.status) === 'ACTIVE')
+          .map((program) => program.name)
+          .filter(Boolean))
+      })
+      .catch((error) => {
+        console.error('Could not load active departments:', error)
+        setDepartmentLoadError(shared.MESSAGES.misunderstood)
+      })
   }, [])
 
   function openDrawer(f) {
@@ -119,8 +144,8 @@ export default function FacultyManagement() {
     try {
       firstName = readFirstName(form.firstName)
       lastName = readLastName(form.lastName)
-      department = readDepartment(form.department)
-      contactNumber = readMobile(form.contactNumber)
+      department = readDepartment(form.department, { required: true })
+      contactNumber = readMobile(form.contactNumber, { required: true })
     } catch (error) {
       if (error instanceof HttpError) return { error: error.message, field: error.field }
       throw error
@@ -158,8 +183,8 @@ export default function FacultyManagement() {
     if (isEdit) {
       toast.success(
         body.email
-          ? 'Faculty information and email updated. They must log in again with the new email.'
-          : 'Faculty information updated.'
+          ? 'School Personnel information and email updated. They must log in again with the new email.'
+          : 'School Personnel information updated.'
       )
     } else {
       setSecret({
@@ -181,7 +206,7 @@ export default function FacultyManagement() {
     try {
       result = buildPayload()
     } catch (error) {
-      console.error('Could not validate faculty form:', error)
+      console.error('Could not validate School Personnel form:', error)
       setFormError(shared.MESSAGES.misunderstood)
       return
     }
@@ -291,14 +316,21 @@ export default function FacultyManagement() {
   const label = 'flex flex-col gap-1.5 text-sm font-medium'
   const link = 'text-ios-blue hover:underline disabled:opacity-50'
   const outsideDomain = drawer?.editing && !drawer.editing.email.endsWith(SUFFIX)
+  const departmentOptions = [...new Set([
+    ...departments,
+    ...ADMIN_DEPARTMENTS,
+    ...(form.department && !departments.includes(form.department) && !ADMIN_DEPARTMENTS.includes(form.department)
+      ? [form.department]
+      : []),
+  ])]
 
   return (
     <div>
       <div className="mt-8 flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-xl font-semibold">Faculty management</h2>
+          <h2 className="text-xl font-semibold">School Personnel management</h2>
           <p className="mt-1 text-sm text-muted">
-            Manage faculty accounts, login details, and account status.
+            Manage School Personnel accounts, login details, and account status.
           </p>
         </div>
         <button
@@ -307,7 +339,7 @@ export default function FacultyManagement() {
           disabled={busy}
           className="rounded-full bg-ios-blue px-5 py-2 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
         >
-          Add faculty
+          Add School Personnel
         </button>
       </div>
 
@@ -343,7 +375,7 @@ export default function FacultyManagement() {
         </select>
       </div>
       <p className="mt-2 text-sm text-muted">
-        Showing {visible.length} of {faculty.length} faculty
+        Showing {visible.length} of {faculty.length} School Personnel
       </p>
 
       <div className="mt-3 overflow-x-auto rounded-card border border-line bg-white">
@@ -406,14 +438,14 @@ export default function FacultyManagement() {
             {!loading && !loadError && faculty.length === 0 && (
               <tr>
                 <td colSpan="7" className="px-4 py-6 text-muted">
-                  No faculty accounts yet. Click Add faculty to create the first one.
+                  No School Personnel accounts yet. Click Add School Personnel to create the first one.
                 </td>
               </tr>
             )}
             {!loading && !loadError && faculty.length > 0 && visible.length === 0 && (
               <tr>
                 <td colSpan="7" className="px-4 py-6 text-muted">
-                  No faculty match your search or filter.
+                  No School Personnel match your search or filter.
                 </td>
               </tr>
             )}
@@ -423,7 +455,7 @@ export default function FacultyManagement() {
 
       {drawer && (
         <Drawer
-          title={drawer.editing ? 'Edit faculty' : 'Add faculty'}
+          title={drawer.editing ? 'Edit School Personnel' : 'Add School Personnel'}
           dirty={dirty}
           busy={busy}
           onClose={closeDrawer}
@@ -443,7 +475,7 @@ export default function FacultyManagement() {
                 disabled={busy}
                 className="flex-1 rounded-full bg-ios-blue py-2.5 font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
               >
-                {busy ? 'Saving...' : drawer.editing ? 'Save changes' : 'Add faculty'}
+                {busy ? 'Saving...' : drawer.editing ? 'Save changes' : 'Add School Personnel'}
               </button>
             </>
           )}
@@ -519,16 +551,26 @@ export default function FacultyManagement() {
             </div>
 
             <label className={label}>
-              Department (optional)
-              <input
+              Department
+              {departmentLoadError && (
+                <span role="alert" className="text-sm font-normal text-red-600">
+                  Active programs could not be loaded. {departmentLoadError}
+                </span>
+              )}
+              <select
                 className={fieldClass('department')}
                 value={form.department}
                 onChange={set('department')}
-                maxLength={80}
                 disabled={busy}
                 aria-invalid={Boolean(fieldErrors.department)}
                 aria-describedby={fieldErrors.department ? 'faculty-department-error' : undefined}
-              />
+                required
+              >
+                <option value="">Choose a department</option>
+                {departmentOptions.map((department) => (
+                  <option key={department} value={department}>{department}</option>
+                ))}
+              </select>
               {fieldErrors.department && (
                 <span id="faculty-department-error" role="alert" className="text-sm font-normal text-red-600">
                   {fieldErrors.department}
@@ -536,7 +578,7 @@ export default function FacultyManagement() {
               )}
             </label>
             <label className={label}>
-              Contact number (optional)
+              Mobile number
               <input
                 className={fieldClass('contactNumber')}
                 type="tel"
@@ -548,6 +590,7 @@ export default function FacultyManagement() {
                 disabled={busy}
                 aria-invalid={Boolean(fieldErrors.contactNumber)}
                 aria-describedby={fieldErrors.contactNumber ? 'faculty-contact-error' : undefined}
+                required
               />
               {fieldErrors.contactNumber && (
                 <span id="faculty-contact-error" role="alert" className="text-sm font-normal text-red-600">

@@ -21,8 +21,8 @@ function readDetails(body) {
   return {
     firstName: readFirstName(body.firstName),
     lastName: readLastName(body.lastName),
-    department: readDepartment(body.department),
-    contactNumber: readMobile(body.contactNumber),
+    department: readDepartment(body.department, { required: true }),
+    contactNumber: readMobile(body.contactNumber, { required: true }),
   }
 }
 
@@ -45,11 +45,11 @@ function generatePassword() {
 // Returns the user's doc only if it belongs to a faculty member
 async function findFaculty(uid) {
   const id = String(uid || '')
-  if (!id || id.includes('/')) throw new HttpError(404, 'Faculty member not found')
+  if (!id || id.includes('/')) throw new HttpError(404, 'School Personnel account not found')
   const ref = getFirestore().collection('users').doc(id)
   const snap = await ref.get()
   if (!snap.exists || snap.data().role !== 'faculty') {
-    throw new HttpError(404, 'Faculty member not found')
+    throw new HttpError(404, 'School Personnel account not found')
   }
   return { ref, data: snap.data() }
 }
@@ -113,7 +113,7 @@ router.post('/', requireRole('admin'), async (req, res) => {
       action: 'faculty_account.created',
       targetType: 'faculty_account',
       targetId: user.uid,
-      summary: 'Created a faculty account.',
+      summary: 'Created a School Personnel account.',
     })
     res.set('Cache-Control', 'no-store')
     res.status(201).json({ ok: true, uid: user.uid, temporaryPassword: password })
@@ -167,7 +167,7 @@ router.patch('/:uid', requireRole('admin'), async (req, res) => {
       action: 'faculty_account.updated',
       targetType: 'faculty_account',
       targetId: req.params.uid,
-      summary: 'Updated a faculty account.',
+      summary: 'Updated a School Personnel account.',
     })
     res.json({ ok: true })
   } catch (err) {
@@ -189,7 +189,7 @@ router.patch('/:uid/status', requireRole('admin'), async (req, res) => {
       action: req.body.active ? 'faculty_account.activated' : 'faculty_account.deactivated',
       targetType: 'faculty_account',
       targetId: req.params.uid,
-      summary: (req.body.active ? 'Activated' : 'Deactivated') + ' a faculty account.',
+      summary: (req.body.active ? 'Activated' : 'Deactivated') + ' a School Personnel account.',
     })
     res.json({ ok: true })
   } catch (err) {
@@ -212,7 +212,7 @@ router.post('/:uid/reset-password', requireRole('admin'), async (req, res) => {
       action: 'faculty_account.password_reset',
       targetType: 'faculty_account',
       targetId: req.params.uid,
-      summary: 'Reset a faculty account password.',
+      summary: 'Reset a School Personnel account password.',
     })
     res.set('Cache-Control', 'no-store')
     res.json({ ok: true, temporaryPassword: password })

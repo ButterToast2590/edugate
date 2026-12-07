@@ -120,6 +120,9 @@ export default function AcademicPeriods() {
       return { error: 'Enter a valid date and time.', field: 'enrollmentStart' }
     }
     if (end <= start) return { error: 'The closing time must be after the opening time.', field: 'enrollmentEnd' }
+    if (end - start < 24 * 60 * 60 * 1000) {
+      return { error: 'Enrollment window must be at least 24 hours long.', field: 'enrollmentEnd' }
+    }
     if (end <= new Date()) return { error: 'The closing time must be in the future.', field: 'enrollmentEnd' }
 
     const body = { enrollmentStart: start.toISOString(), enrollmentEnd: end.toISOString() }
@@ -258,7 +261,8 @@ export default function AcademicPeriods() {
         <div>
           <h2 className="text-xl font-semibold">Academic periods</h2>
           <p className="mt-1 text-sm text-muted">
-            Times use this computer&apos;s time zone. Only the current period can be open for enrollment.
+            Times use this computer&apos;s time zone. Enrollment windows must be at least 24 hours.
+            Only the current period can be open for enrollment.
           </p>
         </div>
         <button
@@ -501,7 +505,9 @@ export default function AcademicPeriods() {
               <input
                 className={fieldClass('enrollmentEnd')}
                 type="datetime-local"
-                min={toLocalInput(new Date().toISOString())}
+                min={form.enrollmentStart
+                  ? toLocalInput(new Date(new Date(form.enrollmentStart).getTime() + 24 * 60 * 60 * 1000).toISOString())
+                  : toLocalInput(new Date().toISOString())}
                 value={form.enrollmentEnd}
                 onChange={set('enrollmentEnd')}
                 disabled={busy}

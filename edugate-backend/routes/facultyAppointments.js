@@ -55,31 +55,6 @@ function isValidDateYMD(str) {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
 }
 
-function parseLookupInput(rawInput) {
-  const text = String(rawInput || '').trim()
-  if (!text) return { qrData: null, code: '' }
-
-  try {
-    const parsed = JSON.parse(text)
-    if (parsed && typeof parsed === 'object') {
-      return {
-        qrData: {
-          queueNumber: parsed.queueNumber ? String(parsed.queueNumber).trim() : '',
-          enrollmentNumber: parsed.enrollmentNumber ? String(parsed.enrollmentNumber).trim() : '',
-          uid: parsed.uid ? String(parsed.uid).trim() : '',
-          date: parsed.date ? String(parsed.date).trim() : '',
-          windowId: parsed.windowId ? String(parsed.windowId).trim() : '',
-        },
-        code: '',
-      }
-    }
-  } catch {
-    // Plain code (enrollment number, queue number, or UID)
-  }
-
-  return { qrData: null, code: text }
-}
-
 function computeShiftStatus(appt, now = new Date()) {
   if (!appt) return 'NO_APPOINTMENT'
   if (appt.status === 'CANCELLED') return 'CANCELLED'
@@ -108,17 +83,16 @@ router.get('/freshman-appointments/lookup', requireRole('faculty', 'admin'), asy
   try {
     const rawQuery = String(req.query.q || '').trim()
     if (!rawQuery) {
-      throw new HttpError(400, 'Enter a student enrollment code, queue code, UID, or paste a QR payload.', 'q')
+      throw new HttpError(400, 'Enter a student enrollment code, queue code, or UID.', 'q')
     }
 
-    const { qrData, code } = parseLookupInput(rawQuery)
-    const normalizedCode = (qrData?.enrollmentNumber || qrData?.queueNumber || code || '').trim()
+    const normalizedCode = rawQuery
     const upperCode = normalizedCode.toUpperCase()
 
     let userDoc = null
     let apptDoc = null
 
-    const candidateUid = qrData?.uid || (!normalizedCode.includes(' ') ? normalizedCode : '')
+    const candidateUid = !normalizedCode.includes(' ') ? normalizedCode : ''
     if (candidateUid) {
       const [uSnap, aSnap] = await Promise.all([
         db.collection('users').doc(candidateUid).get(),
@@ -168,14 +142,6 @@ router.get('/freshman-appointments/lookup', requireRole('faculty', 'admin'), asy
     const userData = userDoc && userDoc.exists ? userDoc.data() : {}
     const appt = apptDoc && apptDoc.exists ? { id: apptDoc.id, ...apptDoc.data() } : null
     const targetUid = appt?.uid || userDoc?.id || apptDoc?.id
-
-    const qrMismatch = Boolean(
-      qrData &&
-        appt &&
-        ((qrData.queueNumber && appt.queueNumber && qrData.queueNumber !== appt.queueNumber) ||
-          (qrData.date && appt.date && qrData.date !== appt.date) ||
-          (qrData.windowId && appt.windowId && qrData.windowId !== appt.windowId))
-    )
 
     const win = appt ? FIXED_TIME_WINDOWS.find((w) => w.id === appt.windowId) : null
     const startAt = appt?.startAt || (appt?.date && win ? buildSlotISO(appt.date, win.startHour) : null)
@@ -277,7 +243,6 @@ router.get('/freshman-appointments/lookup', requireRole('faculty', 'admin'), asy
       currentSemester,
       verifiedCreditedUnits,
       shiftStatus: computeShiftStatus(appt ? { ...appt, startAt, endAt } : null),
-      qrMismatch,
       appointment: {
         uid: targetUid,
         queueNumber: appt?.queueNumber || userData.freshmanQueueNumber || '',
@@ -639,7 +604,7 @@ router.post(
         await recordAuditLog(db, req.user, {
           action: 'cashier_handoff.ready',
           targetType: 'cashier_handoff',
-          summary: 'Prepared a Cashier confirmation code after Faculty finalized enrollment.',
+          summary: 'Prepared a Cashier confirmation code after School Personnel finalized enrollment.',
         })
       }
       return res.json(response)
@@ -713,7 +678,7 @@ router.post('/students/:uid/classification', requireRole('faculty', 'admin'), as
           return { errorStatus: 409, error: 'Complete every prior-term checklist item before assigning an academic path.' }
         }
         if (hasPendingPriorGradeReviews(curriculumItems, gradeRecordsBySubject, yearLevel, currentSemester)) {
-          return { errorStatus: 409, error: 'Faculty must verify or reject each reported prior-term grade before classification.' }
+          return { errorStatus: 409, error: 'School Personnel must verify or reject each reported prior-term grade before classification.' }
         }
 
         const curriculumByCode = new Map(
@@ -749,7 +714,7 @@ router.post('/students/:uid/classification', requireRole('faculty', 'admin'), as
         ) {
           return {
             errorStatus: 409,
-            error: 'Credited units are calculated from Faculty-verified checklist grades. Refresh the student record and try again.',
+            error: 'Credited units are calculated from School Personnel-verified checklist grades. Refresh the student record and try again.',
           }
         }
       } else if (!Number.isFinite(creditedUnits)) {
@@ -845,7 +810,7 @@ router.post(
         }
         const existingGrade = gradeSnapshot.data()
         if (!['UNVERIFIED', 'REJECTED'].includes(existingGrade.status)) {
-          return { errorStatus: 409, error: 'This checklist item is not awaiting Faculty grade review.' }
+          return { errorStatus: 409, error: 'This checklist item is not awaiting School Personnel grade review.' }
         }
         if (
           decision === 'VERIFIED' &&

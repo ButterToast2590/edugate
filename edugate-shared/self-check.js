@@ -98,6 +98,11 @@ const structuredScheduleSlots = shared.readScheduleSlots([
   { day: 'Mon', startTime: '08:00', endTime: '09:30', room: 'COM-101' },
   { day: 'Saturday', startTime: '10:00', endTime: '11:00', room: 'COM-101' },
 ])
+const operatingWindowBoundarySlots = shared.readScheduleSlots([
+  { day: 'Monday', startTime: '07:00', endTime: '08:00', room: 'COM-101' },
+  { day: 'Monday', startTime: '18:00', endTime: '19:00', room: 'COM-101' },
+])
+assert.strictEqual(operatingWindowBoundarySlots.length, 2)
 assert.deepStrictEqual(structuredScheduleSlots[0], {
   day: 'Monday',
   startTime: '08:00',
@@ -134,6 +139,17 @@ throwsMessage(
   shared.MESSAGES.scheduleOverlap,
   'scheduleSlots'
 )
+for (const slot of [
+  { day: 'Monday', startTime: '06:59', endTime: '08:00', room: 'COM-101' },
+  { day: 'Monday', startTime: '18:30', endTime: '19:01', room: 'COM-101' },
+  { day: 'Monday', startTime: '08:00', endTime: '08:59', room: 'COM-101' },
+]) {
+  throwsMessage(
+    () => shared.readScheduleSlots([slot]),
+    shared.MESSAGES.scheduleTime,
+    'scheduleSlots'
+  )
+}
 
 const candidateOffering = {
   id: 'candidate',
@@ -284,6 +300,11 @@ throwsMessage(() => shared.readCurrencyAmount('1e3', 'feeAmount'), shared.MESSAG
 assert.strictEqual(shared.readFeeName(' Technology fee '), 'Technology fee')
 throwsMessage(() => shared.readFeeName('  '), shared.MESSAGES.feeName, 'name')
 assert.strictEqual(shared.readDepartment(''), '')
+throwsMessage(
+  () => shared.readDepartment('', { required: true }),
+  'Choose a department',
+  'department'
+)
 throwsMessage(() => shared.readPassword('short'), shared.MESSAGES.password, 'password')
 throwsMessage(() => shared.readNotes('x'.repeat(401), 'review'), shared.MESSAGES.reviewNotes, 'reviewNotes')
 

@@ -2,8 +2,11 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { signInWithEmailAndPassword, signOut } from 'firebase/auth'
 import { auth } from '../firebase'
+import shared from 'edugate-shared'
 
 const PERSONNEL_ROLES = ['admin', 'faculty', 'cashier']
+const API = import.meta.env.VITE_API_URL || 'http://localhost:5000'
+const FORGOT_PASSWORD_COOLDOWN_SECONDS = 60
 
 export default function LoginModal({ onClose }) {
   const navigate = useNavigate()
@@ -12,7 +15,10 @@ export default function LoginModal({ onClose }) {
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
+  const [status, setStatus] = useState('')
   const [loading, setLoading] = useState(false)
+  const [forgotLoading, setForgotLoading] = useState(false)
+  const [forgotCooldown, setForgotCooldown] = useState(0)
 
   useEffect(() => {
     const onKey = (e) => e.key === 'Escape' && onClose()
@@ -20,10 +26,56 @@ export default function LoginModal({ onClose }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
+  useEffect(() => {
+    if (forgotCooldown <= 0) return
+    const timer = window.setTimeout(() => {
+      setForgotCooldown((seconds) => Math.max(0, seconds - 1))
+    }, 1000)
+    return () => window.clearTimeout(timer)
+  }, [forgotCooldown])
+
   function back() {
     setPortal(null)
     setError('')
+    setStatus('')
+    setEmail('')
     setPassword('')
+  }
+
+  async function handleForgotPassword(event) {
+    event.preventDefault()
+    if (forgotLoading || forgotCooldown > 0) return
+    setError('')
+    setStatus('')
+    setForgotLoading(true)
+    try {
+      const personalEmail = shared.readStudentEmail(email)
+      const response = await fetch(API + '/api/students/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: personalEmail }),
+      })
+      const result = await response.json().catch(() => null)
+      if (response.status === 429) {
+        const retryHeader = response.headers.get('Retry-After')
+        const seconds = Number(result?.retryAfterSeconds || retryHeader || 60)
+        setForgotCooldown(Number.isFinite(seconds) && seconds > 0 ? seconds : 60)
+        setStatus(result?.error || 'Too many password reset requests. Please wait before trying again.')
+      } else if (!response.ok) {
+        setError(result?.error || 'Could not process the password reset request. Please try again.')
+      } else {
+        setForgotCooldown(FORGOT_PASSWORD_COOLDOWN_SECONDS)
+        setStatus(result?.message || 'If an account exists for this personal email, password reset instructions have been sent.')
+      }
+    } catch (error) {
+      if (error instanceof shared.HttpError) {
+        setError(error.message)
+        return
+      }
+      setStatus('If an account exists for this personal email, password reset instructions have been sent.')
+    } finally {
+      setForgotLoading(false)
+    }
   }
 
   async function handleLogin(e) {
@@ -108,8 +160,12 @@ export default function LoginModal({ onClose }) {
             <input
               type="email"
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder={portal === 'student' ? 'Student email' : 'Staff email'}
+              onChange={(e) => {
+                setEmail(e.target.value)
+                setError('')
+                setStatus('')
+              }}
+              placeholder={portal === 'student' ? 'Personal email' : 'School Personnel email'}
               className={field}
               required
             />
@@ -133,7 +189,22 @@ export default function LoginModal({ onClose }) {
                 {showPassword ? 'Hide' : 'Show'}
               </button>
             </div>
+            {portal === 'student' && (
+              <button
+                type="button"
+                onClick={handleForgotPassword}
+                disabled={loading || forgotLoading || forgotCooldown > 0 || !email.trim()}
+                className="text-sm font-medium text-ios-blue hover:underline disabled:opacity-50"
+              >
+                {forgotLoading
+                  ? 'Sending...'
+                  : forgotCooldown > 0
+                    ? `Try again in ${forgotCooldown}s`
+                    : 'Forgot password?'}
+              </button>
+            )}
             {error && <p className="text-sm text-red-600">{error}</p>}
+            {status && <p role="status" className="text-sm text-green-700">{status}</p>}
             <button
               type="submit"
               disabled={loading}

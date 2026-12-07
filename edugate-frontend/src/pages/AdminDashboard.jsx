@@ -9,7 +9,7 @@ import AcademicPeriods from '../components/AcademicPeriods'
 import ProgramsManager from '../components/ProgramsManager'
 import SubjectsManager from '../components/SubjectsManager'
 import CurriculumManager from '../components/CurriculumManager'
-import FacultyManagement from '../components/FacultyManagement'
+import PersonnelManagement from '../components/PersonnelManagement'
 import EnrollmentPersonnel from '../components/EnrollmentPersonnel'
 import OfferingsManager from '../components/OfferingsManager'
 import AdminAuditLog from '../components/AdminAuditLog'
@@ -20,7 +20,7 @@ const tabs = [
   { id: 'courses', label: 'Courses' },
   { id: 'subjects', label: 'Subjects' },
   { id: 'curriculum', label: 'Curriculum' },
-  { id: 'faculty', label: 'Faculty' },
+  { id: 'staff-accounts', label: 'Personnel' },
   { id: 'personnel', label: 'Enrollment personnel' },
   { id: 'offerings', label: 'Offerings' },
   { id: 'tuition-fees', label: 'Tuition & Fees' },
@@ -92,7 +92,7 @@ export default function AdminDashboard() {
         {tab === 'courses' && <ProgramsManager />}
         {tab === 'subjects' && <SubjectsManager />}
         {tab === 'curriculum' && <CurriculumManager />}
-        {tab === 'faculty' && <FacultyManagement />}
+        {tab === 'staff-accounts' && <PersonnelManagement />}
         {tab === 'personnel' && <EnrollmentPersonnel />}
         {tab === 'offerings' && <OfferingsManager />}
         {tab === 'tuition-fees' && <TuitionFeesManager />}

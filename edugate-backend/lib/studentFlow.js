@@ -1,4 +1,5 @@
-const MAX_STUDENT_LOAD_UNITS = 26
+const MAX_STUDENT_LOAD_UNITS = 27
+const STUDENT_CHECKLIST_MUTATIONS = new Set(['SAVE_GRADE', 'MARK_NOT_TAKEN'])
 
 function isCurriculumItemThroughTerm(item, yearLevel, semester) {
   const itemYear = Number(item?.year)
@@ -16,7 +17,22 @@ function isCurriculumItemThroughTerm(item, yearLevel, semester) {
 function isPriorCurriculumItem(item, yearLevel, semester) {
   const itemYear = Number(item?.year)
   const itemSemester = Number(item?.semester)
-  return itemYear < yearLevel || (itemYear === yearLevel && itemSemester < semester)
+  return (
+    Number.isInteger(itemYear) &&
+    Number.isInteger(itemSemester) &&
+    itemYear >= 1 &&
+    itemSemester >= 1 &&
+    itemSemester <= 3 &&
+    (itemYear < yearLevel || (itemYear === yearLevel && itemSemester < semester))
+  )
+}
+
+function priorCurriculumItems(curriculumItems, yearLevel, semester) {
+  return curriculumItems.filter((item) => isPriorCurriculumItem(item, yearLevel, semester))
+}
+
+function isStudentChecklistMutationAllowed(mutation) {
+  return STUDENT_CHECKLIST_MUTATIONS.has(mutation)
 }
 
 function checklistEntryState(record) {
@@ -27,8 +43,7 @@ function checklistEntryState(record) {
 }
 
 function isPriorChecklistComplete(curriculumItems, recordsBySubject, yearLevel, semester) {
-  return curriculumItems
-    .filter((item) => isPriorCurriculumItem(item, yearLevel, semester))
+  return priorCurriculumItems(curriculumItems, yearLevel, semester)
     .every((item) =>
       checklistEntryState(recordsBySubject.get(String(item.subjectCode || '').toUpperCase())) !==
       'UNMARKED'
@@ -51,6 +66,8 @@ module.exports = {
   MAX_STUDENT_LOAD_UNITS,
   isCurriculumItemThroughTerm,
   isPriorCurriculumItem,
+  priorCurriculumItems,
+  isStudentChecklistMutationAllowed,
   checklistEntryState,
   isPriorChecklistComplete,
   hasPendingPriorGradeReviews,

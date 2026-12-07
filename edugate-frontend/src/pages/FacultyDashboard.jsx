@@ -45,7 +45,7 @@ export default function FacultyDashboard() {
   const [searching, setSearching] = useState(false)
   const [lookupError, setLookupError] = useState('')
 
-  const [record, setRecord] = useState(null) // { requiredDocs, shiftStatus, qrMismatch, appointment }
+  const [record, setRecord] = useState(null) // { requiredDocs, shiftStatus, appointment }
   const [checkedDocs, setCheckedDocs] = useState(new Set())
   const [toFollowDocIds, setToFollowDocIds] = useState(new Set())
   const [decision, setDecision] = useState('VERIFIED')
@@ -264,7 +264,7 @@ export default function FacultyDashboard() {
     setFollowUpDeadline(String(res.followUpDeadlines?.FORM_137 || '').slice(0, 10))
     toast.success(
       res.documentSubmissionStatus === 'RECEIVED'
-        ? 'Core document receipt and faculty review saved.'
+        ? 'Core document receipt and School Personnel review saved.'
         : 'Document review saved; core requirements remain pending.'
     )
   }
@@ -445,16 +445,16 @@ export default function FacultyDashboard() {
         </button>
       </div>
 
-      {/* Code Lookup (Enrollment Code / Queue Code / Optional QR JSON) */}
+      {/* Code Lookup (Enrollment Code / Queue Code / UID) */}
       <form
         onSubmit={runLookup}
         className="mt-6 rounded-card border border-line bg-white p-4 sm:p-6"
       >
         <label htmlFor="student-code-input" className="block text-sm font-semibold text-ink">
-          Enter student enrollment number, queue code, UID, or paste a QR payload
+          Enter student enrollment number, queue code, or UID
         </label>
         <p className="mt-1 text-xs text-muted sm:text-sm">
-          Find a New applicant by enrollment number, appointment queue code, UID, or QR payload.
+          Find a New applicant by enrollment number, appointment queue code, or UID.
         </p>
 
         <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -493,7 +493,7 @@ export default function FacultyDashboard() {
         )}
       </form>
 
-      {/* Student Registration Info, Document Receipt, and Faculty Load Review */}
+      {/* Student Registration Info, Document Receipt, and School Personnel Load Review */}
       {appt && (
         <div className="mt-6 space-y-6">
           <section className="rounded-card border border-line bg-white p-4 sm:p-6">
@@ -514,12 +514,6 @@ export default function FacultyDashboard() {
                 {badge.text}
               </span>
             </div>
-
-            {record?.qrMismatch && (
-              <p className="mt-3 rounded-xl bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800 sm:text-sm">
-                QR details differ slightly from the saved appointment record—verify code and date below.
-              </p>
-            )}
 
             <dl className="mt-4 grid gap-3 border-t border-line pt-4 text-sm sm:grid-cols-2">
               <div>
@@ -662,7 +656,7 @@ export default function FacultyDashboard() {
                 <form onSubmit={saveCreditedUnits} className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-end">
                   <label className="flex flex-1 flex-col gap-1.5 text-sm font-medium text-ink">
                     {appt.isNewApplicant
-                      ? 'Faculty-verified credits from checklist'
+                      ? 'School Personnel-verified credits from checklist'
                       : 'Credited units after credential evaluation'}
                     <input
                       type="number"
@@ -864,7 +858,7 @@ export default function FacultyDashboard() {
             </div>
 
             <label className="mt-4 flex flex-col gap-1.5 text-sm font-medium text-ink">
-              Faculty remarks (optional)
+              School Personnel remarks (optional)
               <textarea
                 rows={2}
                 maxLength={400}

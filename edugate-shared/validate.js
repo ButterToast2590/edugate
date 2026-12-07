@@ -104,8 +104,9 @@ function readSubjectTitle(value) {
   return title
 }
 
-function readDepartment(value) {
+function readDepartment(value, options) {
   const department = squash(value)
+  if (options && options.required && !department) fail('Choose a department', 'department')
   if (department.length > 80) fail(MESSAGES.department, 'department')
   return department
 }

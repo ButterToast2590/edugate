@@ -2,10 +2,10 @@ import { useCallback, useEffect, useState } from 'react'
 import shared from 'edugate-shared'
 import { apiFetch } from '../api'
 
-const PAGE_SIZE = 50
+const PAGE_SIZE = 10
 const ROLE_LABELS = {
   admin: 'Admin',
-  faculty: 'Faculty',
+  faculty: 'School Personnel',
   cashier: 'Cashier',
 }
 
@@ -123,7 +123,7 @@ export default function AdminAuditLog() {
         <div>
           <h2 className="text-xl font-semibold text-ink">Admin Audit Log</h2>
           <p className="mt-1 text-sm text-muted">
-            Successful changes made by Admin, Faculty, and Cashier accounts. Student details and review notes are not included.
+            Successful changes made by Admin, School Personnel, and Cashier accounts. Student details and review notes are not included.
           </p>
         </div>
         <div className="flex items-end gap-3">

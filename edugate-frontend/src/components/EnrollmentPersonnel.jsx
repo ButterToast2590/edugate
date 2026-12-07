@@ -275,7 +275,7 @@ export default function EnrollmentPersonnel() {
       <div className="mt-8">
         <h2 className="text-xl font-semibold">Enrollment personnel</h2>
         <p className="mt-1 text-sm text-muted">
-          Assign faculty members to handle enrollment during a selected academic period.
+          Assign School Personnel to handle enrollment during a selected academic period.
         </p>
       </div>
 
@@ -405,7 +405,7 @@ export default function EnrollmentPersonnel() {
           {!data.locked && (
             <>
               <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
-                <h3 className="text-base font-semibold">Assign faculty</h3>
+                <h3 className="text-base font-semibold">Assign School Personnel</h3>
                 {data.unassigned.length > 0 && (
                   <button
                     type="button"
@@ -413,7 +413,7 @@ export default function EnrollmentPersonnel() {
                     disabled={busy || loadingData}
                     className="rounded-full bg-ios-blue px-5 py-2 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
                   >
-                    Assign faculty
+                    Assign personnel
                   </button>
                 )}
               </div>
@@ -421,11 +421,11 @@ export default function EnrollmentPersonnel() {
                 <p className="mt-2 text-sm text-muted">
                   {loadingData
                     ? 'Loading...'
-                    : 'Every active faculty member is already assigned to this period, or there are no active faculty yet.'}
+                    : 'Every active School Personnel account is already assigned to this period, or none are available yet.'}
                 </p>
               ) : (
                 <p className="mt-2 text-sm text-muted">
-                  Select one or more unassigned faculty members and set their duty dates.
+                  Select one or more unassigned School Personnel and set their duty dates.
                 </p>
               )}
             </>
@@ -466,7 +466,7 @@ export default function EnrollmentPersonnel() {
         >
           <form id="assign-personnel-form" onSubmit={handleAssign} className="space-y-4">
             <p className="text-sm text-muted">
-              Select faculty for {periodName(period)} and choose their enrollment duty dates.
+              Select School Personnel for {periodName(period)} and choose their enrollment duty dates.
             </p>
             {assignError && (
               <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
@@ -484,7 +484,7 @@ export default function EnrollmentPersonnel() {
                         checked={allSelected}
                         onChange={toggleAll}
                         disabled={busy}
-                        aria-label="Select all faculty"
+                        aria-label="Select all School Personnel"
                       />
                     </th>
                     <th className="font-medium">Name</th>
@@ -650,7 +650,7 @@ export default function EnrollmentPersonnel() {
       {removeTarget && (
         <ConfirmDialog
           title={'Remove ' + removeTarget.name + '?'}
-          message="They will be removed from enrollment duty for this period. Their faculty account is not affected."
+          message="They will be removed from enrollment duty for this period. Their School Personnel account is not affected."
           confirmLabel="Remove"
           danger
           requireText={removeTarget.email}

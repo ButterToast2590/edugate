@@ -5,8 +5,8 @@ const { requireRole } = require('../middleware/auth')
 const { AUDIT_LOG_COLLECTION } = require('../lib/auditLog')
 
 const router = express.Router()
-const DEFAULT_PAGE_SIZE = 50
-const MAX_PAGE_SIZE = 100
+const DEFAULT_PAGE_SIZE = 10
+const MAX_PAGE_SIZE = 10
 const AUDIT_ROLES = ['admin', 'faculty', 'cashier']
 const CURSOR_PATTERN = /^[A-Za-z0-9_-]{1,150}$/
 
@@ -29,7 +29,7 @@ router.get('/', requireRole('admin'), async (req, res) => {
 
     const rawRole = req.query.role === undefined ? 'all' : req.query.role
     if (typeof rawRole !== 'string' || !['all', ...AUDIT_ROLES].includes(rawRole)) {
-      throw new HttpError(400, 'Choose All, Admin, Faculty, or Cashier for the Audit Log role filter.')
+      throw new HttpError(400, 'Choose All, Admin, School Personnel, or Cashier for the Audit Log role filter.')
     }
 
     const rawCursor = req.query.cursor

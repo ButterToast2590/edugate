@@ -58,6 +58,11 @@ function readScheduleSlots(value, options = {}) {
     if (!validTime.test(startTime) || !validTime.test(endTime) || startTime >= endTime) {
       throw new HttpError(HTTP.BAD_REQUEST, MESSAGES.scheduleTime, 'scheduleSlots')
     }
+    const startMinutes = Number(startTime.slice(0, 2)) * 60 + Number(startTime.slice(3, 5))
+    const endMinutes = Number(endTime.slice(0, 2)) * 60 + Number(endTime.slice(3, 5))
+    if (startTime < '07:00' || endTime > '19:00' || endMinutes - startMinutes < 60) {
+      throw new HttpError(HTTP.BAD_REQUEST, MESSAGES.scheduleTime, 'scheduleSlots')
+    }
 
     const room = readRoom(slot.room)
     if (room.includes('/')) {

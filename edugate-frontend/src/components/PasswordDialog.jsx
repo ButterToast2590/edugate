@@ -92,8 +92,7 @@ export default function PasswordDialog({ name, email, password, onDone }) {
             )}
 
             <p className="mt-4 text-sm/relaxed text-muted">
-              This is shown only once. Give it to them privately. Faculty cannot change their own password yet,
-              so they keep this one until you reset it.
+              This is shown only once. Give it to them privately. An administrator can reset it if needed.
             </p>
 
             <div className="mt-6 flex justify-end gap-2">

@@ -22,7 +22,7 @@ const MESSAGES = {
   scheduleRequired: 'Add at least one schedule slot before saving an offering.',
   scheduleRoomRequired: 'Choose a room from the available room list for every schedule slot.',
   scheduleDay: 'Choose a schedule day from Monday through Saturday.',
-  scheduleTime: 'Enter valid 24-hour start and end times, with the end after the start.',
+  scheduleTime: 'Class times must be between 7:00 AM and 7:00 PM and last at least 1 hour.',
   scheduleOverlap: 'Schedule slots for the same offering cannot overlap on the same day.',
   room: 'Room must be 60 characters or fewer',
   maxSlots: 'Max slots must be a whole number from 1 to 200',

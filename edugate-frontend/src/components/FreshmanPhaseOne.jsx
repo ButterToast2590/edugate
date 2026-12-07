@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { apiFetch } from '../api'
-import { AppointmentQrBox } from './AppointmentQrBox'
 
 const DEFAULT_DOCS = [
   { id: 'PSA_BIRTH', label: 'PSA Birth Certificate', category: 'CORE', required: true },
@@ -15,7 +14,7 @@ const AUDIT_META = {
     boxCls: 'border-white/85 bg-white/75',
     title: 'Core Requirements Received',
     summary:
-      'Faculty has recorded receipt of your core physical requirements. You do not need to request another appointment. Transfer and shiftee applicants still need Form 137 evaluation before classification.',
+      'School Personnel has recorded receipt of your core physical requirements. You do not need to request another appointment. Transfer and shiftee applicants still need Form 137 evaluation before classification.',
   },
   PARTIAL_HOLD: {
     badge: 'Document Review In Progress',
@@ -23,15 +22,15 @@ const AUDIT_META = {
     boxCls: 'border-white/85 bg-white/70',
     title: 'Some Core Requirements Are Still Needed',
     summary:
-      'Faculty recorded a partial document check. Do not re-book or repeat the queue pass flow—follow your updated deadline and faculty instructions.',
+      'School Personnel recorded a partial document check. Do not re-book or repeat the queue pass flow—follow your updated deadline and School Personnel instructions.',
   },
   REJECTED: {
     badge: 'Requirements Need Attention',
     badgeCls: 'border-slate-900/20 bg-slate-800 text-white',
     boxCls: 'border-white/85 bg-white/70',
-    title: 'Faculty Review Needs Follow-Up',
+    title: 'School Personnel Review Needs Follow-Up',
     summary:
-      'Faculty flagged missing or invalid requirements during Phase 2 check-in. Do not repeat the slot booking flow—coordinate directly with faculty or enrollment staff.',
+      'School Personnel flagged missing or invalid requirements during Phase 2 check-in. Do not repeat the slot booking flow—coordinate directly with School Personnel or enrollment staff.',
   },
 }
 
@@ -89,7 +88,7 @@ function getShiftTimerStatus(appointment, nowMs) {
   if (appointment.date < todayManila) {
     return {
       label: 'Shift status',
-      text: 'Scheduled date passed — contact faculty or reschedule',
+      text: 'Scheduled date passed — contact School Personnel or reschedule',
       tone: 'text-slate-600',
     }
   }
@@ -135,14 +134,14 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
   const [loadingSlots, setLoadingSlots] = useState(false)
   const [booking, setBooking] = useState(false)
   const [cancelling, setCancelling] = useState(false)
-  const [nowMs, setNowMs] = useState(Date.now())
+  const [nowMs, setNowMs] = useState(0)
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [])
 
-  async function fetchSlotData(dateVal) {
+  const fetchSlotData = useCallback(async (dateVal) => {
     setLoadingSlots(true)
     try {
       const res = await apiFetch(`/api/students/me/appointment-slots?date=${encodeURIComponent(dateVal)}`)
@@ -171,11 +170,14 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
     } finally {
       setLoadingSlots(false)
     }
-  }
+  }, [showToast])
 
   useEffect(() => {
-    fetchSlotData(selectedDate)
-  }, [selectedDate])
+    const loadTimer = window.setTimeout(() => {
+      fetchSlotData(selectedDate)
+    }, 0)
+    return () => window.clearTimeout(loadTimer)
+  }, [fetchSlotData, selectedDate])
 
   const phase2Status = useMemo(() => {
     const raw =
@@ -359,7 +361,7 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
               <div className="font-semibold text-slate-900">Form 137 / Official Transcript</div>
               <p className="mt-1 text-slate-700">
                 {appointment?.documentStatuses?.FORM_137 === 'RECEIVED'
-                  ? 'Received by Faculty'
+                  ? 'Received by School Personnel'
                   : appointment?.documentStatuses?.FORM_137 === 'TO_FOLLOW'
                     ? 'To Follow / Pending Release'
                     : 'Not yet recorded as received'}
@@ -372,7 +374,7 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
 
           {auditNotes && (
             <div className="mt-3 rounded-2xl border border-white/85 bg-white/65 p-3.5 text-xs text-slate-800 backdrop-blur-xl">
-              <span className="font-semibold text-slate-900">Faculty remarks:</span> {auditNotes}
+              <span className="font-semibold text-slate-900">School Personnel remarks:</span> {auditNotes}
             </div>
           )}
 
@@ -403,8 +405,8 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
                 {shiftTimer.label}: <strong className={shiftTimer.tone}>{shiftTimer.text}</strong>
               </p>
               <p className="text-xs text-slate-500">
-                Present this QR code or queue code to faculty when you arrive. Your documents remain Pending until
-                staff record receipt.
+                Present this queue code to School Personnel when you arrive. Your documents remain Pending until staff
+                record receipt.
               </p>
               <div className="pt-2">
                 <button
@@ -419,11 +421,31 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
             </div>
 
             <div className="w-full lg:max-w-xl">
-              <AppointmentQrBox
-                payload={appointment.qrPayload || appointment.queueNumber}
-                queueNumber={appointment.queueNumber || profile?.freshmanQueueNumber || ''}
-                onCopy={(val) => showToast?.(`Copied ${val}`, 'info')}
-              />
+              <div className="rounded-[28px] border border-white/60 bg-white/45 p-5 shadow-[0_14px_40px_rgba(15,23,42,0.08)] backdrop-blur-2xl">
+                <p className="text-[11px] font-medium tracking-wide text-slate-600">Queue code</p>
+                <div className="mt-2 flex items-center justify-between gap-3">
+                  <span className="font-mono text-lg font-semibold tracking-wide text-slate-900">
+                    {appointment.queueNumber || profile?.freshmanQueueNumber || '—'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!appointment.queueNumber && !profile?.freshmanQueueNumber}
+                    onClick={async () => {
+                      const queueCode = appointment.queueNumber || profile?.freshmanQueueNumber || ''
+                      if (!queueCode) return
+                      try {
+                        await navigator.clipboard?.writeText(queueCode)
+                        showToast?.(`Copied ${queueCode}`, 'info')
+                      } catch {
+                        // Ignore clipboard permission errors on restricted contexts
+                      }
+                    }}
+                    className="rounded-full border border-white/80 bg-white/65 px-3.5 py-1 text-xs font-medium text-slate-900 shadow-sm transition hover:bg-white/85 disabled:opacity-50"
+                  >
+                    Copy
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>

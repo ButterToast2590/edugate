@@ -126,7 +126,7 @@ export default function CashierDashboard() {
         <section className="rounded-card border border-line bg-white p-5 shadow-sm sm:p-6 print:hidden">
           <h2 className="text-lg font-semibold">Find student payment</h2>
           <p className="mt-1 text-sm text-muted">
-            Enter the code the student received after Faculty approval and payment-plan selection.
+            Enter the code the student received after School Personnel approval and payment-plan selection.
           </p>
           <form onSubmit={lookupStudent} className="mt-4 flex flex-col gap-3 sm:flex-row">
             <label className="flex flex-1 flex-col gap-1.5 text-sm font-medium">
