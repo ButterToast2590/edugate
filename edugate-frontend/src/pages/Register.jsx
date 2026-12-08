@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { sendEmailVerification, signInWithEmailAndPassword } from 'firebase/auth'
 import { auth } from '../firebase'
+import CloudWaveDivider from '../components/CloudWaveDivider'
 import shared from 'edugate-shared'
+import './Register.css'
 
 const API = import.meta.env.VITE_API_URL || 'http://localhost:5000'
 const {
@@ -18,10 +20,10 @@ const {
 } = shared
 const FIELD_ORDER = ['enrollmentType', 'firstName', 'middleName', 'lastName', 'email', 'password', 'admitType', 'programCode', 'yearLevel', 'contactNumber']
 const REGISTRATION_STEPS = [
-  { number: 1, title: 'Student type', shortTitle: 'Type' },
-  { number: 2, title: 'Program details', shortTitle: 'Program' },
-  { number: 3, title: 'Personal information', shortTitle: 'Details' },
-  { number: 4, title: 'Review & finish', shortTitle: 'Finish' },
+  { number: 1, title: 'Student type' },
+  { number: 2, title: 'Program details' },
+  { number: 3, title: 'Personal information' },
+  { number: 4, title: 'Review & finish' },
 ]
 function validationMessage(validate) {
   try {
@@ -33,9 +35,155 @@ function validationMessage(validate) {
   }
 }
 
+function ApplicationGuidancePanel({ step, form, selectedProgram }) {
+  const admitTypeLabel =
+    form.admitType === 'NEW_ENROLLEE'
+      ? 'New Enrollee (Freshman)'
+      : form.admitType === 'SHIFTEE'
+        ? 'Shiftee'
+        : 'Transferee'
+
+  return (
+    <aside
+      aria-label="Application guidance"
+      className="border-t border-border-subtle bg-warm-beige p-6 sm:p-8 lg:border-l lg:border-t-0"
+    >
+      {step === 1 && (
+        <div className="space-y-6">
+          <div>
+            <p className="text-sm font-bold uppercase tracking-[0.16em] text-text-secondary">
+              Getting started
+            </p>
+            <h2 className="mt-2 text-2xl font-black text-navy-primary">Choose your student type</h2>
+            <p className="mt-3 leading-7 text-text-secondary">
+              Select the option that matches your enrollment status.
+            </p>
+          </div>
+          <div className="space-y-3">
+            <div className="rounded-[18px] border border-border-subtle bg-card-surface p-4">
+              <h3 className="font-bold text-navy-primary">New applicant</h3>
+              <p className="mt-1 text-sm leading-6 text-text-secondary">
+                Applying to APSO University for the first time.
+              </p>
+            </div>
+            <div className="rounded-[18px] border border-border-subtle bg-card-surface p-4">
+              <h3 className="font-bold text-navy-primary">Existing student</h3>
+              <p className="mt-1 text-sm leading-6 text-text-secondary">
+                Sign in with the student account provided by the school.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {step === 2 && (
+        <div className="space-y-6">
+          <div>
+            <p className="text-sm font-bold uppercase tracking-[0.16em] text-text-secondary">
+              Your selection
+            </p>
+            <h2 className="mt-2 text-2xl font-black text-navy-primary">Program details</h2>
+          </div>
+          <div className="rounded-[18px] border border-border-subtle bg-card-surface p-5">
+            <p className="text-xs font-bold uppercase tracking-[0.14em] text-text-secondary">
+              Course / Program
+            </p>
+            <p className="mt-2 text-lg font-bold leading-7 text-navy-primary">
+              {selectedProgram?.name || 'Choose a course or program.'}
+            </p>
+            <dl className="mt-5 space-y-4 border-t border-border-subtle pt-4">
+              <div>
+                <dt className="text-xs font-semibold text-text-secondary">Program code</dt>
+                <dd className="mt-1 font-bold text-navy-primary">
+                  {selectedProgram?.code || 'Not selected'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs font-semibold text-text-secondary">Starting year level</dt>
+                <dd className="mt-1 font-bold text-navy-primary">
+                  Year {form.admitType === 'NEW_ENROLLEE' ? '1' : form.yearLevel}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs font-semibold text-text-secondary">Admit type</dt>
+                <dd className="mt-1 font-bold text-navy-primary">{admitTypeLabel}</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      )}
+
+      {step === 3 && (
+        <div className="space-y-6">
+          <div>
+            <p className="text-sm font-bold uppercase tracking-[0.16em] text-text-secondary">
+              Account details
+            </p>
+            <h2 className="mt-2 text-2xl font-black text-navy-primary">Account security</h2>
+            <p className="mt-3 leading-7 text-text-secondary">
+              Use an email address you can access. An email verification link is sent after registration.
+            </p>
+          </div>
+          <div className="rounded-[18px] border border-border-subtle bg-card-surface p-5">
+            <p className="text-xs font-bold uppercase tracking-[0.14em] text-text-secondary">
+              Password
+            </p>
+            <p className="mt-2 text-lg font-bold text-navy-primary">8 to 64 characters</p>
+          </div>
+          <div className="rounded-[18px] border border-border-subtle bg-card-surface p-5">
+            <p className="text-xs font-bold uppercase tracking-[0.14em] text-text-secondary">
+              Selected program
+            </p>
+            <p className="mt-2 font-bold leading-6 text-navy-primary">
+              {selectedProgram?.name || 'No program selected'}
+            </p>
+            {selectedProgram && (
+              <p className="mt-1 text-sm text-text-secondary">{selectedProgram.code}</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {step === 4 && (
+        <div className="space-y-6">
+          <div>
+            <p className="text-sm font-bold uppercase tracking-[0.16em] text-text-secondary">
+              After you finish
+            </p>
+            <h2 className="mt-2 text-2xl font-black text-navy-primary">What happens next</h2>
+          </div>
+          <ol className="space-y-4">
+            {[
+              'We create your student account.',
+              'We send an email verification link.',
+              'Continue to the requirements and appointment stage.',
+            ].map((item, index) => (
+              <li key={item} className="flex items-start gap-3">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-soft-gold font-bold text-navy-primary">
+                  {index + 1}
+                </span>
+                <span className="pt-1 leading-6 text-navy-primary">{item}</span>
+              </li>
+            ))}
+          </ol>
+          <div className="rounded-[18px] border border-border-subtle bg-card-surface p-5">
+            <p className="text-xs font-bold uppercase tracking-[0.14em] text-text-secondary">
+              Selected program
+            </p>
+            <p className="mt-2 font-bold leading-6 text-navy-primary">
+              {selectedProgram?.name || 'No program selected'}
+            </p>
+          </div>
+        </div>
+      )}
+    </aside>
+  )
+}
+
 export default function Register() {
   const navigate = useNavigate()
   const [programs, setPrograms] = useState([])
+  const [programLoadError, setProgramLoadError] = useState('')
   const [form, setForm] = useState({
     enrollmentType: 'NEW',
     firstName: '',
@@ -57,14 +205,22 @@ export default function Register() {
 
   useEffect(() => {
     fetch(API + '/api/students/programs')
-      .then((r) => r.json())
-      .then((data) => {
-        if (Array.isArray(data)) {
-          setPrograms(data)
-          if (data[0]) setForm((f) => ({ ...f, programCode: f.programCode || data[0].code }))
-        }
+      .then((response) => {
+        if (!response.ok) throw new Error('Program request failed')
+        return response.json()
       })
-      .catch(() => {})
+      .then((data) => {
+        if (!Array.isArray(data)) {
+          setProgramLoadError('Course and program options could not be loaded. Check your connection and refresh this page to try again.')
+          return
+        }
+        setProgramLoadError('')
+        setPrograms(data)
+        if (data[0]) setForm((f) => ({ ...f, programCode: f.programCode || data[0].code }))
+      })
+      .catch(() => {
+        setProgramLoadError('Course and program options could not be loaded. Check your connection and refresh this page to try again.')
+      })
   }, [])
 
   const set = (key) => (e) => {
@@ -126,6 +282,7 @@ export default function Register() {
 
   async function continueToNextStep(e) {
     e.preventDefault()
+    if (busy) return
     const errors = validateForm(step)
     setFieldErrors((current) => ({ ...current, ...errors }))
     if (Object.keys(errors).length > 0) {
@@ -245,8 +402,8 @@ export default function Register() {
   }
 
   const field =
-    'w-full rounded-xl bg-surface px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-ios-blue'
-  const label = 'flex flex-col gap-1.5 text-sm font-medium'
+    'w-full rounded-[18px] border border-border-subtle bg-card-surface px-4 py-3 text-sm text-navy-primary outline-none placeholder:text-text-secondary/70 focus:ring-2 focus:ring-soft-gold'
+  const label = 'flex flex-col gap-2 text-sm font-semibold text-navy-primary'
   const fieldClass = (key) =>
     `${field} ${fieldErrors[key] ? 'border border-red-500 text-red-600 focus:ring-red-500' : ''}`
   const fieldError = (key) =>
@@ -259,75 +416,73 @@ export default function Register() {
   const selectedProgram = programs.find((program) => program.code === form.programCode)
 
   return (
-    <div className="playful-page-background min-h-screen px-4 py-8 sm:px-6 sm:py-12">
-      <div className="mx-auto max-w-3xl">
-        <div className="mb-6 flex items-center justify-between">
-          <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted">APSO University</p>
-            <h1 className="text-2xl font-bold text-ink sm:text-3xl">Online Application</h1>
+    <div className="playful-page-background min-h-screen">
+      <header className="playful-hero relative overflow-hidden bg-navy-primary text-card-surface">
+        <div className="relative z-10 mx-auto flex max-w-7xl items-center justify-between gap-6 px-5 pb-20 pt-10 sm:px-8 sm:pb-24 sm:pt-14">
+          <div className="min-w-0">
+            <p className="text-sm font-bold uppercase tracking-[0.2em] text-soft-gold">
+              APSO University
+            </p>
+            <h1 className="mt-3 text-4xl font-black leading-tight sm:text-5xl">
+              Online Application
+            </h1>
+            <p className="mt-3 max-w-xl text-base leading-7 text-card-surface/80 sm:text-lg">
+              Complete your application one step at a time.
+            </p>
           </div>
           <Link
             to="/"
-            className="rounded-full border border-line bg-white px-4 py-2 text-sm font-medium text-ink hover:bg-surface"
+            className="shrink-0 rounded-full border border-card-surface/40 bg-card-surface px-5 py-3 text-sm font-bold text-navy-primary transition hover:bg-warm-beige"
           >
             Back home
           </Link>
         </div>
+        <CloudWaveDivider
+          fillColor="var(--color-page-surface)"
+          className="absolute inset-x-0 bottom-0 z-10 h-12 w-full sm:h-16"
+        />
+      </header>
 
-        <ol
-          aria-label="Registration progress"
-          className="relative mb-5 grid grid-cols-4 overflow-hidden rounded-[24px] border border-line bg-white/75 p-2 shadow-sm backdrop-blur-xl"
-        >
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute left-[12.5%] right-[12.5%] top-[31px] h-0 border-t border-dashed border-border-subtle"
-          >
-            <span
-              className="absolute left-0 top-[-1px] block h-0.5 rounded-full bg-soft-gold transition-[width] duration-300"
-              style={{ width: `${((step - 1) / (REGISTRATION_STEPS.length - 1)) * 100}%` }}
-            />
-          </span>
-          {REGISTRATION_STEPS.map((item) => {
-            const complete = step > item.number
-            const active = step === item.number
-            return (
-              <li key={item.number} aria-current={active ? 'step' : undefined} className="relative z-10 min-w-0 px-1 py-2 text-center">
-                <span
-                  className={`mx-auto flex h-7 w-7 items-center justify-center rounded-full text-xs font-semibold ring-4 ring-white ${
-                    active
-                      ? 'bg-soft-gold text-navy-primary ring-4 ring-warm-beige'
-                      : complete
-                        ? 'bg-slate-800 text-white'
-                        : 'bg-slate-200 text-slate-600'
-                  }`}
-                >
-                  {complete ? '✓' : item.number}
-                </span>
-                <span className={`relative mt-2 block truncate text-[10px] font-medium sm:text-xs ${active ? 'text-slate-900' : 'text-slate-500'}`}>
-                  <span className="sm:hidden">{item.shortTitle}</span>
-                  <span className="hidden sm:inline">{item.title}</span>
-                </span>
-              </li>
-            )
-          })}
-        </ol>
+      <main className="px-4 pb-12 pt-6 sm:px-6 sm:pb-16 sm:pt-10">
+        <div className="mx-auto max-w-7xl overflow-hidden rounded-[32px] border border-border-subtle bg-card-surface shadow-lg">
+          <div className="grid min-w-0 grid-cols-1 lg:grid-cols-[minmax(0,1.4fr)_minmax(18rem,0.8fr)]">
+            <form
+              noValidate
+              onSubmit={step === REGISTRATION_STEPS.length ? handleSubmit : continueToNextStep}
+              className="min-w-0 space-y-7 p-5 sm:p-8 lg:p-10"
+            >
+              <ol aria-label="Registration progress" className="application-stepper">
+                {REGISTRATION_STEPS.map((item) => {
+                  const complete = step > item.number
+                  const active = step === item.number
+                  const stepState = active ? 'current' : complete ? 'complete' : 'upcoming'
+                  return (
+                    <li
+                      key={item.number}
+                      aria-current={active ? 'step' : undefined}
+                      className={`application-step application-step--${stepState}`}
+                      style={{ zIndex: REGISTRATION_STEPS.length - item.number + 1 }}
+                    >
+                      <span className="application-step__badge">
+                        {complete ? '✓' : item.number}
+                      </span>
+                      <span className="application-step__label">{item.title}</span>
+                    </li>
+                  )
+                })}
+              </ol>
 
-        <form
-          noValidate
-          onSubmit={step === REGISTRATION_STEPS.length ? handleSubmit : continueToNextStep}
-          className="space-y-6 rounded-[28px] border border-white/85 bg-white/85 p-5 shadow-[0_12px_36px_rgba(15,23,42,0.07)] ring-1 ring-slate-900/5 backdrop-blur-2xl sm:p-8"
-        >
           {error && (
-            <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
+            <p role="alert" className="rounded-[18px] border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
               {error}
             </p>
           )}
 
           {step === 1 && (
-            <section aria-labelledby="student-type-heading" className="space-y-4">
+            <section aria-labelledby="student-type-heading" className="space-y-6">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wide text-navy-primary">Stage 1 of 4</p>
-                <h2 id="student-type-heading" className="mt-1 text-xl font-semibold text-ink sm:text-2xl">
+                <h2 id="student-type-heading" className="mt-1 text-2xl font-black text-navy-primary sm:text-3xl">
                   What type of student are you?
                 </h2>
                 <p className="mt-1 text-sm text-muted">
@@ -350,10 +505,10 @@ export default function Register() {
                 ].map((option) => (
                   <label
                     key={option.value}
-                    className={`flex cursor-pointer items-start gap-3 rounded-2xl border p-4 transition ${
+                    className={`flex cursor-pointer items-start gap-3 rounded-[20px] border p-5 transition ${
                       form.enrollmentType === option.value
-                        ? 'border-soft-gold bg-warm-beige/70 ring-2 ring-warm-beige'
-                        : 'border-line bg-white/70 hover:bg-surface'
+                        ? 'border-soft-gold bg-pale-oat ring-2 ring-soft-gold/40'
+                        : 'border-border-subtle bg-card-surface hover:bg-page-surface'
                     }`}
                   >
                     <input
@@ -371,7 +526,7 @@ export default function Register() {
                       className="mt-1 h-4 w-4 accent-soft-gold"
                     />
                     <span>
-                      <span className="block text-sm font-semibold text-ink">{option.title}</span>
+                      <span className="block text-sm font-bold text-navy-primary">{option.title}</span>
                       <span className="mt-1 block text-xs text-muted sm:text-sm">{option.description}</span>
                     </span>
                   </label>
@@ -380,8 +535,8 @@ export default function Register() {
               </div>
 
               {form.enrollmentType === 'EXISTING' && (
-                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm">
-                  <p className="font-semibold text-ink">Already have a student record?</p>
+                <div className="rounded-[20px] border border-border-subtle bg-page-surface p-4 text-sm">
+                  <p className="font-semibold text-navy-primary">Already have a student record?</p>
                   <p className="mt-1 text-muted">
                     Existing student accounts are provided by the school. Continue to sign in rather than creating a new application.
                   </p>
@@ -397,13 +552,19 @@ export default function Register() {
             <section aria-labelledby="program-heading" className="space-y-5">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wide text-navy-primary">Stage 2 of 4</p>
-                <h2 id="program-heading" className="mt-1 text-xl font-semibold text-ink sm:text-2xl">
+                <h2 id="program-heading" className="mt-1 text-2xl font-black text-navy-primary sm:text-3xl">
                   Choose your program
                 </h2>
                 <p className="mt-1 text-sm text-muted">
                   Tell us what type of applicant you are and which program you are applying to.
                 </p>
               </div>
+
+              {programLoadError && (
+                <p role="alert" className="rounded-[18px] border border-border-subtle bg-pale-oat px-4 py-3 text-sm leading-6 text-navy-primary">
+                  {programLoadError}
+                </p>
+              )}
 
               <label className={label}>
                 Admit type
@@ -454,12 +615,12 @@ export default function Register() {
               </label>
 
               {form.admitType === 'NEW_ENROLLEE' ? (
-                <div className="rounded-2xl border border-blue-100 bg-blue-50/70 p-4">
-                  <p className="text-sm font-semibold text-ink">Starting year level</p>
+                <div className="rounded-[20px] border border-border-subtle bg-pale-oat p-5">
+                  <p className="text-sm font-semibold text-navy-primary">Starting year level</p>
                   <p className="mt-1 text-sm text-muted">
                     New enrollees begin in Year 1. Your academic standing will be confirmed during evaluation.
                   </p>
-                  <p className="mt-3 inline-flex rounded-full bg-white px-3 py-1 text-xs font-semibold text-navy-primary">
+                  <p className="mt-3 inline-flex rounded-full bg-card-surface px-3 py-1 text-xs font-semibold text-navy-primary">
                     Year 1
                   </p>
                 </div>
@@ -490,7 +651,7 @@ export default function Register() {
             <section aria-labelledby="personal-info-heading" className="space-y-5">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wide text-navy-primary">Stage 3 of 4</p>
-                <h2 id="personal-info-heading" className="mt-1 text-xl font-semibold text-ink sm:text-2xl">
+                <h2 id="personal-info-heading" className="mt-1 text-2xl font-black text-navy-primary sm:text-3xl">
                   Personal information
                 </h2>
                 <p className="mt-1 text-sm text-muted">
@@ -618,7 +779,7 @@ export default function Register() {
             <section aria-labelledby="review-heading" className="space-y-5">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wide text-navy-primary">Stage 4 of 4</p>
-                <h2 id="review-heading" className="mt-1 text-xl font-semibold text-ink sm:text-2xl">
+                <h2 id="review-heading" className="mt-1 text-2xl font-black text-navy-primary sm:text-3xl">
                   Review your application
                 </h2>
                 <p className="mt-1 text-sm text-muted">
@@ -626,7 +787,7 @@ export default function Register() {
                 </p>
               </div>
 
-              <div className="divide-y divide-slate-200 rounded-2xl border border-line bg-white/70 px-4">
+              <div className="divide-y divide-border-subtle rounded-[20px] border border-border-subtle bg-card-surface px-4">
                 {[
                   ['Student type', 'New applicant'],
                   ['Admit type', form.admitType === 'NEW_ENROLLEE' ? 'New Enrollee (Freshman)' : form.admitType === 'SHIFTEE' ? 'Shiftee' : 'Transferee'],
@@ -637,31 +798,31 @@ export default function Register() {
                   ['Contact number', form.contactNumber.trim() || 'Not provided'],
                 ].map(([labelText, value]) => (
                   <div key={labelText} className="flex flex-col gap-1 py-3 sm:flex-row sm:justify-between sm:gap-4">
-                    <span className="text-xs font-medium text-muted">{labelText}</span>
-                    <span className="break-words text-sm font-semibold text-ink sm:text-right">{value}</span>
+                    <span className="text-xs font-medium text-text-secondary">{labelText}</span>
+                    <span className="break-words text-sm font-semibold text-navy-primary sm:text-right">{value}</span>
                   </div>
                 ))}
               </div>
-              <p className="rounded-xl bg-blue-50 px-4 py-3 text-xs leading-relaxed text-blue-900">
+              <p className="rounded-[18px] border border-border-subtle bg-warm-beige px-4 py-3 text-xs leading-relaxed text-navy-primary">
                 After you finish, we’ll create your student account and send an email verification link. You’ll then continue to the requirements and appointment stage.
               </p>
             </section>
           )}
 
-          <div className="flex flex-col-reverse gap-3 border-t border-line pt-5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-col-reverse gap-3 border-t border-border-subtle pt-5 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex flex-col gap-3 sm:flex-row">
               {step > 1 && (
                 <button
                   type="button"
                   onClick={goToPreviousStep}
                   disabled={busy}
-                  className="rounded-full border border-line bg-white px-5 py-2.5 text-sm font-semibold text-ink hover:bg-surface disabled:opacity-50"
+                  className="rounded-full border border-border-subtle bg-card-surface px-6 py-3 text-sm font-bold text-navy-primary transition hover:bg-page-surface disabled:opacity-50"
                 >
                   Back
                 </button>
               )}
               {step === 1 && (
-                <Link to="/login" className="self-center text-sm font-medium text-ios-blue hover:underline">
+                <Link to="/login" className="self-center text-sm font-semibold text-navy-primary hover:underline">
                   Already have an account? Log in
                 </Link>
               )}
@@ -670,7 +831,7 @@ export default function Register() {
               <button
                 type="submit"
                 disabled={busy || (step === 1 && form.enrollmentType === 'EXISTING')}
-                className="rounded-full bg-ios-blue px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-ios-blue-dark disabled:opacity-50"
+                className="rounded-full bg-soft-gold px-7 py-3 text-sm font-bold text-navy-primary shadow-sm transition hover:brightness-95 disabled:opacity-50"
               >
                 {busy && step === 3 ? 'Checking details...' : 'Continue'}
               </button>
@@ -678,14 +839,21 @@ export default function Register() {
               <button
                 type="submit"
                 disabled={busy}
-                className="rounded-full bg-ios-blue px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-ios-blue-dark disabled:opacity-50"
+                className="rounded-full bg-soft-gold px-7 py-3 text-sm font-bold text-navy-primary shadow-sm transition hover:brightness-95 disabled:opacity-50"
               >
                 {busy ? 'Creating account...' : 'Finish & create account'}
               </button>
             )}
           </div>
-        </form>
-      </div>
+            </form>
+            <ApplicationGuidancePanel
+              step={step}
+              form={form}
+              selectedProgram={selectedProgram}
+            />
+          </div>
+        </div>
+      </main>
     </div>
   )
 }

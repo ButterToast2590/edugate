@@ -1,0 +1,155 @@
+.application-stepper {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.4rem;
+  padding: 0.4rem;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 1.25rem;
+  background: var(--color-card-surface);
+}
+
+.application-step {
+  --step-background: var(--color-warm-beige);
+  --step-foreground: var(--color-navy-primary);
+
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 5.5rem;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0.65rem 1rem;
+  background: var(--step-background);
+  color: var(--step-foreground);
+  text-align: center;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+.application-step:first-child {
+  border-radius: 14px 0 0 14px;
+  padding-right: 1.25rem;
+}
+
+.application-step:last-child {
+  border-radius: 0 14px 14px 0;
+  padding-left: 1.25rem;
+}
+
+.application-step:not(:first-child) {
+  padding-left: 1.4rem;
+}
+
+.application-step:not(:last-child) {
+  padding-right: 1.4rem;
+}
+
+.application-step:not(:first-child)::before {
+  position: absolute;
+  z-index: 1;
+  inset: 0 auto 0 0;
+  width: 1.25rem;
+  background: var(--color-card-surface);
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+  content: "";
+}
+
+.application-step:not(:last-child)::after {
+  position: absolute;
+  z-index: 2;
+  inset: 0 -0.8rem 0 auto;
+  width: 1.25rem;
+  background: var(--step-background);
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+  content: "";
+}
+
+.application-step--current {
+  --step-background: var(--color-soft-gold);
+  --step-foreground: var(--color-navy-primary);
+}
+
+.application-step--complete {
+  --step-background: var(--color-navy-primary);
+  --step-foreground: var(--color-card-surface);
+}
+
+.application-step--upcoming {
+  --step-background: var(--color-warm-beige);
+  --step-foreground: var(--color-navy-primary);
+}
+
+.application-step__badge,
+.application-step__label {
+  position: relative;
+  z-index: 3;
+}
+
+.application-step__badge {
+  display: flex;
+  width: 1.65rem;
+  height: 1.65rem;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background: var(--color-card-surface);
+  color: var(--color-navy-primary);
+  font-size: 0.75rem;
+  font-weight: 800;
+}
+
+.application-step--complete .application-step__badge {
+  background: var(--color-soft-gold);
+}
+
+.application-step__label {
+  margin-top: 0.4rem;
+  font-size: 0.72rem;
+  font-weight: 800;
+  line-height: 1.15;
+}
+
+@media (max-width: 480px) {
+  .application-stepper {
+    gap: 0.25rem;
+    padding: 0.3rem;
+  }
+
+  .application-step {
+    min-height: 5.25rem;
+    padding: 0.55rem 0.75rem;
+  }
+
+  .application-step:first-child {
+    padding-right: 0.95rem;
+  }
+
+  .application-step:last-child {
+    padding-left: 0.95rem;
+  }
+
+  .application-step:not(:first-child) {
+    padding-left: 1.1rem;
+  }
+
+  .application-step:not(:last-child) {
+    padding-right: 1.1rem;
+  }
+
+  .application-step__badge {
+    width: 1.5rem;
+    height: 1.5rem;
+    font-size: 0.7rem;
+  }
+
+  .application-step__label {
+    font-size: 0.58rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .application-step {
+    transition: none;
+  }
+}
