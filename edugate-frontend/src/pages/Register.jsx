@@ -19,12 +19,35 @@ const {
   readMobile,
 } = shared
 const FIELD_ORDER = ['enrollmentType', 'firstName', 'middleName', 'lastName', 'email', 'password', 'admitType', 'programCode', 'yearLevel', 'contactNumber']
+const REGISTRATION_DRAFT_STORAGE_KEY = 'edugate_reg_draft_v1'
+const EMPTY_REGISTRATION_FORM = {
+  enrollmentType: 'NEW',
+  firstName: '',
+  middleName: '',
+  lastName: '',
+  email: '',
+  password: '',
+  programCode: '',
+  admitType: 'NEW_ENROLLEE',
+  yearLevel: '1',
+  contactNumber: '',
+}
 const REGISTRATION_STEPS = [
   { number: 1, title: 'Student type' },
   { number: 2, title: 'Program details' },
   { number: 3, title: 'Personal information' },
   { number: 4, title: 'Review & finish' },
 ]
+
+function clearStoredRegistrationDraft() {
+  try {
+    window.sessionStorage.removeItem(REGISTRATION_DRAFT_STORAGE_KEY)
+    return true
+  } catch {
+    return false
+  }
+}
+
 function validationMessage(validate) {
   try {
     validate()
@@ -32,6 +55,110 @@ function validationMessage(validate) {
   } catch (error) {
     if (error instanceof HttpError) return error.message
     throw error
+  }
+}
+
+function readRegistrationDraft() {
+  try {
+    const storedDraft = window.sessionStorage.getItem(REGISTRATION_DRAFT_STORAGE_KEY)
+    if (!storedDraft) return { draft: null, warning: '' }
+
+    const parsedDraft = JSON.parse(storedDraft)
+    if (
+      !parsedDraft ||
+      parsedDraft.version !== 1 ||
+      !parsedDraft.form ||
+      typeof parsedDraft.form !== 'object'
+    ) {
+      window.sessionStorage.removeItem(REGISTRATION_DRAFT_STORAGE_KEY)
+      return { draft: null, warning: '' }
+    }
+
+    const savedForm = parsedDraft.form
+    const restoredForm = { ...EMPTY_REGISTRATION_FORM }
+    const stringFields = {
+      firstName: 50,
+      middleName: 50,
+      lastName: 50,
+      email: 254,
+      programCode: 100,
+      yearLevel: 2,
+      contactNumber: 11,
+    }
+
+    for (const [fieldName, maximumLength] of Object.entries(stringFields)) {
+      const fieldValue = savedForm[fieldName]
+      if (typeof fieldValue === 'string' && fieldValue.length <= maximumLength) {
+        restoredForm[fieldName] = fieldValue
+      }
+    }
+    if (['NEW', 'EXISTING'].includes(savedForm.enrollmentType)) {
+      restoredForm.enrollmentType = savedForm.enrollmentType
+    }
+    if (['NEW_ENROLLEE', 'SHIFTEE', 'TRANSFEREE'].includes(savedForm.admitType)) {
+      restoredForm.admitType = savedForm.admitType
+    }
+
+    const restoredStep =
+      Number.isInteger(parsedDraft.step) && parsedDraft.step >= 1 && parsedDraft.step <= 4
+        ? parsedDraft.step
+        : 1
+
+    return { draft: { form: restoredForm, step: restoredStep }, warning: '' }
+  } catch {
+    clearStoredRegistrationDraft()
+    return {
+      draft: null,
+      warning: 'This tab could not restore a saved application draft. You can continue with a new application.',
+    }
+  }
+}
+
+function hasRegistrationDraftContent(form, step) {
+  return (
+    step > 1 ||
+    form.enrollmentType !== 'NEW' ||
+    form.admitType !== 'NEW_ENROLLEE' ||
+    form.yearLevel !== '1' ||
+    Boolean(
+      form.firstName.trim() ||
+      form.middleName.trim() ||
+      form.lastName.trim() ||
+      form.email.trim() ||
+      form.contactNumber.trim()
+    )
+  )
+}
+
+function persistRegistrationDraft(form, step) {
+  if (!hasRegistrationDraftContent(form, step)) {
+    return clearStoredRegistrationDraft()
+      ? ''
+      : 'This tab could not clear the saved application draft.'
+  }
+
+  try {
+    window.sessionStorage.setItem(
+      REGISTRATION_DRAFT_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        step,
+        form: {
+          enrollmentType: form.enrollmentType,
+          firstName: form.firstName,
+          middleName: form.middleName,
+          lastName: form.lastName,
+          email: form.email,
+          programCode: form.programCode,
+          admitType: form.admitType,
+          yearLevel: form.yearLevel,
+          contactNumber: form.contactNumber,
+        },
+      })
+    )
+    return ''
+  } catch {
+    return 'This tab could not save your application draft. Avoid refreshing until you finish or copy your details elsewhere.'
   }
 }
 
@@ -182,26 +309,33 @@ function ApplicationGuidancePanel({ step, form, selectedProgram }) {
 
 export default function Register() {
   const navigate = useNavigate()
+  const [storedDraftResult] = useState(readRegistrationDraft)
+  const [draftStorageWarning, setDraftStorageWarning] = useState(storedDraftResult.warning)
   const [programs, setPrograms] = useState([])
   const [programLoadError, setProgramLoadError] = useState('')
-  const [form, setForm] = useState({
-    enrollmentType: 'NEW',
-    firstName: '',
-    middleName: '',
-    lastName: '',
-    email: '',
+  const [form, setForm] = useState(() => ({
+    ...EMPTY_REGISTRATION_FORM,
+    ...storedDraftResult.draft?.form,
     password: '',
-    programCode: '',
-    admitType: 'NEW_ENROLLEE',
-    yearLevel: '1',
-    contactNumber: '',
-  })
+  }))
   const [error, setError] = useState('')
   const [fieldErrors, setFieldErrors] = useState({})
   const [busy, setBusy] = useState(false)
-  const [step, setStep] = useState(1)
+  const [step, setStep] = useState(() => storedDraftResult.draft?.step || 1)
   const [showPassword, setShowPassword] = useState(false)
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(Boolean(storedDraftResult.draft))
   const fieldRefs = useRef({})
+
+  useEffect(() => {
+    if (!hasUnsavedChanges || !hasRegistrationDraftContent(form, step)) return undefined
+
+    const warnBeforeLeaving = (event) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', warnBeforeLeaving)
+    return () => window.removeEventListener('beforeunload', warnBeforeLeaving)
+  }, [form, hasUnsavedChanges, step])
 
   useEffect(() => {
     fetch(API + '/api/students/programs')
@@ -230,7 +364,10 @@ export default function Register() {
       : key === 'contactNumber'
         ? cleanMobile(raw)
         : raw
-    setForm((current) => ({ ...current, [key]: value }))
+    const updatedForm = { ...form, [key]: value }
+    setForm(updatedForm)
+    setHasUnsavedChanges(true)
+    setDraftStorageWarning(persistRegistrationDraft(updatedForm, step))
     setFieldErrors((current) => ({ ...current, [key]: '' }))
     setError('')
   }
@@ -324,14 +461,35 @@ export default function Register() {
 
     setError('')
     setFieldErrors({})
-    setStep((current) => Math.min(current + 1, REGISTRATION_STEPS.length))
+    setHasUnsavedChanges(true)
+    const nextStep = Math.min(step + 1, REGISTRATION_STEPS.length)
+    setDraftStorageWarning(persistRegistrationDraft(form, nextStep))
+    setStep(nextStep)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
   function goToPreviousStep() {
     setError('')
     setFieldErrors({})
-    setStep((current) => Math.max(current - 1, 1))
+    setHasUnsavedChanges(true)
+    const previousStep = Math.max(step - 1, 1)
+    setDraftStorageWarning(persistRegistrationDraft(form, previousStep))
+    setStep(previousStep)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  function clearRegistrationDraft() {
+    if (busy) return
+    const storageWasCleared = clearStoredRegistrationDraft()
+    setForm({ ...EMPTY_REGISTRATION_FORM, programCode: programs[0]?.code || '' })
+    setError('')
+    setFieldErrors({})
+    setStep(1)
+    setShowPassword(false)
+    setHasUnsavedChanges(false)
+    setDraftStorageWarning(
+      storageWasCleared ? '' : 'This tab could not clear the saved application draft.'
+    )
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
@@ -384,6 +542,12 @@ export default function Register() {
         }
         setBusy(false)
         return
+      }
+
+      const storageWasCleared = clearStoredRegistrationDraft()
+      setHasUnsavedChanges(false)
+      if (!storageWasCleared) {
+        setDraftStorageWarning('Registration is complete, but this tab could not clear the saved application draft.')
       }
 
       const cred = await signInWithEmailAndPassword(auth, form.email.trim(), form.password)
@@ -472,6 +636,12 @@ export default function Register() {
                 })}
               </ol>
 
+              {draftStorageWarning && (
+                <p role="status" className="rounded-[18px] border border-border-subtle bg-pale-oat px-4 py-3 text-sm leading-6 text-navy-primary">
+                  {draftStorageWarning}
+                </p>
+              )}
+
           {error && (
             <p role="alert" className="rounded-[18px] border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
               {error}
@@ -540,7 +710,7 @@ export default function Register() {
                   <p className="mt-1 text-muted">
                     Existing student accounts are provided by the school. Continue to sign in rather than creating a new application.
                   </p>
-                  <Link to="/login" className="mt-3 inline-flex rounded-full bg-soft-gold px-4 py-2 text-xs font-semibold text-navy-primary hover:brightness-95">
+                  <Link to="/login/student" className="mt-3 inline-flex rounded-full bg-soft-gold px-4 py-2 text-xs font-semibold text-navy-primary hover:brightness-95">
                     Go to student login
                   </Link>
                 </div>
@@ -576,6 +746,12 @@ export default function Register() {
                     set('admitType')(e)
                     if (e.target.value === 'NEW_ENROLLEE') {
                       setForm((current) => ({ ...current, yearLevel: '1' }))
+                      setDraftStorageWarning(
+                        persistRegistrationDraft(
+                          { ...form, admitType: e.target.value, yearLevel: '1' },
+                          step
+                        )
+                      )
                     }
                   }}
                   aria-invalid={Boolean(fieldErrors.admitType)}
@@ -599,6 +775,12 @@ export default function Register() {
                     const selected = programs.find((program) => program.code === e.target.value)
                     if (Number(form.yearLevel) > Number(selected?.years || 4)) {
                       setForm((current) => ({ ...current, yearLevel: '1' }))
+                      setDraftStorageWarning(
+                        persistRegistrationDraft(
+                          { ...form, programCode: e.target.value, yearLevel: '1' },
+                          step
+                        )
+                      )
                     }
                   }}
                   aria-invalid={Boolean(fieldErrors.programCode)}
@@ -821,8 +1003,18 @@ export default function Register() {
                   Back
                 </button>
               )}
+              {hasRegistrationDraftContent(form, step) && (
+                <button
+                  type="button"
+                  onClick={clearRegistrationDraft}
+                  disabled={busy}
+                  className="rounded-full px-5 py-3 text-sm font-semibold text-text-secondary transition hover:bg-page-surface hover:text-navy-primary disabled:opacity-50"
+                >
+                  Clear draft
+                </button>
+              )}
               {step === 1 && (
-                <Link to="/login" className="self-center text-sm font-semibold text-navy-primary hover:underline">
+                <Link to="/login/student" className="self-center text-sm font-semibold text-navy-primary hover:underline">
                   Already have an account? Log in
                 </Link>
               )}

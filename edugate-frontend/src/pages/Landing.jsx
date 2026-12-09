@@ -1,5 +1,4 @@
-import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import CloudWaveDivider from '../components/CloudWaveDivider'
 import LoginPortalModal from '../components/LoginPortalModal'
 
@@ -14,7 +13,7 @@ const enrollmentPathways = [
       'Review your curriculum, compare complete batch schedules, and choose one that fits your week.',
     image: landingImage('hero-2.jpg'),
     imageAlt: 'Students working together on campus',
-    link: '/login',
+    link: '/login/student',
     action: 'Explore the Student Portal',
   },
   {
@@ -36,7 +35,7 @@ const enrollmentPathways = [
       'Follow your payment plan and enrollment status through the appropriate review steps.',
     image: landingImage('feature-4.jpg'),
     imageAlt: 'Student checking an academic document',
-    link: '/login',
+    link: '/login/student',
     action: 'View your account',
   },
 ]
@@ -149,7 +148,23 @@ function LandingFeatureIcon({ iconType }) {
 }
 
 export default function Landing({ openLogin = false }) {
-  const [isLoginModalOpen, setIsLoginModalOpen] = useState(openLogin)
+  const location = useLocation()
+  const navigate = useNavigate()
+  const isLoginModalOpen = openLogin || location.pathname.startsWith('/login')
+  const initialPortalRole =
+    location.pathname === '/login/student'
+      ? 'student'
+      : location.pathname === '/login/staff'
+        ? 'personnel'
+        : null
+
+  function openLoginModal(portalRole) {
+    navigate(portalRole ? `/login/${portalRole}` : '/login')
+  }
+
+  function closeLoginModal() {
+    navigate('/')
+  }
 
   return (
     <div className="playful-page-background min-h-screen">
@@ -186,7 +201,7 @@ export default function Landing({ openLogin = false }) {
                 </a>
                 <button
                   type="button"
-                  onClick={() => setIsLoginModalOpen(true)}
+                  onClick={() => openLoginModal()}
                   className="rounded-full bg-soft-gold px-6 py-3 font-bold text-navy-primary shadow-md hover:brightness-95"
                 >
                   Log In
@@ -546,12 +561,12 @@ export default function Landing({ openLogin = false }) {
                 <h2 className="font-bold text-soft-gold">Portals</h2>
                 <ul className="mt-4 space-y-3 text-sm text-card-surface/75">
                   <li>
-                    <button type="button" onClick={() => setIsLoginModalOpen(true)} className="hover:text-soft-gold">
+                    <button type="button" onClick={() => openLoginModal('student')} className="hover:text-soft-gold">
                       Student Portal
                     </button>
                   </li>
                   <li>
-                    <button type="button" onClick={() => setIsLoginModalOpen(true)} className="hover:text-soft-gold">
+                    <button type="button" onClick={() => openLoginModal('staff')} className="hover:text-soft-gold">
                       Staff Portal
                     </button>
                   </li>
@@ -587,7 +602,10 @@ export default function Landing({ openLogin = false }) {
       </main>
 
       {isLoginModalOpen && (
-        <LoginPortalModal onClose={() => setIsLoginModalOpen(false)} />
+        <LoginPortalModal
+          initialPortalRole={initialPortalRole}
+          onClose={closeLoginModal}
+        />
       )}
     </div>
   )

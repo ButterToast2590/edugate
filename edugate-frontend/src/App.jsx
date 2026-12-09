@@ -12,6 +12,8 @@ export default function App() {
     <Routes>
       <Route path="/" element={<Landing />} />
       <Route path="/login" element={<Landing openLogin />} />
+      <Route path="/login/student" element={<Landing openLogin />} />
+      <Route path="/login/staff" element={<Landing openLogin />} />
       <Route path="/register" element={<Register />} />
       <Route path="/admin" element={<RequireRole roles={['admin']}><AdminDashboard /></RequireRole>} />
       <Route path="/faculty" element={<RequireRole roles={['faculty']}><FacultyDashboard /></RequireRole>} />

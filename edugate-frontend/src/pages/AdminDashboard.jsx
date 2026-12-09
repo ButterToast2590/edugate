@@ -10,6 +10,7 @@ import EnrollmentPersonnel from '../components/EnrollmentPersonnel'
 import OfferingsManager from '../components/OfferingsManager'
 import AdminAuditLog from '../components/AdminAuditLog'
 import TuitionFeesManager from '../components/TuitionFeesManager'
+import { readSessionValue, writeSessionValue } from '../utils/safeSessionState'
 
 const tabs = [
   { id: 'periods', label: 'Academic periods' },
@@ -24,7 +25,18 @@ const tabs = [
 ]
 
 export default function AdminDashboard() {
-  const [tab, setTab] = useState('periods')
+  const [tab, setTab] = useState(() =>
+    readSessionValue(
+      'edugate_admin_tab_v1',
+      'periods',
+      (savedTab) => tabs.some((availableTab) => availableTab.id === savedTab)
+    )
+  )
+
+  function selectTab(nextTab) {
+    setTab(nextTab)
+    writeSessionValue('edugate_admin_tab_v1', nextTab)
+  }
 
   return (
     <div className="mx-auto max-w-5xl px-6 py-8">
@@ -41,7 +53,7 @@ export default function AdminDashboard() {
           <button
             key={t.id}
             type="button"
-            onClick={() => setTab(t.id)}
+            onClick={() => selectTab(t.id)}
             className={
               'pb-2.5 text-sm font-medium transition-colors ' +
               (tab === t.id

@@ -4,6 +4,7 @@ import { signOut } from 'firebase/auth'
 import { createPortal } from 'react-dom'
 import { auth } from '../firebase'
 import ConfirmDialog from './ConfirmDialog'
+import { clearPortalViewState } from '../utils/safeSessionState'
 
 export default function SignOutButton({
   className = '',
@@ -21,6 +22,7 @@ export default function SignOutButton({
     setError('')
     try {
       await signOut(auth)
+      clearPortalViewState()
       navigate('/login', { replace: true })
     } catch (signOutError) {
       console.error('Could not sign out:', signOutError)

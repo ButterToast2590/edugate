@@ -9,9 +9,9 @@ const PERSONNEL_ROLES = ['admin', 'faculty', 'cashier']
 const API = import.meta.env.VITE_API_URL || 'http://localhost:5000'
 const FORGOT_PASSWORD_COOLDOWN_SECONDS = 60
 
-export default function LoginPortalModal({ onClose }) {
+export default function LoginPortalModal({ initialPortalRole, onClose }) {
   const navigate = useNavigate()
-  const [activePortalRole, setActivePortalRole] = useState(null)
+  const activePortalRole = initialPortalRole
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [isPasswordVisible, setIsPasswordVisible] = useState(false)
@@ -36,11 +36,15 @@ export default function LoginPortalModal({ onClose }) {
   }, [forgotPasswordCooldownSeconds])
 
   function back() {
-    setActivePortalRole(null)
+    navigate('/login')
     setError('')
     setStatus('')
     setEmail('')
     setPassword('')
+  }
+
+  function choosePortalRole(role) {
+    navigate(role === 'student' ? '/login/student' : '/login/staff')
   }
 
   async function handleForgotPassword(event) {
@@ -142,13 +146,13 @@ export default function LoginPortalModal({ onClose }) {
         {!activePortalRole && (
           <div className="space-y-3">
             <button
-              onClick={() => setActivePortalRole('student')}
+              onClick={() => choosePortalRole('student')}
               className="w-full rounded-full border border-border-subtle py-3 font-semibold hover:bg-page-surface"
             >
               Student Portal
             </button>
             <button
-              onClick={() => setActivePortalRole('personnel')}
+              onClick={() => choosePortalRole('personnel')}
               className="w-full rounded-full bg-soft-gold py-3 font-semibold text-navy-primary hover:brightness-95"
             >
               Staff Portal

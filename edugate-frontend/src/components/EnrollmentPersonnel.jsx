@@ -4,6 +4,7 @@ import ConfirmDialog from './ConfirmDialog'
 import Drawer from './Drawer'
 import { useToast } from './toastContext'
 import shared from 'edugate-shared'
+import { readSessionValue, writeSessionValue } from '../utils/safeSessionState'
 
 const semesterName = { 1: '1st semester', 2: '2nd semester', 3: 'Summer' }
 const dutyLabel = { on: 'On duty now', upcoming: 'Upcoming', ended: 'Ended' }
@@ -35,8 +36,15 @@ function dutyBadgeClass(a) {
 
 export default function EnrollmentPersonnel() {
   const toast = useToast()
+  const [restoredPeriodId] = useState(() =>
+    readSessionValue(
+      'edugate_admin_enrollment_period_v1',
+      '',
+      (value) => typeof value === 'string' && value.length <= 100
+    )
+  )
   const [periods, setPeriods] = useState([])
-  const [periodId, setPeriodId] = useState('')
+  const [periodId, setPeriodIdState] = useState(restoredPeriodId)
   const [loadingPeriods, setLoadingPeriods] = useState(true)
   const [periodsError, setPeriodsError] = useState('')
   const [data, setData] = useState({ assigned: [], unassigned: [], locked: false })
@@ -54,6 +62,11 @@ export default function EnrollmentPersonnel() {
   const [removeTarget, setRemoveTarget] = useState(null)
   const [busy, setBusy] = useState(false)
 
+  function setPeriodId(nextPeriodId) {
+    setPeriodIdState(nextPeriodId)
+    writeSessionValue('edugate_admin_enrollment_period_v1', nextPeriodId)
+  }
+
   const period = periods.find((p) => p.id === periodId)
 
   async function loadPeriods() {
@@ -63,8 +76,12 @@ export default function EnrollmentPersonnel() {
       if (Array.isArray(list)) {
         setPeriods(list)
         setPeriodsError('')
-        const start = list.find((periodRecord) => periodRecord.isCurrent) || list[0]
-        if (start) setPeriodId((previous) => previous || start.id)
+        const restoredPeriod = list.find((periodRecord) => periodRecord.id === restoredPeriodId)
+        const start =
+          restoredPeriod ||
+          list.find((periodRecord) => periodRecord.isCurrent) ||
+          list[0]
+        if (start) setPeriodId(start.id)
       } else {
         setPeriodsError(list?.error || 'Could not load academic periods')
       }

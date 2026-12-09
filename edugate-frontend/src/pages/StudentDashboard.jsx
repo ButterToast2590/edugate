@@ -14,8 +14,10 @@ import {
   normalizeCourseKey,
   normalizeOfferingBatchCode,
 } from 'edugate-shared'
+import { readSessionValue, writeSessionValue } from '../utils/safeSessionState'
 
 export const QUICK_SCORES = [95, 90, 85, 80, 75]
+const STUDENT_TABS = ['enroll', 'checklist', 'enrollment', 'payment']
 
 export function previewGradeFromRaw(rawText) {
   const trimmed = String(rawText ?? '').trim()
@@ -113,8 +115,17 @@ export default function StudentDashboard() {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [tab, setTab] = useState('enroll')
-  const [regularStepOneContinued, setRegularStepOneContinued] = useState(false)
+  const [restoredTab] = useState(() =>
+    readSessionValue(
+      'edugate_student_tab_v1',
+      null,
+      (savedTab) => STUDENT_TABS.includes(savedTab)
+    )
+  )
+  const [tab, setTabState] = useState(restoredTab || 'enroll')
+  const [regularStepOneContinued, setRegularStepOneContinuedState] = useState(() =>
+    readSessionValue('edugate_student_step_one_continued_v1', false, (value) => typeof value === 'boolean')
+  )
   const [offeringScope, setOfferingScope] = useState('')
   const [selectedIds, setSelectedIds] = useState([])
   const [submitting, setSubmitting] = useState(false)
@@ -122,16 +133,32 @@ export default function StudentDashboard() {
   const [verificationCooldown, setVerificationCooldown] = useState(0)
   const [verificationCheckMessage, setVerificationCheckMessage] = useState('')
   const verificationCheckInProgress = useRef(false)
-  const initialTabInitialized = useRef(false)
+  const initialTabInitialized = useRef(Boolean(restoredTab))
   const [droppingId, setDroppingId] = useState('')
   const [confirmDrop, setConfirmDrop] = useState(null)
   const [confirmNotTaken, setConfirmNotTaken] = useState(null)
   const [selectedBatchCode, setSelectedBatchCode] = useState('')
-  const [batchStartPreference, setBatchStartPreference] = useState('all')
-  const [batchSaturdayPreference, setBatchSaturdayPreference] = useState('all')
+  const [batchStartPreference, setBatchStartPreferenceState] = useState(() =>
+    readSessionValue(
+      'edugate_student_batch_start_v1',
+      'all',
+      (value) => ['all', 'morning', 'afternoon'].includes(value)
+    )
+  )
+  const [batchSaturdayPreference, setBatchSaturdayPreferenceState] = useState(() =>
+    readSessionValue(
+      'edugate_student_batch_saturday_v1',
+      'all',
+      (value) => ['all', 'without-saturday', 'with-saturday'].includes(value)
+    )
+  )
   const [showBatchComparison, setShowBatchComparison] = useState(false)
-  const [excludeSaturday, setExcludeSaturday] = useState(false)
-  const [excludeSevenAm, setExcludeSevenAm] = useState(false)
+  const [excludeSaturday, setExcludeSaturdayState] = useState(() =>
+    readSessionValue('edugate_student_exclude_saturday_v1', false, (value) => typeof value === 'boolean')
+  )
+  const [excludeSevenAm, setExcludeSevenAmState] = useState(() =>
+    readSessionValue('edugate_student_exclude_seven_am_v1', false, (value) => typeof value === 'boolean')
+  )
   const [paymentAssessment, setPaymentAssessment] = useState(null)
   const [paymentPlanKey, setPaymentPlanKey] = useState('')
   const [paymentLoading, setPaymentLoading] = useState(false)
@@ -140,9 +167,52 @@ export default function StudentDashboard() {
 
   const [rawInputs, setRawInputs] = useState({})
   const [savedRawMap, setSavedRawMap] = useState({})
-  const [checklistFilter, setChecklistFilter] = useState('all')
+  const [checklistFilter, setChecklistFilterState] = useState(() =>
+    readSessionValue(
+      'edugate_student_checklist_filter_v1',
+      'all',
+      (value) => ['all', 'pending', 'passed', 'unsaved'].includes(value)
+    )
+  )
   const [savingCode, setSavingCode] = useState('')
   const [savingBatch, setSavingBatch] = useState(false)
+
+  function setTab(nextTab) {
+    if (!STUDENT_TABS.includes(nextTab)) return
+    setTabState(nextTab)
+    writeSessionValue('edugate_student_tab_v1', nextTab)
+  }
+
+  function setRegularStepOneContinued(nextValue) {
+    setRegularStepOneContinuedState(nextValue)
+    writeSessionValue('edugate_student_step_one_continued_v1', nextValue)
+  }
+
+  function setBatchStartPreference(nextValue) {
+    setBatchStartPreferenceState(nextValue)
+    writeSessionValue('edugate_student_batch_start_v1', nextValue)
+  }
+
+  function setBatchSaturdayPreference(nextValue) {
+    setBatchSaturdayPreferenceState(nextValue)
+    writeSessionValue('edugate_student_batch_saturday_v1', nextValue)
+  }
+
+  function setExcludeSaturday(nextValue) {
+    setExcludeSaturdayState(nextValue)
+    writeSessionValue('edugate_student_exclude_saturday_v1', nextValue)
+  }
+
+  function setExcludeSevenAm(nextValue) {
+    setExcludeSevenAmState(nextValue)
+    writeSessionValue('edugate_student_exclude_seven_am_v1', nextValue)
+  }
+
+  function setChecklistFilter(nextValue) {
+    if (!['all', 'pending', 'passed', 'unsaved'].includes(nextValue)) return
+    setChecklistFilterState(nextValue)
+    writeSessionValue('edugate_student_checklist_filter_v1', nextValue)
+  }
 
   async function loadPortal() {
     setLoading(true)

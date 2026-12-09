@@ -11,6 +11,7 @@ import shared, {
   SCHEDULE_DAYS,
 } from 'edugate-shared'
 import { normalizeStatus } from '../lib/status'
+import { readSessionValue, writeSessionValue } from '../utils/safeSessionState'
 
 const { cleanCode, MESSAGES } = shared
 const semesterText = { 1: '1st semester', 2: '2nd semester', 3: 'Summer' }
@@ -61,8 +62,15 @@ function roomOptionLabel(room) {
 
 export default function OfferingsManager() {
   const toast = useToast()
+  const [restoredPeriodKey] = useState(() =>
+    readSessionValue(
+      'edugate_admin_offerings_period_v1',
+      '',
+      (value) => typeof value === 'string' && value.length <= 100
+    )
+  )
   const [periods, setPeriods] = useState([])
-  const [selectedPeriodKey, setSelectedPeriodKey] = useState('')
+  const [selectedPeriodKey, setSelectedPeriodKeyState] = useState(restoredPeriodKey)
   const [subjects, setSubjects] = useState([])
   const [programs, setPrograms] = useState([])
   const [facultyMembers, setFacultyMembers] = useState([])
@@ -85,6 +93,11 @@ export default function OfferingsManager() {
   const [fieldErrors, setFieldErrors] = useState({})
   const [scheduleSlotsEdited, setScheduleSlotsEdited] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState(null)
+
+  function setSelectedPeriodKey(periodKey) {
+    setSelectedPeriodKeyState(periodKey)
+    writeSessionValue('edugate_admin_offerings_period_v1', periodKey)
+  }
 
   const loadBase = useCallback(async () => {
     setLoadingBase(true)
@@ -151,11 +164,17 @@ export default function OfferingsManager() {
       setRooms(roomData)
       setCurriculumPlacements(placements)
       setPeriods(list)
+      const restoredPeriod = list.find(
+        (period, index) => periodKeyOf(period, index) === restoredPeriodKey
+      )
       const current =
-        list.find((period) => String(period.status || '').toUpperCase() === 'CURRENT') || list[0]
+        restoredPeriod ||
+        list.find((period) => String(period.status || '').toUpperCase() === 'CURRENT') ||
+        list[0]
       if (current) {
-        const key = periodKeyOf(current, 0)
-        setSelectedPeriodKey((previous) => previous || key)
+        const key = periodKeyOf(current, list.indexOf(current))
+        setSelectedPeriodKeyState(key)
+        writeSessionValue('edugate_admin_offerings_period_v1', key)
       }
       setBaseReady(true)
     } catch (error) {
@@ -164,7 +183,7 @@ export default function OfferingsManager() {
     } finally {
       setLoadingBase(false)
     }
-  }, [])
+  }, [restoredPeriodKey])
 
   const loadOfferings = useCallback(async (periodKey = selectedPeriodKey) => {
     setLoadingList(true)
