@@ -5,6 +5,7 @@ import {
   getCampusDate,
   getCampusOfficeStatus,
   getTodayInCampusTimezone,
+  formatRemainingSlotLabel,
   isAppointmentWindowEnded,
 } from './appointmentSchedule.js'
 
@@ -50,4 +51,12 @@ test('campus office status follows Manila office hours', () => {
   assert.equal(getCampusOfficeStatus(new Date('2026-12-09T22:59:00.000Z')).label, 'Closed')
   assert.equal(getCampusOfficeStatus(new Date('2026-12-09T23:00:00.000Z')).label, 'Open')
   assert.equal(getCampusOfficeStatus(new Date('2026-12-10T11:00:00.000Z')).label, 'Closed')
+})
+
+test('remaining slot labels show a single deducting count and clearly show full slots', () => {
+  assert.equal(formatRemainingSlotLabel(25), '25 remaining')
+  assert.equal(formatRemainingSlotLabel(24), '24 remaining')
+  assert.equal(formatRemainingSlotLabel(23), '23 remaining')
+  assert.equal(formatRemainingSlotLabel(0), 'Full')
+  assert.equal(formatRemainingSlotLabel(-1), 'Availability unavailable')
 })

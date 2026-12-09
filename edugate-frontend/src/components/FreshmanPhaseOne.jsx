@@ -4,6 +4,7 @@ import {
   getAppointmentDateError,
   getCampusOfficeStatus,
   getTodayInCampusTimezone,
+  formatRemainingSlotLabel,
   isAppointmentWindowEnded,
   isValidCalendarDate,
 } from '../lib/appointmentSchedule'
@@ -151,7 +152,7 @@ export default function FreshmanPhaseOne({
     return () => clearInterval(timer)
   }, [])
 
-  const fetchSlotData = useCallback(async (dateVal) => {
+  const fetchSlotData = useCallback(async (dateVal, preserveWindowSelection = false) => {
     const requestVersion = ++slotRequestVersion.current
     const dateError = getAppointmentDateError(dateVal)
     setLoadingSlots(true)
@@ -178,7 +179,17 @@ export default function FreshmanPhaseOne({
         !res.dateAvailability ||
         typeof res.dateAvailability.isAvailable !== 'boolean' ||
         !Array.isArray(res.slots) ||
-        res.slots.some((slot) => typeof slot.isAvailable !== 'boolean')
+        res.slots.some(
+          (slot) =>
+            typeof slot.isAvailable !== 'boolean' ||
+            !Number.isSafeInteger(slot.capacity) ||
+            slot.capacity < 0 ||
+            !Number.isSafeInteger(slot.remaining) ||
+            slot.remaining < 0 ||
+            slot.remaining > slot.capacity ||
+            typeof slot.isFull !== 'boolean' ||
+            slot.isFull !== (slot.remaining === 0)
+        )
       ) {
         throw new Error('Appointment availability could not be confirmed. Refresh and try again.')
       }
@@ -203,7 +214,7 @@ export default function FreshmanPhaseOne({
             .filter(([, status]) => status === 'TO_FOLLOW')
             .map(([id]) => id)
       )
-      if (res.appointment?.windowId) {
+      if (res.appointment?.windowId && !preserveWindowSelection) {
         setSelectedWindowId(res.appointment.windowId)
       }
     } catch (err) {
@@ -325,12 +336,20 @@ export default function FreshmanPhaseOne({
   const selectedSlot = slots.find(
     (slot) => slot.id === selectedWindowId && slot.date === selectedDate
   )
+  const hasActiveAppointmentForSelectedSlot =
+    Boolean(appointment) &&
+    ['BOOKED', 'PENDING'].includes(appointment.status) &&
+    appointment.date === selectedDate &&
+    appointment.windowId === selectedWindowId
   const selectedSlotWindowEnded = isAppointmentWindowEnded(
     selectedDate,
     selectedWindowId,
     currentTime
   )
-  const canSelectSelectedSlot = Boolean(selectedSlot?.isAvailable) && !selectedSlotWindowEnded
+  const canSelectSelectedSlot =
+    Boolean(selectedSlot?.isAvailable) &&
+    !selectedSlotWindowEnded &&
+    !hasActiveAppointmentForSelectedSlot
 
   function handleVisitDateChange(event) {
     const nextDate = event.target.value
@@ -341,6 +360,11 @@ export default function FreshmanPhaseOne({
     }
     setAvailabilityError('')
     setSelectedDate(nextDate)
+  }
+
+  function handleWindowSelection(windowId) {
+    setSelectedWindowId(windowId)
+    fetchSlotData(selectedDate, true)
   }
 
   async function handleBookPass(e) {
@@ -371,7 +395,9 @@ export default function FreshmanPhaseOne({
     }
     if (!canSelectSelectedSlot) {
       const message =
-        (selectedSlotWindowEnded
+        (hasActiveAppointmentForSelectedSlot
+          ? 'You already have an active appointment for this date and time window. Choose another slot or cancel your current appointment first.'
+          : selectedSlotWindowEnded
           ? `The ${selectedWindowId.startsWith('AM') ? 'morning' : 'afternoon'} appointment window has ended for today. Choose the next available open day.`
           : selectedSlot?.unavailableReason) ||
         'Choose an available appointment time window.'
@@ -393,6 +419,11 @@ export default function FreshmanPhaseOne({
           toFollowDocIds,
         }),
       })
+      if (res.error && res.httpStatus === 409) {
+        showToast(res.error, 'error')
+        await fetchSlotData(selectedDate, true)
+        return
+      }
       if (res.error) throw new Error(res.error)
       setAppointment(res.appointment)
       showToast(`Appointment requested. Queue code: ${res.appointment.queueNumber}`, 'success')
@@ -400,7 +431,7 @@ export default function FreshmanPhaseOne({
       if (onBooked) await onBooked()
     } catch (err) {
       showToast(err.message || 'Could not generate queue pass', 'error')
-      await fetchSlotData(selectedDate)
+      await fetchSlotData(selectedDate, true)
     } finally {
       setBooking(false)
     }
@@ -719,9 +750,17 @@ export default function FreshmanPhaseOne({
                     slot.id,
                     currentTime
                   )
-                  const slotIsAvailable = slot.isAvailable && !slotWindowEnded
+                  const hasActiveAppointmentInSlot =
+                    Boolean(appointment) &&
+                    ['BOOKED', 'PENDING'].includes(appointment.status) &&
+                    appointment.date === selectedDate &&
+                    appointment.windowId === slot.id
+                  const slotIsAvailable =
+                    slot.isAvailable && !slotWindowEnded && !hasActiveAppointmentInSlot
                   const slotUnavailableReason = slotWindowEnded
                     ? `The ${slot.id.startsWith('AM') ? 'morning' : 'afternoon'} appointment window has ended for today. Choose the next available open day.`
+                    : hasActiveAppointmentInSlot
+                      ? 'You already have an active appointment for this date and time window. Choose another slot or cancel your current appointment first.'
                     : slot.unavailableReason
                   return (
                     <label
@@ -740,14 +779,14 @@ export default function FreshmanPhaseOne({
                           name="fixedSlot"
                           disabled={!slotIsAvailable || booking || cancelling || !canSchedule}
                           checked={picked}
-                          onChange={() => setSelectedWindowId(slot.id)}
+                          onChange={() => handleWindowSelection(slot.id)}
                           className="accent-soft-gold"
                         />
                         <span className="font-medium">{slot.label}</span>
                       </div>
                       <span className="font-semibold">
-                        {slotIsAvailable
-                          ? `${slot.remaining} remaining`
+                        {slot.remaining === 0 || slotIsAvailable
+                          ? formatRemainingSlotLabel(slot.remaining)
                           : slotUnavailableReason || (slot.isFull ? 'Full' : 'Unavailable')}
                       </span>
                     </label>

@@ -135,8 +135,13 @@ function countActiveAppointmentsForSlot(appointments, visitDate, windowId) {
   }, 0)
 }
 
+function getRemainingSlotCount(capacity, bookedCount) {
+  return Math.max(0, capacity - bookedCount)
+}
+
 module.exports = {
   countActiveAppointmentsForSlot,
+  getRemainingSlotCount,
   getCampusDate,
   getCampusOfficeStatus,
   getCampusMinutesAfterMidnight,

@@ -4,13 +4,12 @@ const { getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
 const { HttpError, sendError } = require('edugate-shared')
 const { isEnrollmentOpen } = require('./academicPeriods')
+const { reserveAppointmentSlot } = require('../lib/appointmentBooking')
 const {
-  countActiveAppointmentsForSlot,
   getCampusDate,
   getCampusOfficeStatus,
-  getConfiguredSlotCapacity,
   getDateClosureReason,
-  getSlotClosureReason,
+  getRemainingSlotCount,
   getTodayInCampusTimezone,
   hasAppointmentWindowEnded,
   isValidAppointmentDate,
@@ -143,7 +142,7 @@ router.get('/me/appointment-slots', requireRole('student'), async (req, res) => 
         endAt: buildSlotISO(dateStr, w.endHour),
         capacity,
         bookedCount,
-        remaining: Math.max(0, capacity - bookedCount),
+        remaining: getRemainingSlotCount(capacity, bookedCount),
         isFull,
         isOpen: !slotClosureReason,
         isAvailable:
@@ -242,17 +241,13 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
       const [
         userSnap,
         existingApptSnap,
-        targetSlotSnap,
         closureSnap,
         currentPeriodsSnap,
-        dayAppointmentsSnap,
       ] = await Promise.all([
         tx.get(userRef),
         tx.get(apptRef),
-        tx.get(targetSlotRef),
         tx.get(closureRef),
         tx.get(currentPeriodsQuery),
-        tx.get(dayAppointmentsQuery),
       ])
 
       if (!userSnap.exists) {
@@ -314,43 +309,44 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
           'This appointment is locked because staff have already reviewed the submitted documents'
         )
       }
-      const sameSlotAsBefore =
-        prevAppt && prevAppt.date === date && prevAppt.windowId === win.id
-
-      const slotConfiguration = targetSlotSnap.exists ? targetSlotSnap.data() : null
-      const slotClosureReason = getSlotClosureReason(slotConfiguration)
-      if (slotClosureReason) {
-        throw new HttpError(409, slotClosureReason, 'windowId')
+      let previousSlotRef = null
+      let previousSlotSnapshot = null
+      if (
+        prevAppt &&
+        prevAppt.date &&
+        prevAppt.windowId &&
+        (prevAppt.date !== date || prevAppt.windowId !== win.id)
+      ) {
+        previousSlotRef = db
+          .collection('appointmentSlots')
+          .doc(slotDocId(prevAppt.date, prevAppt.windowId))
+        previousSlotSnapshot = await tx.get(previousSlotRef)
       }
 
-      const currentBooked = countActiveAppointmentsForSlot(
-        dayAppointmentsSnap.docs.map((appointmentSnapshot) => appointmentSnapshot.data()),
-        date,
-        win.id
-      )
-      const capacity = getConfiguredSlotCapacity(slotConfiguration, win.capacity)
-
-      if (prevAppt && !sameSlotAsBefore && prevAppt.date && prevAppt.windowId) {
-        const prevSlotRef = db.collection('appointmentSlots').doc(slotDocId(prevAppt.date, prevAppt.windowId))
-        const prevSlotSnap = await tx.get(prevSlotRef)
-        if (prevSlotSnap.exists) {
-          const prevCount = Math.max(0, Number(prevSlotSnap.data().bookedCount || 0) - 1)
-          tx.update(prevSlotRef, { bookedCount: prevCount, updatedAt: new Date() })
-        }
-      }
-
-      if (!sameSlotAsBefore && currentBooked >= capacity) {
-        throw new HttpError(409, 'That time slot just reached full capacity. Pick another slot.')
-      }
-
-      const nextBooked = sameSlotAsBefore ? currentBooked : currentBooked + 1
-      const queueNumber =
-        sameSlotAsBefore && prevAppt.queueNumber
-          ? prevAppt.queueNumber
-          : `Q-${date.replace(/-/g, '')}-${win.id.startsWith('AM') ? 'AM' : 'PM'}-${String(
-              nextBooked
-            ).padStart(3, '0')}`
       const now = new Date()
+      const { nextBooked } = await reserveAppointmentSlot(tx, {
+        targetSlotRef,
+        appointmentsForDateQuery: dayAppointmentsQuery,
+        date,
+        windowId: win.id,
+        label: win.label,
+        defaultCapacity: win.capacity,
+        existingAppointment: prevAppt,
+        now,
+      })
+
+      if (previousSlotSnapshot?.exists) {
+        const previousCount = Math.max(
+          0,
+          Number(previousSlotSnapshot.data().bookedCount || 0) - 1
+        )
+        tx.update(previousSlotRef, { bookedCount: previousCount, updatedAt: now })
+      }
+
+      const queueNumber =
+        `Q-${date.replace(/-/g, '')}-${win.id.startsWith('AM') ? 'AM' : 'PM'}-${String(
+          nextBooked
+        ).padStart(3, '0')}`
       const documentStatuses = Object.fromEntries(
         REQUIRED_FRESHMAN_DOCS.map((doc) => [
           doc.id,
@@ -382,18 +378,6 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
         createdAt: prevAppt?.createdAt || now,
       }
 
-      tx.set(
-        targetSlotRef,
-        {
-          date,
-          windowId: win.id,
-          label: win.label,
-          capacity,
-          bookedCount: nextBooked,
-          updatedAt: now,
-        },
-        { merge: true }
-      )
       tx.set(apptRef, payload, { merge: true })
       tx.set(
         userRef,

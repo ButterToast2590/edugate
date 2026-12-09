@@ -154,7 +154,12 @@ deactivated in `appointmentSlots/{YYYY-MM-DD}__{AM_08_12|PM_01_05}` with
 zero closes a window. Appointment availability counts active `BOOKED` and
 `PENDING` records in `freshmanAppointments`, rather than relying on a possibly
 stale slot counter. Booking is also disabled unless the current academic period
-is open; the API enforces the same rule transactionally.
+is open; the API enforces the same rule transactionally. Each booking
+transaction reads and updates the deterministic slot document for its date and
+window, so simultaneous requests for the last place serialize; the losing
+request receives a `409` and must choose another available slot. A student
+cannot submit a duplicate appointment for their current active date and window;
+they must choose another slot or cancel the current appointment first.
 
 ## Registration password policy
 

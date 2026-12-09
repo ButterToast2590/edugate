@@ -101,3 +101,10 @@ export function isValidCalendarDate(value) {
     date.getUTCDate() === day
   )
 }
+
+export function formatRemainingSlotLabel(remaining) {
+  if (!Number.isSafeInteger(remaining) || remaining < 0) {
+    return 'Availability unavailable'
+  }
+  return remaining === 0 ? 'Full' : `${remaining} remaining`
+}

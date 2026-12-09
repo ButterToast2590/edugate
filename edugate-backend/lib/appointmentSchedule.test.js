@@ -7,6 +7,7 @@ const {
   getCampusMinutesAfterMidnight,
   getConfiguredSlotCapacity,
   getDateClosureReason,
+  getRemainingSlotCount,
   getSlotClosureReason,
   getTodayInCampusTimezone,
   hasAppointmentWindowEnded,
@@ -75,4 +76,11 @@ test('capacity counts only active appointments matching the date and window', ()
     { date: '2026-12-11', windowId: 'AM_08_12', status: 'BOOKED' },
   ]
   assert.equal(countActiveAppointmentsForSlot(appointments, '2026-12-10', 'AM_08_12'), 1)
+})
+
+test('remaining slot count is capacity minus active bookings, floored at zero', () => {
+  assert.equal(getRemainingSlotCount(25, 1), 24)
+  assert.equal(getRemainingSlotCount(25, 25), 0)
+  assert.equal(getRemainingSlotCount(25, 27), 0)
+  assert.equal(getRemainingSlotCount(0, 0), 0)
 })
