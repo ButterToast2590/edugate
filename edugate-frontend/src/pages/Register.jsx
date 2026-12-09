@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { sendEmailVerification, signInWithEmailAndPassword } from 'firebase/auth'
 import { auth } from '../firebase'
 import { apiFetch } from '../api'
+import APSOUniversityLogo from '../components/APSOUniversityLogo'
 import CloudWaveDivider from '../components/CloudWaveDivider'
 import shared from 'edugate-shared'
 import {
@@ -647,16 +648,22 @@ export default function Register() {
     <div className="playful-page-background min-h-screen">
       <header className="playful-hero relative overflow-hidden bg-navy-primary text-card-surface">
         <div className="relative z-10 mx-auto flex max-w-7xl items-center justify-between gap-6 px-5 pb-20 pt-10 sm:px-8 sm:pb-24 sm:pt-14">
-          <div className="min-w-0">
-            <p className="text-sm font-bold uppercase tracking-[0.2em] text-soft-gold">
-              APSO University
-            </p>
-            <h1 className="mt-3 text-4xl font-black leading-tight sm:text-5xl">
-              Online Application
-            </h1>
-            <p className="mt-3 max-w-xl text-base leading-7 text-card-surface/80 sm:text-lg">
-              Complete your application one step at a time.
-            </p>
+          <div className="flex min-w-0 items-center gap-4">
+            <APSOUniversityLogo
+              surface="dark"
+              className="h-16 w-16 rounded-2xl bg-card-surface/10 p-1 sm:h-20 sm:w-20"
+            />
+            <div className="min-w-0">
+              <p className="text-sm font-bold uppercase tracking-[0.2em] text-soft-gold">
+                APSO University
+              </p>
+              <h1 className="mt-2 text-4xl font-black leading-tight sm:text-5xl">
+                Online Application
+              </h1>
+              <p className="mt-2 max-w-xl text-base leading-7 text-card-surface/80 sm:text-lg">
+                Complete your application one step at a time.
+              </p>
+            </div>
           </div>
           <Link
             to="/"

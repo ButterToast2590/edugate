@@ -60,8 +60,9 @@ export default function CurriculumManager() {
           subjectData.map((subject) => ({ ...subject, status: normalizeStatus(subject.status) }))
         )
         setLoadError('')
-        const firstCourseCode = programData[0]?.code || ''
-        setSelectedCourse((previous) => previous || firstCourseCode)
+        setSelectedCourse((previous) =>
+          programData.some((program) => program.code === previous) ? previous : ''
+        )
       } else {
         setLoadError(
           programData?.error || subjectData?.error || 'Could not load courses and subjects'
@@ -263,7 +264,7 @@ export default function CurriculumManager() {
 
   return (
     <div>
-      <div className="mt-8">
+      <div>
         <h2 className="text-xl font-semibold">Curriculum &amp; checklists</h2>
         <p className="mt-1 text-sm text-muted">
           Organize subjects by year and semester per course while keeping direct subject lookup ready for checklist and irregular-student flows.
@@ -296,7 +297,10 @@ export default function CurriculumManager() {
                 value={selectedCourse}
                 onChange={(e) => setSelectedCourse(e.target.value)}
                 disabled={busy}
+                aria-label="Choose a course for its curriculum"
+                required
               >
+                <option value="">Choose a course</option>
                 {programs.map((p) => (
                   <option key={p.code} value={p.code}>
                     {p.code} — {p.name} ({p.years} yrs)
@@ -339,6 +343,12 @@ export default function CurriculumManager() {
             </form>
           </div>
 
+          {!selectedCourse && (
+            <p role="status" className="mt-4 rounded-card border border-line bg-white p-4 text-sm text-muted">
+              Choose a course to load or edit its curriculum.
+            </p>
+          )}
+
           {lookupError && (
             <p role="alert" className="mt-3 rounded-xl bg-red-50 px-3.5 py-2 text-sm text-red-700">
               {lookupError}
@@ -375,6 +385,8 @@ export default function CurriculumManager() {
             </div>
           )}
 
+          {selectedCourse && (
+            <>
           <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-card border border-line bg-white p-4">
             <div>
               <p className="text-sm font-semibold">Add subject to {selectedCourse} curriculum</p>
@@ -482,12 +494,15 @@ export default function CurriculumManager() {
                 ))}
             </div>
           )}
+            </>
+          )}
         </>
       )}
 
       {addDrawer && (
         <Drawer
           title={'Add subject to ' + selectedCourse}
+          description="Place an active catalog subject in this course's curriculum and checklist."
           dirty={addDirty}
           busy={busy}
           onClose={closeAddDrawer}
@@ -614,6 +629,7 @@ export default function CurriculumManager() {
       {moveDrawer && (
         <Drawer
           title={'Move ' + moveDrawer.item.subjectCode}
+          description="Update the year and semester where this subject appears in the selected course."
           dirty={moveDirty}
           busy={busy}
           onClose={closeMoveDrawer}

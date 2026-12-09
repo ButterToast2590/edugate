@@ -8,6 +8,7 @@ const {
   isPriorChecklistComplete,
   requiredBatchCurriculumItems,
   studentTypeFromVerifiedCredits,
+  isSubjectActiveForEnrollment,
 } = require('./studentFlow')
 
 const curriculum = [
@@ -75,4 +76,10 @@ test('the prior checklist requires an explicit not-taken or grade report state',
 test('verified credits determine the regular or irregular path', () => {
   assert.equal(studentTypeFromVerifiedCredits(0), 'REGULAR')
   assert.equal(studentTypeFromVerifiedCredits(0.01), 'IRREGULAR')
+})
+
+test('inactive subjects are not available for new enrollment', () => {
+  assert.equal(isSubjectActiveForEnrollment({ status: 'ACTIVE' }), true)
+  assert.equal(isSubjectActiveForEnrollment({ status: 'INACTIVE' }), false)
+  assert.equal(isSubjectActiveForEnrollment({ status: 'inactive' }), false)
 })

@@ -5,6 +5,7 @@ const { HttpError, sendError, readNotes } = require('edugate-shared')
 const { recordAuditLog } = require('../lib/auditLog')
 const { synchronizeCashierHandoff } = require('../lib/cashierHandoff')
 const { isValidStudentGrade } = require('../lib/gradeScale')
+const { buildFacultyReviewQueue } = require('../lib/facultyReviewQueue')
 const {
   hasPendingPriorGradeReviews,
   isPriorCurriculumItem,
@@ -77,6 +78,53 @@ function buildSlotISO(dateStr, hour) {
   const hh = String(hour).padStart(2, '0')
   return `${dateStr}T${hh}:00:00+08:00`
 }
+
+router.get('/review-queue', requireRole('faculty', 'admin'), async (_req, res) => {
+  try {
+    const [appointmentsSnapshot, pendingEnrollmentsSnapshot] = await Promise.all([
+      db.collection('freshmanAppointments').limit(100).get(),
+      db.collection('enrollments')
+        .where('status', '==', 'PENDING_FACULTY_CHECK')
+        .limit(100)
+        .get(),
+    ])
+    const appointments = appointmentsSnapshot.docs.map((document) => {
+      const data = document.data()
+      return { uid: String(data.uid || document.id), data }
+    })
+    const pendingEnrollmentCounts = new Map()
+    for (const enrollmentDocument of pendingEnrollmentsSnapshot.docs) {
+      const studentUid = String(enrollmentDocument.data().studentUid || '').trim()
+      if (studentUid) {
+        pendingEnrollmentCounts.set(
+          studentUid,
+          (pendingEnrollmentCounts.get(studentUid) || 0) + 1
+        )
+      }
+    }
+
+    const studentUids = [...new Set([
+      ...appointments.map(({ uid }) => uid),
+      ...pendingEnrollmentCounts.keys(),
+    ])]
+    const studentSnapshots = await Promise.all(
+      studentUids.map((uid) => db.collection('users').doc(uid).get())
+    )
+    const students = studentSnapshots
+      .filter((snapshot) => snapshot.exists)
+      .map((snapshot) => ({ uid: snapshot.id, data: snapshot.data() }))
+
+    return res.json({
+      applicants: buildFacultyReviewQueue({
+        appointments,
+        pendingEnrollmentCounts,
+        students,
+      }),
+    })
+  } catch (err) {
+    return sendError(res, err)
+  }
+})
 
 // GET /api/faculty-appointments/freshman-appointments/lookup?q=...
 router.get('/freshman-appointments/lookup', requireRole('faculty', 'admin'), async (req, res) => {

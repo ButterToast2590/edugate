@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { apiFetch } from '../api'
 import ConfirmDialog from './ConfirmDialog'
 import Drawer from './Drawer'
@@ -16,6 +16,8 @@ export default function ProgramsManager() {
   const [loadError, setLoadError] = useState('')
   const [drawer, setDrawer] = useState(null) // { editing: program or null, initial: form values }
   const [form, setForm] = useState(emptyForm)
+  const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState('ALL')
   const [formError, setFormError] = useState('')
   const [fieldErrors, setFieldErrors] = useState({})
   const [busy, setBusy] = useState(false)
@@ -149,6 +151,18 @@ export default function ProgramsManager() {
     else await changeStatus(item, false)
   }
 
+  const visiblePrograms = useMemo(() => {
+    const query = search.trim().toLowerCase()
+    return programs.filter((program) => {
+      const matchesSearch =
+        !query ||
+        String(program.code || '').toLowerCase().includes(query) ||
+        String(program.name || '').toLowerCase().includes(query)
+      const matchesStatus = statusFilter === 'ALL' || program.status === statusFilter
+      return matchesSearch && matchesStatus
+    })
+  }, [programs, search, statusFilter])
+
   const field =
     'w-full rounded-xl bg-surface px-4 py-3 outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60'
   const fieldClass = (key) => field + (fieldErrors[key] ? ' border border-red-500 focus:ring-red-500' : '')
@@ -157,11 +171,11 @@ export default function ProgramsManager() {
 
   return (
     <div>
-      <div className="mt-8 flex flex-wrap items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold">Courses</h2>
           <p className="mt-1 text-sm text-muted">
-            Degree programs such as BSIT. Subjects are managed in the Subjects tab.
+            Manage degree programs and their course codes. Subjects are managed in the Subject catalog.
           </p>
         </div>
         <button
@@ -188,7 +202,33 @@ export default function ProgramsManager() {
         </p>
       )}
 
-      <div className="mt-6 overflow-x-auto rounded-card border border-line bg-white">
+      <div className="mt-6 flex flex-wrap items-center gap-3">
+        <input
+          aria-label="Search courses by code or name"
+          className="min-w-0 flex-1 rounded-xl border border-border-subtle bg-card-surface px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-soft-gold"
+          placeholder="Search by course code or name"
+          maxLength={120}
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+        />
+        <select
+          aria-label="Filter courses by status"
+          className="rounded-xl border border-border-subtle bg-card-surface px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-soft-gold"
+          value={statusFilter}
+          onChange={(event) => setStatusFilter(event.target.value)}
+        >
+          <option value="ALL">All statuses</option>
+          <option value="ACTIVE">Active only</option>
+          <option value="INACTIVE">Inactive only</option>
+        </select>
+      </div>
+      {!loading && !loadError && (
+        <p className="mt-2 text-sm text-muted">
+          Showing {visiblePrograms.length} of {programs.length} courses
+        </p>
+      )}
+
+      <div className="mt-3 overflow-x-auto rounded-card border border-line bg-white">
         <table className="w-full text-left text-sm">
           <thead>
             <tr className="border-b border-line text-muted">
@@ -200,7 +240,7 @@ export default function ProgramsManager() {
             </tr>
           </thead>
           <tbody>
-            {programs.map((p) => {
+            {visiblePrograms.map((p) => {
               const inactive = p.status === 'INACTIVE'
               return (
                 <tr key={p.code} className={'border-b border-line last:border-0 ' + (inactive ? 'text-muted' : '')}>
@@ -247,6 +287,13 @@ export default function ProgramsManager() {
                 </td>
               </tr>
             )}
+            {!loading && !loadError && programs.length > 0 && visiblePrograms.length === 0 && (
+              <tr>
+                <td colSpan="5" className="px-4 py-6 text-muted">
+                  No courses match your search or status filter.
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
@@ -254,6 +301,7 @@ export default function ProgramsManager() {
       {drawer && (
         <Drawer
           title={drawer.editing ? 'Edit course' : 'Add course'}
+          description="Manage the course name, code, and expected years to completion."
           dirty={dirty}
           busy={busy}
           onClose={closeDrawer}

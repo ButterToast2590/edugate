@@ -32,7 +32,9 @@ const {
   isStudentChecklistMutationAllowed,
   isPriorChecklistComplete,
   studentTypeFromVerifiedCredits,
+  isSubjectActiveForEnrollment,
 } = require('../lib/studentFlow')
+const { createOfferingInstructorNameResolver } = require('../lib/offeringInstructor')
 const {
   CASHIER_HANDOFF_COLLECTION,
   cashierHandoffDocumentId,
@@ -1078,7 +1080,15 @@ router.get('/me', requireRole('student'), async (req, res) => {
 
     const subjectMap = subjectRecordMap(subjectsSnap)
 
-    const [currSnap, offSnap, cashierHandoffSnap, assessmentSnap, paymentSnap, rafSnap] = await Promise.all([
+    const [
+      currSnap,
+      offSnap,
+      cashierHandoffSnap,
+      assessmentSnap,
+      paymentSnap,
+      rafSnap,
+      facultySnap,
+    ] = await Promise.all([
       rawProfile.programCode
         ? curriculumSnapshotForProgram(db, rawProfile.programCode)
         : Promise.resolve(null),
@@ -1100,7 +1110,13 @@ router.get('/me', requireRole('student'), async (req, res) => {
       currentPeriod
         ? db.collection('rafRecords').doc(`${uid}__${currentPeriod.periodKey}`).get()
         : Promise.resolve(null),
+      currentPeriod
+        ? db.collection('users').where('role', '==', 'faculty').get()
+        : Promise.resolve({ docs: [] }),
     ])
+    const resolveInstructorName = createOfferingInstructorNameResolver(
+      facultySnap.docs.map((document) => ({ id: document.id, ...document.data() }))
+    )
     const rafReleased =
       cashierHandoffSnap?.exists &&
       cashierHandoffSnap.data().status === 'PAID' &&
@@ -1301,6 +1317,9 @@ router.get('/me', requireRole('student'), async (req, res) => {
         } else if (alreadyEnrolled) {
           eligibility = 'ENROLLED'
           blockReason = 'Already in your current load'
+        } else if (!isSubjectActiveForEnrollment(subj)) {
+          eligibility = 'CLOSED'
+          blockReason = 'Subject inactive'
         } else if (isClosed) {
           eligibility = 'CLOSED'
           blockReason = 'Section closed'
@@ -1330,7 +1349,7 @@ router.get('/me', requireRole('student'), async (req, res) => {
           sectionCode,
           curriculumYear: Number(placement.year),
           curriculumSemester: Number(placement.semester),
-          instructor: o.instructor || '',
+          instructor: resolveInstructorName(o),
           schedule: o.schedule || '',
           room: o.room || '',
           scheduleSlots: Array.isArray(o.scheduleSlots) ? o.scheduleSlots : [],
@@ -1881,6 +1900,9 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
         const subjectCode = canonicalSubjectCode(subjectMap, o.subjectCode)
         const subj = subjectMap.get(normalizeCourseKey(subjectCode))
         if (!subj) throw new HttpError(404, `Subject ${subjectCode} not found`)
+        if (!isSubjectActiveForEnrollment(subj)) {
+          throw new HttpError(400, `${subjectCode} is inactive and cannot be enrolled in`)
+        }
         const subjectUnits = readSubjectUnits(subj) ?? readSubjectUnits(o)
         if (subjectUnits === null || subjectUnits <= 0) {
           throw new HttpError(409, `A valid unit value is unavailable for ${subjectCode}`)

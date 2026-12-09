@@ -1,8 +1,14 @@
 import { Link, useLocation, useNavigate } from 'react-router-dom'
+import APSOUniversityLogo from '../components/APSOUniversityLogo'
 import CloudWaveDivider from '../components/CloudWaveDivider'
 import LoginPortalModal from '../components/LoginPortalModal'
-
-const landingImage = (imageName) => `/images/landing/${imageName}`
+import apsoClassroomPanorama from '../assets/apso/apso-classroom-panorama.jpg'
+import apsoLaptopEnrollment from '../assets/apso/apso-laptop-enrollment.jpg'
+import apsoLibraryResearch from '../assets/apso/apso-library-research.jpg'
+import apsoMobileEnrollment from '../assets/apso/apso-mobile-enrollment.jpg'
+import apsoStudentDocuments from '../assets/apso/apso-student-documents.jpg'
+import apsoStudentHero from '../assets/apso/apso-student-hero.jpg'
+import apsoStudentsStudyingTogether from '../assets/apso/apso-students-studying-together.jpg'
 
 const enrollmentPathways = [
   {
@@ -11,8 +17,9 @@ const enrollmentPathways = [
     title: 'Regular batch enrollment',
     description:
       'Review your curriculum, compare complete batch schedules, and choose one that fits your week.',
-    image: landingImage('hero-2.jpg'),
-    imageAlt: 'Students working together on campus',
+    image: apsoStudentsStudyingTogether,
+    imageAlt: 'APSO students studying together',
+    imageAspectClass: 'aspect-[1.75/1]',
     link: '/login/student',
     action: 'Explore the Student Portal',
   },
@@ -22,8 +29,9 @@ const enrollmentPathways = [
     title: 'Irregular & transferee enrollment',
     description:
       'Start an application or continue your academic journey with a path shaped around your records.',
-    image: landingImage('feature-2.jpg'),
-    imageAlt: 'Student reviewing enrollment information',
+    image: apsoStudentDocuments,
+    imageAlt: 'APSO applicant holding enrollment documents',
+    imageAspectClass: 'aspect-[1.25/1]',
     link: '/register',
     action: 'Start an application',
   },
@@ -33,8 +41,9 @@ const enrollmentPathways = [
     title: 'Payment & assessment',
     description:
       'Follow your payment plan and enrollment status through the appropriate review steps.',
-    image: landingImage('feature-4.jpg'),
-    imageAlt: 'Student checking an academic document',
+    image: apsoLaptopEnrollment,
+    imageAlt: 'Laptop displaying the APSO online enrollment portal',
+    imageAspectClass: 'aspect-[1.46/1]',
     link: '/login/student',
     action: 'View your account',
   },
@@ -65,17 +74,23 @@ const portalFeatures = [
 
 const campusGallery = [
   {
-    image: landingImage('feature-1.jpg'),
+    image: apsoStudentHero,
+    imageAlt: 'APSO student smiling with a laptop',
+    imageAspectClass: 'aspect-[1.14/1]',
     title: 'A welcoming first step',
     description: 'Get started with a clear application path.',
   },
   {
-    image: landingImage('band.jpg'),
+    image: apsoStudentsStudyingTogether,
+    imageAlt: 'APSO students learning together in a classroom',
+    imageAspectClass: 'aspect-[1.75/1]',
     title: 'Learning together',
     description: 'Keep your focus on the people and learning that matter.',
   },
   {
-    image: landingImage('feature-3.jpg'),
+    image: apsoLibraryResearch,
+    imageAlt: 'APSO student scanning a book in the library',
+    imageAspectClass: 'aspect-[1.15/1]',
     title: 'A week that works for you',
     description: 'Compare schedules and make an informed choice.',
   },
@@ -173,9 +188,10 @@ export default function Landing({ openLogin = false }) {
           <header className="relative z-10">
             <div className="mx-auto flex max-w-7xl items-center justify-between gap-5 px-6 py-5 lg:px-10">
               <a href="#home" className="flex items-center gap-3" aria-label="APSO University home">
-                <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-soft-gold text-xl font-black text-navy-primary shadow-sm">
-                  A
-                </span>
+                <APSOUniversityLogo
+                  surface="dark"
+                  className="h-14 w-14 rounded-2xl bg-card-surface/10 p-1 shadow-sm"
+                />
                 <span className="leading-tight">
                   <span className="block text-lg font-bold tracking-wide text-card-surface">
                     APSO University
@@ -254,8 +270,8 @@ export default function Landing({ openLogin = false }) {
               <div className="absolute -right-2 bottom-16 h-20 w-20 rotate-12 rounded-[28px] border-2 border-card-surface/30 sm:-right-1 sm:h-28 sm:w-28" />
               <div className="relative rotate-1 overflow-hidden rounded-[32px] border-[7px] border-card-surface bg-warm-beige shadow-2xl">
                 <img
-                  src={landingImage('hero-1.jpg')}
-                  alt=""
+                  src={apsoStudentHero}
+                  alt="Smiling APSO student working on a laptop"
                   className="aspect-[1.12/1] w-full object-cover"
                 />
                 <div className="absolute inset-x-0 bottom-0 bg-linear-to-t from-navy-deep/85 to-transparent px-6 pb-6 pt-16 text-card-surface">
@@ -330,10 +346,18 @@ export default function Landing({ openLogin = false }) {
 
             <div className="relative mx-auto h-[360px] w-full max-w-[460px]">
               <div className="absolute left-2 top-3 h-[285px] w-[72%] -rotate-6 overflow-hidden rounded-[28px] border-[7px] border-card-surface shadow-xl">
-                <img src={landingImage('band.jpg')} alt="" className="h-full w-full object-cover" />
+                <img
+                  src={apsoLibraryResearch}
+                  alt="APSO student scanning a book in the library"
+                  className="h-full w-full object-cover"
+                />
               </div>
               <div className="absolute bottom-1 right-2 h-[245px] w-[60%] rotate-6 overflow-hidden rounded-[28px] border-[7px] border-card-surface shadow-xl">
-                <img src={landingImage('hero-3.jpg')} alt="" className="h-full w-full object-cover" />
+                <img
+                  src={apsoStudentDocuments}
+                  alt="APSO applicant holding enrollment documents"
+                  className="h-full w-full object-cover"
+                />
               </div>
               <span className="absolute right-8 top-2 h-14 w-14 rounded-full border-[5px] border-soft-gold/70" />
               <span className="absolute bottom-8 left-4 h-10 w-10 rotate-12 rounded-xl bg-warm-beige" />
@@ -384,7 +408,7 @@ export default function Landing({ openLogin = false }) {
                     <img
                       src={pathway.image}
                       alt={pathway.imageAlt}
-                      className="aspect-[1.55/1] w-full object-cover"
+                      className={`${pathway.imageAspectClass} w-full object-cover`}
                     />
                     <span className="absolute left-4 top-4 flex h-11 w-11 items-center justify-center rounded-full bg-soft-gold font-black text-navy-primary shadow-md">
                       {pathway.number}
@@ -426,10 +450,18 @@ export default function Landing({ openLogin = false }) {
               </p>
               <div className="mt-9 grid grid-cols-2 gap-4">
                 <div className="rotate-[-2deg] overflow-hidden rounded-[24px] border-[5px] border-card-surface shadow-lg">
-                  <img src={landingImage('feature-1.jpg')} alt="" className="aspect-[0.95/1] w-full object-cover" />
+                  <img
+                    src={apsoMobileEnrollment}
+                    alt="APSO enrollment portal displayed on a phone"
+                    className="aspect-[1.03/1] w-full object-cover"
+                  />
                 </div>
                 <div className="mt-8 rotate-[3deg] overflow-hidden rounded-[24px] border-[5px] border-card-surface shadow-lg">
-                  <img src={landingImage('feature-3.jpg')} alt="" className="aspect-[0.95/1] w-full object-cover" />
+                  <img
+                    src={apsoLaptopEnrollment}
+                    alt="Laptop displaying the APSO online enrollment portal"
+                    className="aspect-[1.46/1] w-full object-cover"
+                  />
                 </div>
               </div>
             </div>
@@ -475,13 +507,20 @@ export default function Landing({ openLogin = false }) {
             </div>
 
             <div className="mt-12 grid gap-6 md:grid-cols-3">
+              <div className="overflow-hidden rounded-[28px] border-[6px] border-card-surface shadow-lg md:col-span-3">
+                <img
+                  src={apsoClassroomPanorama}
+                  alt="Wide view of students learning together in an APSO classroom"
+                  className="aspect-[6.86/1] min-h-28 w-full object-cover object-center"
+                />
+              </div>
               {campusGallery.map((card) => (
                 <article key={card.title} className="group relative pb-5">
                   <div className="overflow-hidden rounded-[28px] border-[6px] border-card-surface shadow-lg">
                     <img
                       src={card.image}
-                      alt=""
-                      className="aspect-[1.18/1] w-full object-cover transition duration-500 group-hover:scale-105"
+                      alt={card.imageAlt}
+                      className={`${card.imageAspectClass} w-full object-cover transition duration-500 group-hover:scale-105`}
                     />
                   </div>
                   <div className="relative mx-4 -mt-7 rounded-full border border-border-subtle bg-card-surface px-5 py-4 text-center shadow-md">
@@ -538,9 +577,10 @@ export default function Landing({ openLogin = false }) {
             <div className="grid gap-10 border-b border-card-surface/20 pb-10 sm:grid-cols-2 lg:grid-cols-4">
               <div>
                 <a href="#home" className="inline-flex items-center gap-3" aria-label="APSO University home">
-                  <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-soft-gold text-lg font-black text-navy-primary">
-                    A
-                  </span>
+                  <APSOUniversityLogo
+                    surface="dark"
+                    className="h-12 w-12 rounded-2xl bg-card-surface/10 p-1"
+                  />
                   <span className="font-bold">APSO University</span>
                 </a>
                 <p className="mt-4 max-w-xs text-sm leading-6 text-card-surface/70">

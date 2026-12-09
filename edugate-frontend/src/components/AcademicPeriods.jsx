@@ -261,7 +261,7 @@ export default function AcademicPeriods() {
 
   return (
     <div>
-      <div className="mt-8 flex items-start justify-between gap-4">
+      <div className="flex items-start justify-between gap-4">
         <div>
           <h2 className="text-xl font-semibold">Academic periods</h2>
           <p className="mt-1 text-sm text-muted">

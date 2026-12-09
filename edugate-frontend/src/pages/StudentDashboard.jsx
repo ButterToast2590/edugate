@@ -2,8 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { reload, sendEmailVerification, verifyBeforeUpdateEmail } from 'firebase/auth'
 import { apiFetch } from '../api'
-import { formatStatusLabel } from '../utils/displayLabels'
+import { formatInstructorName, formatStatusLabel } from '../utils/displayLabels'
 import { auth } from '../firebase'
+import APSOUniversityLogo from '../components/APSOUniversityLogo'
 import ConfirmDialog from '../components/ConfirmDialog'
 import FreshmanPhaseOne from '../components/FreshmanPhaseOne'
 import SignOutButton from '../components/SignOutButton'
@@ -564,7 +565,7 @@ export default function StudentDashboard() {
               : offering?.scheduleSlots || [],
             schedule: enrollment.schedule || offering?.schedule || '',
             room: enrollment.room || offering?.room || '',
-            instructor: enrollment.instructor || offering?.instructor || '',
+            instructor: formatInstructorName(offering?.instructor, enrollment.instructor),
           }
         })
         .sort((a, b) => String(a.subjectCode || '').localeCompare(String(b.subjectCode || ''))),
@@ -1004,24 +1005,28 @@ export default function StudentDashboard() {
       <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
         <div className="rounded-[28px] border border-white/85 bg-white/75 p-5 shadow-[0_10px_34px_rgba(15,23,42,0.06)] ring-1 ring-slate-900/5 backdrop-blur-2xl sm:p-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <h1 className="text-xl font-semibold tracking-tight text-slate-900">
-                {[profile.firstName, profile.middleName, profile.lastName].filter(Boolean).join(' ')}
-              </h1>
-              <p className="mt-0.5 text-sm text-slate-600">
-                {profile.programCode} • Year {profile.yearLevel} •{' '}
-                {classificationPending ? 'Classification pending' : formatStatusLabel(profile.studentType)} ({formatStatusLabel(profile.admitType || profile.applicantType)})
-              </p>
-              <p className="mt-1.5 text-xs text-slate-500">
-                Enrollment No. <span className="font-mono font-semibold text-slate-800">{profile.enrollmentNumber || 'Pending'}</span> • Deadline{' '}
-                <span className="font-medium text-slate-800">{formatDeadlinePH(profile.enrollmentDeadline)}</span>
-              </p>
-              {profile.followUpDeadlines?.FORM_137 && (
-                <p className="mt-1 text-xs text-amber-800">
-                  Form 137 To Follow deadline:{' '}
-                  <span className="font-semibold">{formatDeadlinePH(profile.followUpDeadlines.FORM_137)}</span>
+            <div className="flex min-w-0 items-start gap-3">
+              <APSOUniversityLogo className="h-12 w-12" />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">APSO University · Student Portal</p>
+                <h1 className="text-xl font-semibold tracking-tight text-slate-900">
+                  {[profile.firstName, profile.middleName, profile.lastName].filter(Boolean).join(' ')}
+                </h1>
+                <p className="mt-0.5 text-sm text-slate-600">
+                  {profile.programCode} • Year {profile.yearLevel} •{' '}
+                  {classificationPending ? 'Classification pending' : formatStatusLabel(profile.studentType)} ({formatStatusLabel(profile.admitType || profile.applicantType)})
                 </p>
-              )}
+                <p className="mt-1.5 text-xs text-slate-500">
+                  Enrollment No. <span className="font-mono font-semibold text-slate-800">{profile.enrollmentNumber || 'Pending'}</span> • Deadline{' '}
+                  <span className="font-medium text-slate-800">{formatDeadlinePH(profile.enrollmentDeadline)}</span>
+                </p>
+                {profile.followUpDeadlines?.FORM_137 && (
+                  <p className="mt-1 text-xs text-amber-800">
+                    Form 137 To Follow deadline:{' '}
+                    <span className="font-semibold">{formatDeadlinePH(profile.followUpDeadlines.FORM_137)}</span>
+                  </p>
+                )}
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-2">

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 // Shows a temporary password once. Closing it any way except the "I have copied it"
 // button asks first, because the password cannot be shown again.
@@ -24,7 +25,7 @@ export default function PasswordDialog({ name, email, password, onDone }) {
     }
   }
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
       onClick={() => setWarning((w) => !w)}
@@ -115,6 +116,7 @@ export default function PasswordDialog({ name, email, password, onDone }) {
           </>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   )
 }

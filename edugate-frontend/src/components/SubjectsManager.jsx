@@ -386,9 +386,9 @@ export default function SubjectsManager() {
     <div>
       <div className="mt-8 flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-xl font-semibold">Subjects</h2>
+          <h2 className="text-xl font-semibold">Subject catalog</h2>
           <p className="mt-1 text-sm text-muted">
-            The subject catalog. Which subjects belong to which course is set in the curriculum.
+            Manage subject details and prerequisites. Course placement is set in Curriculum &amp; checklists.
           </p>
         </div>
         <button
@@ -519,6 +519,7 @@ export default function SubjectsManager() {
         <Drawer
           wide
           title={drawer.editing ? 'Edit subject' : 'Add subject'}
+          description="Add subject details to the catalog. Course placement is managed separately in Curriculum & checklists."
           dirty={dirty}
           busy={busy}
           onClose={closeDrawer}

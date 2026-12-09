@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { formatAuditSummary, formatStatusLabel } from './displayLabels.js'
+import {
+  formatAuditSummary,
+  formatInstructorName,
+  formatStatusLabel,
+} from './displayLabels.js'
 
 test('formats known workflow statuses as clear user-facing labels', () => {
   assert.equal(formatStatusLabel('PENDING_FACULTY_CHECK'), 'Awaiting School Personnel review')
@@ -19,4 +23,10 @@ test('removes internal record identifiers from audit summaries', () => {
     'Updated offering.'
   )
   assert.equal(formatAuditSummary('', ''), 'Change recorded.')
+})
+
+test('prefers the current instructor name and suppresses stale email snapshots', () => {
+  assert.equal(formatInstructorName('Anton Reyes', 'old@example.edu'), 'Anton Reyes')
+  assert.equal(formatInstructorName('', 'old@example.edu'), '')
+  assert.equal(formatInstructorName('', 'Visiting Lecturer'), 'Visiting Lecturer')
 })

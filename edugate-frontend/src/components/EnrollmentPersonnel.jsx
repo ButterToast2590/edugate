@@ -301,8 +301,8 @@ export default function EnrollmentPersonnel() {
 
   return (
     <div>
-      <div className="mt-8">
-        <h2 className="text-xl font-semibold">Enrollment personnel</h2>
+      <div>
+        <h2 className="text-xl font-semibold">Enrollment duty</h2>
         <p className="mt-1 text-sm text-muted">
           Assign School Personnel to handle enrollment during a selected academic period.
         </p>

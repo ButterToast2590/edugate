@@ -296,7 +296,7 @@ export default function TuitionFeesManager() {
 
   return (
     <div>
-      <div className="mt-8 flex flex-wrap items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold text-ink">Tuition &amp; Fees</h2>
           <p className="mt-1 text-sm text-muted">

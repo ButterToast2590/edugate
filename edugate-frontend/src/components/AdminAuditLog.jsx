@@ -119,7 +119,7 @@ export default function AdminAuditLog() {
   const currentCursor = cursorHistory[cursorHistory.length - 1] || null
 
   return (
-    <section className="mt-6">
+    <section>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 className="text-xl font-semibold text-ink">Admin Audit Log</h2>

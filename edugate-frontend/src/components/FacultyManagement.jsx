@@ -340,7 +340,7 @@ export default function FacultyManagement() {
 
   return (
     <div>
-      <div className="mt-8 flex flex-wrap items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold">School Personnel management</h2>
           <p className="mt-1 text-sm text-muted">
@@ -471,6 +471,11 @@ export default function FacultyManagement() {
       {drawer && (
         <Drawer
           title={drawer.editing ? 'Edit School Personnel' : 'Add School Personnel'}
+          description={
+            drawer.editing
+              ? 'Update this School Personnel account and its contact details.'
+              : 'Create a School Personnel account. The temporary password is shown once after saving.'
+          }
           dirty={dirty}
           busy={busy}
           onClose={closeDrawer}

@@ -92,6 +92,10 @@ function studentTypeFromVerifiedCredits(creditedUnits) {
   return Number(creditedUnits) > 0 ? 'IRREGULAR' : 'REGULAR'
 }
 
+function isSubjectActiveForEnrollment(subject) {
+  return String(subject?.status || '').toUpperCase() !== 'INACTIVE'
+}
+
 module.exports = {
   MAX_STUDENT_LOAD_UNITS,
   isCurriculumItemThroughTerm,
@@ -103,4 +107,5 @@ module.exports = {
   isPriorChecklistComplete,
   hasPendingPriorGradeReviews,
   studentTypeFromVerifiedCredits,
+  isSubjectActiveForEnrollment,
 }

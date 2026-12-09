@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { apiFetch } from '../api'
 import ConfirmDialog from '../components/ConfirmDialog'
+import APSOUniversityLogo from '../components/APSOUniversityLogo'
 import SignOutButton from '../components/SignOutButton'
 import { useToast } from '../components/toastContext'
 import {
@@ -27,18 +28,58 @@ const SHIFT_BADGE = {
   NO_APPOINTMENT: { text: 'No slot booked yet', cls: 'bg-surface text-muted' },
 }
 
+const QUEUE_STATUS_BADGE = {
+  PENDING_CLASS_REVIEW: { text: 'Class review', cls: 'bg-amber-100 text-amber-900' },
+  PENDING_DOCUMENT_REVIEW: { text: 'Documents pending', cls: 'bg-amber-100 text-amber-900' },
+  PENDING_CLASSIFICATION: { text: 'Classification pending', cls: 'bg-pale-oat text-navy-primary' },
+  APPOINTMENT_BOOKED: { text: 'Appointment booked', cls: 'bg-blue-100 text-navy-primary' },
+  APPOINTMENT_CANCELLED: { text: 'Appointment cancelled', cls: 'bg-red-100 text-red-800' },
+  REVIEW_COMPLETE: { text: 'Review complete', cls: 'bg-emerald-100 text-emerald-900' },
+}
+
+const REVIEW_TABS = [
+  { id: 'class-load', label: 'Class load review' },
+  { id: 'checklist', label: 'Prior-term checklist' },
+  { id: 'documents', label: 'Documents & appointment' },
+]
+
 function formatDateTimePH(iso) {
   if (!iso) return '—'
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
-  return d.toLocaleString('en-PH', {
+  return `${d.toLocaleString('en-PH', {
     timeZone: 'Asia/Manila',
     month: 'short',
     day: 'numeric',
     year: 'numeric',
     hour: 'numeric',
     minute: '2-digit',
+  })} PHT`
+}
+
+function formatDatePH(dateValue) {
+  if (!dateValue) return '—'
+  const parsedDate = new Date(`${String(dateValue).slice(0, 10)}T12:00:00+08:00`)
+  if (Number.isNaN(parsedDate.getTime())) return '—'
+  return parsedDate.toLocaleDateString('en-PH', {
+    timeZone: 'Asia/Manila',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
   })
+}
+
+function getApplicantClassification(appointment) {
+  if (appointment?.classificationStatus !== 'ASSIGNED') return 'Classification pending'
+  return formatStatusLabel(appointment.studentType)
+}
+
+function getReviewStatusClass(status) {
+  if (['APPROVED', 'VERIFIED', 'RECEIVED'].includes(status)) {
+    return 'bg-emerald-100 text-emerald-900'
+  }
+  if (['REJECTED', 'CANCELLED'].includes(status)) return 'bg-red-100 text-red-800'
+  return 'bg-amber-100 text-amber-900'
 }
 
 export default function FacultyDashboard() {
@@ -47,6 +88,10 @@ export default function FacultyDashboard() {
   const [codeInput, setCodeInput] = useState('')
   const [searching, setSearching] = useState(false)
   const [lookupError, setLookupError] = useState('')
+  const [applicantQueue, setApplicantQueue] = useState([])
+  const [queueLoading, setQueueLoading] = useState(true)
+  const [queueError, setQueueError] = useState('')
+  const [activeReviewTab, setActiveReviewTab] = useState('class-load')
 
   const [record, setRecord] = useState(null) // { requiredDocs, shiftStatus, appointment }
   const [checkedDocs, setCheckedDocs] = useState(new Set())
@@ -67,6 +112,7 @@ export default function FacultyDashboard() {
 
   const docsList = record?.requiredDocs?.length ? record.requiredDocs : DEFAULT_DOCS
   const appt = record?.appointment || null
+  const activeLookupCode = appt?.enrollmentNumber || appt?.queueNumber || ''
   const savedDocumentStatuses = appt?.documentStatuses || {}
   const initialReceivedDocs =
     Object.keys(savedDocumentStatuses).length > 0
@@ -88,6 +134,37 @@ export default function FacultyDashboard() {
       followUpDeadline !== String(appt?.followUpDeadlines?.FORM_137 || '').slice(0, 10) ||
       Boolean(loadReviewNotes.trim()) ||
       (!appt?.isNewApplicant && creditedUnits !== String(appt?.academicCreditedUnits ?? '')))
+
+  const updateApplicantQueue = useCallback((response) => {
+    setQueueLoading(false)
+    if (response.error) {
+      setApplicantQueue([])
+      setQueueError(response.error)
+      return
+    }
+    setApplicantQueue(Array.isArray(response.applicants) ? response.applicants : [])
+  }, [])
+
+  const loadApplicantQueue = useCallback(async () => {
+    const response = await apiFetch('/api/faculty-appointments/review-queue')
+    updateApplicantQueue(response)
+  }, [updateApplicantQueue])
+
+  useEffect(() => {
+    let isCurrent = true
+    apiFetch('/api/faculty-appointments/review-queue').then((response) => {
+      if (isCurrent) updateApplicantQueue(response)
+    })
+    return () => {
+      isCurrent = false
+    }
+  }, [updateApplicantQueue])
+
+  function retryApplicantQueue() {
+    setQueueLoading(true)
+    setQueueError('')
+    loadApplicantQueue()
+  }
 
   function hydrateAuditForm(data) {
     setRecord(data)
@@ -132,23 +209,16 @@ export default function FacultyDashboard() {
     setCheckedDocs(new Set())
     setLoadReviewNotes('')
     setNotes('')
+    setActiveReviewTab('class-load')
   }
 
-  async function runLookup(e) {
-    e?.preventDefault()
+  async function loadApplicantByCode(lookupCode) {
     if (searching || saving) return
     setLookupError('')
 
-    const trimmed = codeInput.trim()
-    const lookupErrorMessage = getStudentLookupCodeError(trimmed)
-    if (lookupErrorMessage) {
-      setLookupError(lookupErrorMessage)
-      return
-    }
-
     setSearching(true)
     const res = await apiFetch(
-      '/api/faculty-appointments/freshman-appointments/lookup?q=' + encodeURIComponent(trimmed)
+      '/api/faculty-appointments/freshman-appointments/lookup?q=' + encodeURIComponent(lookupCode)
     )
     setSearching(false)
 
@@ -159,6 +229,35 @@ export default function FacultyDashboard() {
     }
 
     hydrateAuditForm(res)
+    setActiveReviewTab(res.enrollments?.length ? 'class-load' : 'documents')
+  }
+
+  function requestApplicantLookup(rawLookupCode) {
+    const lookupCode = String(rawLookupCode || '').trim()
+    const lookupErrorMessage = getStudentLookupCodeError(lookupCode)
+    if (lookupErrorMessage) {
+      setLookupError(lookupErrorMessage)
+      return
+    }
+
+    setCodeInput(lookupCode)
+    setLookupError('')
+    if (
+      dirty &&
+      appt &&
+      lookupCode !== appt.enrollmentNumber &&
+      lookupCode !== appt.queueNumber
+    ) {
+      setConfirmAction({ type: 'lookup', lookupCode })
+      return
+    }
+    loadApplicantByCode(lookupCode)
+  }
+
+  function runLookup(event) {
+    event?.preventDefault()
+    if (searching || saving) return
+    requestApplicantLookup(codeInput)
   }
 
   function toggleDoc(docId) {
@@ -266,6 +365,7 @@ export default function FacultyDashboard() {
     )
     setNewDeadline('')
     setFollowUpDeadline(String(res.followUpDeadlines?.FORM_137 || '').slice(0, 10))
+    loadApplicantQueue()
     toast.success(
       res.documentSubmissionStatus === 'RECEIVED'
         ? 'Core document receipt and School Personnel review saved.'
@@ -308,6 +408,7 @@ export default function FacultyDashboard() {
         : prev
     )
     setFormError('')
+    loadApplicantQueue()
     toast.success(`Assigned ${formatStatusLabel(res.studentType)} based on ${res.creditedUnits} credited units.`)
   }
 
@@ -367,6 +468,7 @@ export default function FacultyDashboard() {
     )
     setCreditedUnits(String(verifiedCreditedUnits))
     setGradeReviewError('')
+    loadApplicantQueue()
     toast.success(gradeDecision === 'VERIFIED' ? 'Checklist grade verified.' : 'Checklist grade rejected.')
   }
 
@@ -399,6 +501,7 @@ export default function FacultyDashboard() {
     )
     setLoadReviewNotes('')
     setFormError('')
+    loadApplicantQueue()
     toast.success(`Class request ${reviewDecision.toLowerCase()}.`)
   }
 
@@ -423,126 +526,298 @@ export default function FacultyDashboard() {
       : 'Name unavailable'
 
   return (
-    <div className="mx-auto max-w-4xl px-4 py-6 sm:px-6 sm:py-8">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted">APSO University</p>
-          <h1 className="text-2xl font-bold text-ink sm:text-3xl">Applicant Document & Enrollment Review</h1>
-        </div>
-        <SignOutButton
-          disabled={saving}
-          warning={dirty ? 'Unsaved Phase 2 document changes will be discarded.' : ''}
-        />
-      </div>
-
-      <form
-        onSubmit={runLookup}
-        noValidate
-        className="mt-6 rounded-card border border-line bg-white p-4 sm:p-6"
-      >
-        <label htmlFor="student-code-input" className="block text-sm font-semibold text-ink">
-          Student enrollment number or appointment queue code
-        </label>
-        <p className="mt-1 text-xs text-muted sm:text-sm">
-          Find a new applicant by their enrollment number or appointment queue code.
-        </p>
-
-        <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-          <input
-            id="student-code-input"
-            type="text"
-            minLength={1}
-            maxLength={128}
-            required
-            value={codeInput}
-            disabled={searching || saving}
-            onChange={(e) => setCodeInput(e.target.value)}
-            placeholder="e.g. ENR-2026-0001 or Q-20261202-AM-001"
-            className="w-full flex-1 rounded-xl bg-surface px-4 py-2.5 text-sm font-medium text-ink outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60"
-          />
-          <button
-            type="submit"
-            disabled={searching || saving}
-            className="w-full rounded-full bg-ios-blue px-5 py-2.5 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50 sm:w-auto"
-          >
-            {searching ? 'Looking up...' : 'Get student data'}
-          </button>
-          {appt && (
-            <button
-              type="button"
-              disabled={searching || saving}
-              onClick={handleClearClick}
-              className="w-full rounded-full border border-line px-4 py-2.5 text-sm font-medium text-ink hover:bg-surface disabled:opacity-50 sm:w-auto"
-            >
-              Clear
-            </button>
-          )}
+    <div className="min-h-screen bg-page-surface lg:flex">
+      <aside className="flex w-full flex-col border-b border-border-subtle bg-card-surface lg:sticky lg:top-0 lg:h-screen lg:w-[330px] lg:shrink-0 lg:border-b-0 lg:border-r">
+        <div className="flex items-center gap-3 px-5 py-5">
+          <APSOUniversityLogo className="h-11 w-11" />
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-text-secondary">
+              APSO University
+            </p>
+            <h1 className="mt-1 text-lg font-bold leading-tight text-navy-primary">
+              Applicant review
+            </h1>
+          </div>
         </div>
 
-        {lookupError && (
-          <p role="alert" className="mt-3 rounded-xl bg-red-50 px-3.5 py-2.5 text-sm text-red-700">
-            {lookupError}
+        <form onSubmit={runLookup} noValidate className="px-4 pb-4">
+          <label htmlFor="student-code-input" className="block text-sm font-semibold text-navy-primary">
+            Quick applicant lookup
+          </label>
+          <p className="mt-1 text-xs leading-5 text-text-secondary">
+            Search with an enrollment number or appointment queue code.
           </p>
-        )}
-      </form>
+          <div className="mt-3 flex flex-col gap-2">
+            <input
+              id="student-code-input"
+              type="text"
+              minLength={1}
+              maxLength={128}
+              required
+              value={codeInput}
+              disabled={searching || saving}
+              onChange={(event) => setCodeInput(event.target.value)}
+              placeholder="ENR-2026-0001 or Q-20261209-AM-001"
+              className="w-full rounded-xl border border-border-subtle bg-page-surface px-3.5 py-2.5 text-sm text-navy-primary outline-none placeholder:text-text-secondary focus:border-soft-gold focus:ring-2 focus:ring-soft-gold/40 disabled:opacity-60"
+            />
+            <button
+              type="submit"
+              disabled={searching || saving}
+              className="w-full rounded-full bg-soft-gold px-4 py-2.5 text-sm font-semibold text-navy-primary hover:brightness-95 disabled:opacity-50"
+            >
+              {searching ? 'Looking up applicant…' : 'Find applicant'}
+            </button>
+          </div>
 
-      {/* Student Registration Info, Document Receipt, and School Personnel Load Review */}
+          {lookupError && (
+            <p role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              {lookupError}
+            </p>
+          )}
+        </form>
+
+        <div className="flex max-h-80 flex-1 flex-col overflow-y-auto border-t border-border-subtle px-3 py-4 lg:max-h-none">
+          <div className="mb-3 flex items-center justify-between px-1">
+            <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-text-secondary">
+              Applicant queue
+            </h2>
+            <span className="rounded-full bg-pale-oat px-2.5 py-1 text-xs font-semibold text-navy-primary">
+              {applicantQueue.length}
+            </span>
+          </div>
+
+          {queueLoading && (
+            <p role="status" className="rounded-xl bg-page-surface px-3 py-3 text-sm text-text-secondary">
+              Loading applicant queue…
+            </p>
+          )}
+          {queueError && (
+            <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+              <p>{queueError}</p>
+              <button
+                type="button"
+                onClick={retryApplicantQueue}
+                className="mt-2 font-semibold underline"
+              >
+                Try again
+              </button>
+            </div>
+          )}
+          {!queueLoading && !queueError && applicantQueue.length === 0 && (
+            <p className="rounded-xl bg-page-surface px-3 py-3 text-sm leading-5 text-text-secondary">
+              No applicants are currently in the review queue. You can still look up a student above.
+            </p>
+          )}
+
+          <div className="space-y-2">
+            {applicantQueue.map((applicant) => {
+              const applicantQueueBadge =
+                QUEUE_STATUS_BADGE[applicant.queueStatus] || {
+                  text: formatStatusLabel(applicant.queueStatus),
+                  cls: 'bg-page-surface text-text-secondary',
+                }
+              const isSelected = activeLookupCode === applicant.lookupCode
+              return (
+                <button
+                  key={applicant.lookupCode}
+                  type="button"
+                  disabled={searching || saving}
+                  onClick={() => requestApplicantLookup(applicant.lookupCode)}
+                  aria-current={isSelected ? 'true' : undefined}
+                  className={`w-full rounded-2xl border p-3 text-left transition ${
+                    isSelected
+                      ? 'border-soft-gold bg-pale-oat shadow-sm'
+                      : 'border-border-subtle bg-card-surface hover:border-soft-gold/70 hover:bg-page-surface'
+                  } disabled:cursor-wait disabled:opacity-60`}
+                >
+                  <span className="flex items-start justify-between gap-2">
+                    <span className="min-w-0 truncate text-sm font-semibold text-navy-primary">
+                      {applicant.studentName}
+                    </span>
+                    <span className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-semibold ${applicantQueueBadge.cls}`}>
+                      {applicantQueueBadge.text}
+                    </span>
+                  </span>
+                  <span className="mt-2 block truncate text-xs text-text-secondary">
+                    {applicant.programCode || applicant.programName || 'Program unassigned'}
+                    {' · Year '}
+                    {applicant.yearLevel || '—'}
+                  </span>
+                  <span className="mt-1 block truncate text-xs text-text-secondary">
+                    {getApplicantClassification(applicant)}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <div className="border-t border-border-subtle px-4 py-4">
+          <SignOutButton
+            className="flex justify-center"
+            disabled={saving || searching}
+            warning={dirty ? 'Unsaved review changes will be discarded.' : ''}
+          />
+        </div>
+      </aside>
+
+      <main className="min-w-0 flex-1 px-4 py-6 sm:px-7 sm:py-8 lg:h-screen lg:overflow-y-auto">
+        <div className="mx-auto max-w-7xl">
+          <header className="mb-6 flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-text-secondary">
+                School Personnel workspace
+              </p>
+              <h2 className="mt-1 text-2xl font-bold text-navy-primary sm:text-3xl">
+                Enrollment review
+              </h2>
+              <p className="mt-2 max-w-2xl text-sm leading-6 text-text-secondary">
+                Review applicant documents, prior-term credits, and submitted class loads.
+              </p>
+            </div>
+            {appt && (
+              <button
+                type="button"
+                disabled={searching || saving}
+                onClick={handleClearClick}
+                className="rounded-full border border-border-subtle bg-card-surface px-4 py-2 text-sm font-semibold text-navy-primary hover:bg-pale-oat disabled:opacity-50"
+              >
+                Clear applicant
+              </button>
+            )}
+          </header>
+
       {appt && (
         <div className="mt-6 space-y-6">
-          <section className="rounded-card border border-line bg-white p-4 sm:p-6">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-wide text-muted">
-                  Enrollment # {appt.enrollmentNumber || '—'}
-                  {appt.queueNumber ? ` · Queue ${appt.queueNumber}` : ''}
+          <section className="rounded-[28px] border border-border-subtle bg-card-surface p-5 shadow-sm sm:p-7">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="min-w-0">
+                <div className="flex flex-wrap gap-2">
+                  {appt.enrollmentNumber && (
+                    <span className="rounded-full bg-page-surface px-3 py-1 text-xs font-semibold text-navy-primary">
+                      Enrollment {appt.enrollmentNumber}
+                    </span>
+                  )}
+                  {appt.queueNumber && (
+                    <span className="rounded-full bg-pale-oat px-3 py-1 text-xs font-semibold text-navy-primary">
+                      Queue {appt.queueNumber}
+                    </span>
+                  )}
+                </div>
+                <h3 className="mt-3 text-2xl font-bold text-navy-primary sm:text-3xl">
+                  {studentDisplayName}
+                </h3>
+                <p className="mt-2 text-sm text-text-secondary">
+                  {appt.programName || appt.programCode || 'Program unassigned'}
+                  {' · '}
+                  {formatStatusLabel(appt.admitType || appt.applicantType)}
+                  {' · '}
+                  {getApplicantClassification(appt)}
+                  {' · Year '}
+                  {appt.yearLevel || '—'}
                 </p>
-                <h2 className="mt-0.5 text-xl font-bold text-ink">{studentDisplayName}</h2>
-                <p className="text-sm text-muted">
-                  {appt.programCode ? `${appt.programCode} · ` : ''}
-                  {formatStatusLabel(appt.admitType || appt.applicantType)} ·{' '}
-                  {appt.classificationStatus === 'ASSIGNED' ? formatStatusLabel(appt.studentType) : 'Classification pending'} · Year {appt.yearLevel}
+                <p className="mt-1 text-sm text-text-secondary">
+                  {appt.personalEmail || appt.email || 'Email unavailable'}
+                  {' · '}
+                  {appt.contactNumber || 'Contact number not provided'}
                 </p>
               </div>
-              <span className={`rounded-full px-3 py-1 text-xs font-semibold ${badge.cls}`}>
+              <span className={`rounded-full px-3 py-1.5 text-xs font-semibold ${badge.cls}`}>
                 {badge.text}
               </span>
             </div>
-
-            <dl className="mt-4 grid gap-3 border-t border-line pt-4 text-sm sm:grid-cols-2">
-              <div>
-                <dt className="text-xs text-muted">Personal email & contact</dt>
-                <dd className="mt-0.5 font-medium text-ink">
-                  {appt.personalEmail || appt.email || '—'}
-                  {appt.contactNumber ? ` · ${appt.contactNumber}` : ''}
-                </dd>
+            <div className="mt-5 grid gap-3 border-t border-border-subtle pt-4 sm:grid-cols-2">
+              <div className="rounded-2xl bg-page-surface px-4 py-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-text-secondary">
+                  Requirements deadline
+                </p>
+                <p className="mt-1 text-sm font-semibold text-navy-primary">
+                  {formatDateTimePH(appt.enrollmentDeadline)}
+                </p>
               </div>
-              <div>
-                <dt className="text-xs text-muted">Requirements deadline</dt>
-                <dd className="mt-0.5 font-medium text-ink">{formatDateTimePH(appt.enrollmentDeadline)}</dd>
+              <div className="rounded-2xl bg-page-surface px-4 py-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-text-secondary">
+                  Appointment slot
+                </p>
+                <p className="mt-1 text-sm font-semibold text-navy-primary">
+                  {appt.date
+                    ? `${formatDatePH(appt.date)} · ${appt.windowLabel || 'Time not assigned'} (PHT)`
+                    : 'No appointment scheduled'}
+                </p>
               </div>
-              <div>
-                <dt className="text-xs text-muted">Appointment window (PHT)</dt>
-                <dd className="mt-0.5 font-medium text-ink">
-                  {appt.date || appt.windowLabel ? `${appt.date || '—'} · ${appt.windowLabel || appt.windowId || '—'}` : 'Not requested'}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs text-muted">Document-submission status</dt>
-                <dd className="mt-0.5 font-medium text-ink">
-                  {formatStatusLabel(appt.documentSubmissionStatus || 'NOT_REQUESTED')}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs text-muted">Form 137 follow-up deadline</dt>
-                <dd className="mt-0.5 font-medium text-ink">
-                  {formatDateTimePH(appt.followUpDeadlines?.FORM_137)}
-                </dd>
-              </div>
-            </dl>
+            </div>
           </section>
 
+          <nav
+            aria-label="Applicant review sections"
+            className="flex gap-2 overflow-x-auto rounded-full border border-border-subtle bg-card-surface p-1.5"
+          >
+            {REVIEW_TABS.map((reviewTab) => {
+              const tabCount =
+                reviewTab.id === 'class-load'
+                  ? record.enrollments?.length || 0
+                  : reviewTab.id === 'checklist'
+                    ? record.checklistGrades?.length || 0
+                    : null
+              return (
+                <button
+                  key={reviewTab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeReviewTab === reviewTab.id}
+                  onClick={() => setActiveReviewTab(reviewTab.id)}
+                  className={`shrink-0 rounded-full px-4 py-2.5 text-xs font-semibold transition sm:text-sm ${
+                    activeReviewTab === reviewTab.id
+                      ? 'bg-soft-gold text-navy-primary shadow-sm'
+                      : 'text-text-secondary hover:bg-page-surface hover:text-navy-primary'
+                  }`}
+                >
+                  {reviewTab.label}
+                  {tabCount !== null && (
+                    <span className="ml-2 rounded-full bg-white/70 px-2 py-0.5 text-[10px]">
+                      {tabCount}
+                    </span>
+                  )}
+                </button>
+              )
+            })}
+          </nav>
+
+          {activeReviewTab === 'checklist' && (
+            <div role="tabpanel" className="space-y-5">
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className="rounded-2xl border border-border-subtle bg-card-surface p-4">
+              <p className="text-xs font-medium text-text-secondary">Verified passing credits</p>
+              <p className="mt-2 text-2xl font-bold text-navy-primary">
+                {record.verifiedCreditedUnits ?? 0}
+                <span className="ml-1 text-sm font-medium">units</span>
+              </p>
+            </div>
+            <div className="rounded-2xl border border-border-subtle bg-card-surface p-4">
+              <p className="text-xs font-medium text-text-secondary">Applicant classification</p>
+              <p className="mt-2 text-lg font-bold text-navy-primary">
+                {getApplicantClassification(appt)}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-border-subtle bg-card-surface p-4">
+              <p className="text-xs font-medium text-text-secondary">Checklist status</p>
+              <p className="mt-2 text-lg font-bold text-navy-primary">
+                {record.checklistComplete ? 'Complete' : 'In progress'}
+              </p>
+            </div>
+          </div>
+
+          {!record.checklistGrades?.length && !appt.isNewApplicant && (
+            <section className="rounded-[24px] border border-border-subtle bg-card-surface p-6">
+              <h3 className="font-semibold text-navy-primary">No prior-term checklist to review</h3>
+              <p className="mt-2 text-sm leading-6 text-text-secondary">
+                This applicant has not submitted prior-term grades for review.
+              </p>
+            </section>
+          )}
+
           {(record.checklistGrades?.length > 0 || appt.isNewApplicant) && (
-            <section className="rounded-card border border-line bg-white p-4 sm:p-6">
+            <section className="rounded-[24px] border border-border-subtle bg-card-surface p-4 sm:p-6">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <h3 className="text-lg font-semibold text-ink">Prior-term grade checklist</h3>
@@ -697,12 +972,24 @@ export default function FacultyDashboard() {
             </section>
           )}
 
-          {record.enrollments?.length > 0 && (
-            <section className="rounded-card border border-line bg-white p-4 sm:p-6">
-              <h3 className="text-lg font-semibold text-ink">Class load review</h3>
-              <p className="mt-1 text-xs text-muted sm:text-sm">
+          </div>
+          )}
+
+          {activeReviewTab === 'class-load' && (
+            <section role="tabpanel" className="rounded-[24px] border border-border-subtle bg-card-surface p-4 sm:p-6">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-semibold text-navy-primary">Class load review</h3>
+                  <p className="mt-1 text-sm text-text-secondary">
                 Approve a class request only after the applicant&apos;s core documents and academic classification are complete.
-              </p>
+                  </p>
+                </div>
+                <span className="rounded-full bg-pale-oat px-3 py-1 text-xs font-semibold text-navy-primary">
+                  {(record.enrollments || []).filter((enrollment) => enrollment.status === 'PENDING_FACULTY_CHECK').length} awaiting review
+                </span>
+              </div>
+              {record.enrollments?.length > 0 ? (
+                <>
               {record.enrollments.some((enrollment) => enrollment.status === 'PENDING_FACULTY_CHECK') && (
                 <label className="mt-4 flex flex-col gap-1.5 text-sm font-medium text-ink">
                   Review note (optional)
@@ -739,7 +1026,11 @@ export default function FacultyDashboard() {
                           {enrollment.schedule || 'To be announced'}
                           <div className="text-xs text-muted">{enrollment.room || 'Room TBA'}</div>
                         </td>
-                        <td className="p-3">{formatStatusLabel(enrollment.status)}</td>
+                        <td className="p-3">
+                          <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${getReviewStatusClass(enrollment.status)}`}>
+                            {formatStatusLabel(enrollment.status)}
+                          </span>
+                        </td>
                         <td className="p-3">
                           {enrollment.status === 'PENDING_FACULTY_CHECK' ? (
                             <div className="flex flex-wrap gap-2">
@@ -769,8 +1060,52 @@ export default function FacultyDashboard() {
                   </tbody>
                 </table>
               </div>
+                </>
+              ) : (
+                <div className="mt-5 rounded-2xl border border-dashed border-border-subtle bg-page-surface p-6 text-center">
+                  <h4 className="font-semibold text-navy-primary">No class requests yet</h4>
+                  <p className="mt-2 text-sm text-text-secondary">
+                    Submitted class loads will appear here when they are ready for School Personnel review.
+                  </p>
+                </div>
+              )}
             </section>
           )}
+
+          {activeReviewTab === 'documents' && (
+            <div role="tabpanel" className="space-y-5">
+              <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                <div className="rounded-2xl border border-border-subtle bg-card-surface p-4">
+                  <p className="text-xs font-medium text-text-secondary">Email & contact</p>
+                  <p className="mt-2 break-words text-sm font-semibold text-navy-primary">
+                    {appt.personalEmail || appt.email || 'Email unavailable'}
+                  </p>
+                  <p className="mt-1 text-sm text-text-secondary">{appt.contactNumber || 'Contact number not provided'}</p>
+                </div>
+                <div className="rounded-2xl border border-border-subtle bg-card-surface p-4">
+                  <p className="text-xs font-medium text-text-secondary">Requirements deadline</p>
+                  <p className="mt-2 text-sm font-semibold text-navy-primary">
+                    {formatDateTimePH(appt.enrollmentDeadline)}
+                  </p>
+                </div>
+                <div className="rounded-2xl border border-border-subtle bg-card-surface p-4">
+                  <p className="text-xs font-medium text-text-secondary">Appointment window (PHT)</p>
+                  <p className="mt-2 text-sm font-semibold text-navy-primary">
+                    {appt.date
+                      ? `${formatDatePH(appt.date)} · ${appt.windowLabel || 'Time not assigned'}`
+                      : 'No appointment scheduled'}
+                  </p>
+                </div>
+                <div className="rounded-2xl border border-border-subtle bg-card-surface p-4">
+                  <p className="text-xs font-medium text-text-secondary">Form 137 follow-up deadline</p>
+                  <p className="mt-2 text-sm font-semibold text-navy-primary">
+                    {formatDateTimePH(appt.followUpDeadlines?.FORM_137)}
+                  </p>
+                </div>
+              </section>
+              <p className="rounded-2xl border border-soft-gold/60 bg-warm-beige px-4 py-3 text-sm leading-6 text-navy-primary">
+                Verify physical core documents in person. Form 137 may be recorded as To Follow / Pending Release when appropriate.
+              </p>
 
           {!appt.date || !['PENDING', 'BOOKED', 'RECEIVED'].includes(appt.status) ? (
             <p className="rounded-card border border-line bg-white p-4 text-sm text-muted sm:p-6">
@@ -885,8 +1220,23 @@ export default function FacultyDashboard() {
             </div>
           </form>
           )}
+            </div>
+          )}
         </div>
       )}
+      {!appt && (
+        <section className="rounded-[28px] border border-border-subtle bg-card-surface p-8 text-center shadow-sm sm:p-12">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-pale-oat text-2xl text-navy-primary">
+            ✓
+          </div>
+          <h3 className="mt-4 text-xl font-bold text-navy-primary">Choose an applicant to begin</h3>
+          <p className="mx-auto mt-2 max-w-lg text-sm leading-6 text-text-secondary">
+            Select a person from the queue or search by enrollment number or appointment code to open their review dossier.
+          </p>
+        </section>
+      )}
+        </div>
+      </main>
 
       {confirmAction?.type === 'save' && (
         <ConfirmDialog
@@ -949,6 +1299,21 @@ export default function FacultyDashboard() {
           onConfirm={() => {
             setConfirmAction(null)
             resetLookupView()
+          }}
+          onCancel={() => setConfirmAction(null)}
+        />
+      )}
+
+      {confirmAction?.type === 'lookup' && (
+        <ConfirmDialog
+          title="Open a different applicant?"
+          message="Your unsaved review changes will be discarded when you switch applicants."
+          confirmLabel="Continue"
+          danger
+          onConfirm={() => {
+            const lookupCode = confirmAction.lookupCode
+            setConfirmAction(null)
+            loadApplicantByCode(lookupCode)
           }}
           onCancel={() => setConfirmAction(null)}
         />

@@ -234,7 +234,7 @@ export default function CashierManagement() {
 
   return (
     <div>
-      <div className="mt-8 flex flex-wrap items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold">Cashier management</h2>
           <p className="mt-1 text-sm text-muted">
@@ -329,6 +329,7 @@ export default function CashierManagement() {
       {drawer && (
         <Drawer
           title="Add Cashier"
+          description="Create a Cashier account. The temporary password is shown once after saving."
           dirty={dirty}
           busy={busy}
           onClose={closeDrawer}

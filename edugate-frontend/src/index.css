@@ -207,6 +207,65 @@ button {
   animation: drawer-in 0.2s ease-out;
 }
 
+.drawer-panel input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="file"]):not([type="color"]),
+.drawer-panel select,
+.drawer-panel textarea {
+  border: 1px solid #9A8D78;
+  background-color: var(--color-card-surface);
+  color: var(--color-navy-primary);
+}
+
+.drawer-panel input::placeholder,
+.drawer-panel textarea::placeholder {
+  color: var(--color-text-secondary);
+  opacity: 1;
+}
+
+.drawer-panel input:not([aria-invalid="true"]):focus,
+.drawer-panel select:not([aria-invalid="true"]):focus,
+.drawer-panel textarea:not([aria-invalid="true"]):focus {
+  border-color: var(--color-soft-gold);
+  box-shadow: 0 0 0 3px rgb(198 167 94 / 0.25);
+}
+
+.drawer-panel input[aria-invalid="true"],
+.drawer-panel select[aria-invalid="true"],
+.drawer-panel textarea[aria-invalid="true"] {
+  border-color: #DC2626;
+}
+
+.drawer-panel input[aria-invalid="true"]:focus,
+.drawer-panel select[aria-invalid="true"]:focus,
+.drawer-panel textarea[aria-invalid="true"]:focus {
+  box-shadow: 0 0 0 3px rgb(220 38 38 / 0.18);
+}
+
+@keyframes toast-slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(calc(-100% - 1rem));
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.toast-slide-in {
+  animation: toast-slide-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes toast-slide-out {
+  to {
+    opacity: 0;
+    transform: translateX(calc(-100% - 1rem));
+  }
+}
+
+.toast-slide-out {
+  animation: toast-slide-out 180ms ease-in both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   button,
   .rounded-card,
@@ -217,7 +276,9 @@ button {
   }
 
   .drawer-in,
-  .dialog-pop {
+  .dialog-pop,
+  .toast-slide-in,
+  .toast-slide-out {
     animation: none;
   }
 }

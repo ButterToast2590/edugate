@@ -3,6 +3,11 @@ const { getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
 const { isYearOver } = require('../lib/dates')
 const { recordAuditLog } = require('../lib/auditLog')
+const { createOfferingInstructorNameResolver } = require('../lib/offeringInstructor')
+const {
+  hasEnrollmentSnapshotChanges,
+  assertEnrollmentSnapshotUnchanged,
+} = require('../lib/offeringSnapshot')
 const {
   subjectRecordMap,
   findSubjectRecordByCode,
@@ -223,14 +228,18 @@ router.get('/', requireRole('admin', 'faculty', 'cashier', 'student'), async (re
     const db = getFirestore()
     const periodKey = squash(req.query.periodKey)
 
-    const [offSnap, subjSnap] = await Promise.all([
+    const [offSnap, subjSnap, facultySnap] = await Promise.all([
       periodKey
         ? db.collection('offerings').where('periodKey', '==', periodKey).get()
         : db.collection('offerings').get(),
       db.collection('subjects').get(),
+      db.collection('users').where('role', '==', 'faculty').get(),
     ])
 
     const subjectMap = subjectRecordMap(subjSnap)
+    const resolveInstructorName = createOfferingInstructorNameResolver(
+      facultySnap.docs.map((document) => ({ id: document.id, ...document.data() }))
+    )
     const unitLookupIssues = []
     const list = offSnap.docs.map((d) => {
       const o = d.data()
@@ -261,7 +270,7 @@ router.get('/', requireRole('admin', 'faculty', 'cashier', 'student'), async (re
         section: sectionCode,
         batchCode: sectionCode,
         sectionCode,
-        instructor: o.instructor || '',
+        instructor: resolveInstructorName(o),
         instructorUid: o.instructorUid || '',
         schedule: o.schedule || '',
         room: o.room || '',
@@ -378,10 +387,13 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
       if (!snap.exists) throw new HttpError(404, 'Offering not found')
 
       const current = snap.data()
+      const currentScheduleSlots = readScheduleSlots(current.scheduleSlots || [], {
+        required: true,
+      })
       const scheduleSlots = readScheduleSlots(
         payload.scheduleSlots !== undefined
           ? payload.scheduleSlots
-          : current.scheduleSlots || [],
+          : currentScheduleSlots,
         { required: true }
       )
       const instructorPayload = {
@@ -408,7 +420,54 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
         )
       }
 
+      const section = payload.section ?? normalizeOfferingBatchCode(current)
+      const currentOfferingSnapshot = {
+        ...current,
+        section: normalizeOfferingBatchCode(current),
+        scheduleSlots: currentScheduleSlots,
+      }
+      const nextOfferingSnapshot = {
+        ...current,
+        section,
+        batchCode: section,
+        sectionCode: section,
+        scheduleSlots,
+        schedule:
+          payload.scheduleSlots !== undefined
+            ? formatScheduleSummary(scheduleSlots)
+            : payload.schedule ?? current.schedule ?? '',
+        room:
+          payload.scheduleSlots !== undefined
+            ? formatRoomSummary(scheduleSlots)
+            : payload.room ?? current.room ?? '',
+      }
+      if (
+        payload.scheduleSlots === undefined &&
+        currentScheduleSlots.length > 0 &&
+        (payload.schedule !== undefined || payload.room !== undefined)
+      ) {
+        throw new HttpError(
+          400,
+          'Update meeting times and rooms through the schedule slots.',
+          'scheduleSlots'
+        )
+      }
+      if (hasEnrollmentSnapshotChanges(currentOfferingSnapshot, nextOfferingSnapshot)) {
+        const enrollmentHistorySnapshot = await t.get(
+          db.collection('enrollments').where('offeringId', '==', id).limit(1)
+        )
+        const hasEnrollmentHistory = enrolled > 0 || !enrollmentHistorySnapshot.empty
+        assertEnrollmentSnapshotUnchanged(
+          currentOfferingSnapshot,
+          nextOfferingSnapshot,
+          hasEnrollmentHistory
+        )
+      }
+
       await assertRoomsExist(t, db, scheduleSlots)
+      if (payload.room !== undefined && payload.scheduleSlots === undefined && payload.room) {
+        await assertRoomsExist(t, db, [{ room: payload.room }])
+      }
       if (payload.section !== undefined && payload.section !== current.section) {
         const periodOfferings = await t.get(
           db.collection('offerings').where('periodKey', '==', current.periodKey)
@@ -429,6 +488,7 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
       }
       if (
         payload.scheduleSlots !== undefined ||
+        payload.section !== undefined ||
         payload.instructor !== undefined ||
         payload.instructorUid !== undefined
       ) {
@@ -441,6 +501,7 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
           {
             ...current,
             ...payload,
+            ...nextOfferingSnapshot,
             ...selectedInstructor,
             scheduleSlots,
             id,
@@ -456,7 +517,6 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
         ...selectedInstructor,
         updatedAt: new Date(),
       }
-      const section = payload.section ?? normalizeOfferingBatchCode(current)
       if (section) {
         update.section = section
         update.batchCode = section

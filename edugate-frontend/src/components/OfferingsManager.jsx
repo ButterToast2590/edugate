@@ -53,7 +53,7 @@ const emptyForm = {
 }
 
 function facultyDisplayName(facultyMember) {
-  return [facultyMember.firstName, facultyMember.lastName].filter(Boolean).join(' ') || facultyMember.email
+  return [facultyMember.firstName, facultyMember.lastName].filter(Boolean).join(' ') || 'Name unavailable'
 }
 
 function normalizedName(value) {
@@ -103,6 +103,9 @@ export default function OfferingsManager() {
   const [fieldErrors, setFieldErrors] = useState({})
   const [scheduleSlotsEdited, setScheduleSlotsEdited] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState(null)
+  const offeringDetailsLocked = Boolean(
+    drawer?.editing && Number(drawer.editing.enrolledCount || 0) > 0
+  )
 
   function setSelectedPeriodKey(periodKey) {
     setSelectedPeriodKeyState(periodKey)
@@ -685,7 +688,7 @@ export default function OfferingsManager() {
 
   return (
     <div>
-      <div className="mt-8 flex flex-wrap items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold">Subject offerings</h2>
           <p className="mt-1 text-sm text-muted">
@@ -975,13 +978,18 @@ export default function OfferingsManager() {
                     onChange={set('section')}
                     minLength={1}
                     maxLength={20}
-                    disabled={busy}
+                    disabled={busy || offeringDetailsLocked}
                     aria-invalid={Boolean(fieldErrors.section)}
                     aria-describedby={fieldErrors.section ? 'offering-section-error' : undefined}
                     required
                   />
                   {fieldError('section')}
                 </label>
+                {offeringDetailsLocked && (
+                  <p role="status" className="rounded-lg bg-surface px-3 py-2 text-xs text-muted">
+                    This offering has enrolled students. Its section, meeting times, and rooms are locked to preserve their saved enrollment details.
+                  </p>
+                )}
                 <label className={label}>
                   Max slots
                   <input
@@ -1048,7 +1056,7 @@ export default function OfferingsManager() {
                 <button
                   type="button"
                   onClick={addScheduleSlot}
-                  disabled={busy}
+                  disabled={busy || offeringDetailsLocked}
                   className={link}
                 >
                   Add slot
@@ -1085,7 +1093,7 @@ export default function OfferingsManager() {
                         onChange={(event) =>
                           updateScheduleSlot(slotIndex, 'day', event.target.value)
                         }
-                        disabled={busy}
+                        disabled={busy || offeringDetailsLocked}
                         aria-invalid={scheduleFieldsInvalid}
                         required
                       >
@@ -1103,7 +1111,7 @@ export default function OfferingsManager() {
                         onChange={(event) =>
                           updateScheduleSlot(slotIndex, 'room', event.target.value)
                         }
-                        disabled={busy}
+                        disabled={busy || offeringDetailsLocked}
                         aria-invalid={roomIsInvalid}
                         aria-required="true"
                         aria-describedby={roomIsInvalid ? 'offering-scheduleSlots-error' : undefined}
@@ -1127,7 +1135,7 @@ export default function OfferingsManager() {
                         onChange={(event) =>
                           updateScheduleSlot(slotIndex, 'startTime', event.target.value)
                         }
-                        disabled={busy}
+                        disabled={busy || offeringDetailsLocked}
                         aria-invalid={scheduleFieldsInvalid}
                         required
                       />
@@ -1143,7 +1151,7 @@ export default function OfferingsManager() {
                         onChange={(event) =>
                           updateScheduleSlot(slotIndex, 'endTime', event.target.value)
                         }
-                        disabled={busy}
+                        disabled={busy || offeringDetailsLocked}
                         aria-invalid={scheduleFieldsInvalid}
                         required
                       />
@@ -1151,7 +1159,7 @@ export default function OfferingsManager() {
                     <button
                       type="button"
                       onClick={() => removeScheduleSlot(slotIndex)}
-                      disabled={busy}
+                      disabled={busy || offeringDetailsLocked}
                       className="justify-self-start text-sm text-red-600 hover:underline disabled:opacity-50 sm:col-span-2"
                     >
                       Remove slot

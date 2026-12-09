@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { apiFetch } from '../api'
 import { formatStatusLabel } from '../utils/displayLabels'
+import APSOUniversityLogo from '../components/APSOUniversityLogo'
 import ConfirmDialog from '../components/ConfirmDialog'
 import SignOutButton from '../components/SignOutButton'
 import {
@@ -118,9 +119,12 @@ export default function CashierDashboard() {
     <main className="playful-page-background min-h-screen px-4 py-8 text-ink sm:px-6">
       <div className="mx-auto max-w-5xl">
         <header className="mb-6 flex flex-wrap items-center justify-between gap-3 print:hidden">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted">APSO University</p>
-            <h1 className="text-2xl font-bold">Cashier Portal</h1>
+          <div className="flex items-center gap-3">
+            <APSOUniversityLogo className="h-12 w-12" />
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted">APSO University</p>
+              <h1 className="text-2xl font-bold">Cashier Portal</h1>
+            </div>
           </div>
           <SignOutButton
             disabled={processing}

@@ -54,3 +54,11 @@ export function formatAuditSummary(summary, targetId) {
 
   return redactedSummary || 'Change recorded.'
 }
+
+export function formatInstructorName(currentOfferingName, storedEnrollmentName) {
+  const currentName = String(currentOfferingName || '').trim()
+  if (currentName) return currentName
+
+  const storedName = String(storedEnrollmentName || '').trim()
+  return storedName.includes('@') ? '' : storedName
+}

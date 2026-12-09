@@ -43,6 +43,36 @@ test('protects prerequisites required by active or curriculum/offering-used subj
   )
 })
 
+test('keeps a 1Y2S prerequisite available to the 2Y1S curriculum chain when its catalog status is inactive', () => {
+  const subjects = new Map([
+    ['BIO102', { status: 'INACTIVE', prerequisites: [] }],
+    ['BIO201', { status: 'ACTIVE', prerequisites: [{ code: 'BIO102', minGrade: 3 }] }],
+  ])
+  const curricula = [
+    {
+      courseCode: 'BSBIO',
+      items: [
+        { subjectCode: 'BIO102', year: 1, semester: 2 },
+        { subjectCode: 'BIO201', year: 2, semester: 1 },
+      ],
+    },
+  ]
+  const curriculumAndOfferingReferences = new Set(['BIO102', 'BIO201'])
+
+  assert.deepEqual(
+    getPrerequisiteDependents('BIO102', subjects, curriculumAndOfferingReferences),
+    ['BIO201']
+  )
+  assert.equal(
+    findCurriculumPrerequisiteViolation(
+      'BIO201',
+      subjects.get('BIO201').prerequisites,
+      curricula
+    ),
+    null
+  )
+})
+
 test('detects changed prerequisite lists regardless of ordering', () => {
   const current = [
     { code: 'IT101', minGrade: 3 },
