@@ -56,6 +56,7 @@ function buildFacultyReviewQueue({ appointments, pendingEnrollmentCounts, studen
   const studentUids = new Set([
     ...appointmentByStudentUid.keys(),
     ...pendingEnrollmentCounts.keys(),
+    ...studentByUid.keys(),
   ])
 
   return [...studentUids]
@@ -68,10 +69,17 @@ function buildFacultyReviewQueue({ appointments, pendingEnrollmentCounts, studen
       const queueNumber = String(
         appointment?.queueNumber || student.freshmanQueueNumber || ''
       ).trim()
+      const pendingClassRequestCount = pendingEnrollmentCounts.get(uid) || 0
+      const hasReviewContext =
+        Boolean(appointment) ||
+        pendingClassRequestCount > 0 ||
+        isNewApplicant(student) ||
+        Boolean(enrollmentNumber || queueNumber)
+      if (!hasReviewContext) return []
+
       const lookupCode = enrollmentNumber || queueNumber
       if (!lookupCode) return []
 
-      const pendingClassRequestCount = pendingEnrollmentCounts.get(uid) || 0
       const queueStatus = queueStatusFor({
         appointment,
         pendingClassRequestCount,

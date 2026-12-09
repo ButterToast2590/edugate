@@ -26,6 +26,23 @@ test('a searched enrollment, queue, or handoff-resolved code pins its applicant 
   assert.deepEqual(result.applicants.slice(1), applicants.slice(0, 2))
 })
 
+test('a pinned lookup remains visible at the top even when it does not match the active filter', () => {
+  const applicants = [
+    createApplicant(1, 'REVIEW_COMPLETE'),
+    createApplicant(2, 'PENDING_CLASS_REVIEW'),
+  ]
+
+  const result = filterAndPaginateApplicantQueue(applicants, {
+    statusFilter: 'PENDING',
+    pinnedLookupCodes: ['ENR-0001'],
+  })
+
+  assert.deepEqual(
+    result.applicants.map((applicant) => applicant.lookupCode),
+    ['ENR-0001', 'ENR-0002']
+  )
+})
+
 test('All, Pending, and Done filters include the expected queue statuses', () => {
   const applicants = [
     createApplicant(1, 'PENDING_CLASS_REVIEW'),

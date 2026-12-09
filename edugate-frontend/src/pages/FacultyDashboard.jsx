@@ -242,6 +242,8 @@ export default function FacultyDashboard() {
 
   function resetLookupView() {
     setCodeInput('')
+    setPinnedLookupCodes([])
+    setQueuePage(1)
     setLookupError('')
     setRecord(null)
     setFormError('')
@@ -273,7 +275,6 @@ export default function FacultyDashboard() {
       return
     }
 
-    setQueueStatusFilter('ALL')
     setQueuePage(1)
     setPinnedLookupCodes([
       lookupCode,
@@ -645,9 +646,10 @@ export default function FacultyDashboard() {
               value={codeInput}
               disabled={searching || saving}
               onChange={(event) => {
-                setCodeInput(event.target.value)
+                const nextLookupCode = event.target.value
+                setCodeInput(nextLookupCode)
                 setQueuePage(1)
-                setPinnedLookupCodes([])
+                if (!nextLookupCode.trim()) setPinnedLookupCodes([])
               }}
               placeholder="Enrollment, queue, or handoff code"
               className="w-full rounded-xl border border-border-subtle bg-page-surface px-3.5 py-2.5 text-sm text-navy-primary outline-none placeholder:text-text-secondary focus:border-soft-gold focus:ring-2 focus:ring-soft-gold/40 disabled:opacity-60"
@@ -659,6 +661,21 @@ export default function FacultyDashboard() {
             >
               {searching ? 'Looking up applicant…' : 'Find applicant'}
             </button>
+            {(codeInput || pinnedLookupCodes.length > 0) && (
+              <button
+                type="button"
+                disabled={searching || saving}
+                onClick={() => {
+                  setCodeInput('')
+                  setPinnedLookupCodes([])
+                  setQueuePage(1)
+                  setLookupError('')
+                }}
+                className="w-full rounded-full border border-border-subtle bg-card-surface px-4 py-2 text-sm font-semibold text-navy-primary hover:border-soft-gold disabled:opacity-50"
+              >
+                Clear lookup
+              </button>
+            )}
           </div>
 
           {lookupError && (
@@ -728,6 +745,7 @@ export default function FacultyDashboard() {
                   cls: 'bg-page-surface text-text-secondary',
                 }
               const isSelected = activeLookupCode === applicant.lookupCode
+              const isPinned = isApplicantQueueItemPinned(applicant, pinnedLookupCodes)
               return (
                 <button
                   key={applicant.lookupCode}
@@ -738,10 +756,10 @@ export default function FacultyDashboard() {
                   type="button"
                   disabled={searching || saving}
                   onClick={() => requestApplicantLookup(applicant.lookupCode)}
-                  aria-current={isSelected ? 'true' : undefined}
+                  aria-current={isSelected || isPinned ? 'true' : undefined}
                   className={`w-full rounded-2xl border p-3 text-left transition ${
-                    isSelected
-                      ? 'border-soft-gold bg-pale-oat shadow-sm'
+                    isSelected || isPinned
+                      ? 'border-soft-gold bg-pale-oat shadow-md ring-2 ring-soft-gold/40'
                       : 'border-border-subtle bg-card-surface hover:border-soft-gold/70 hover:bg-page-surface'
                   } disabled:cursor-wait disabled:opacity-60`}
                 >
@@ -749,8 +767,15 @@ export default function FacultyDashboard() {
                     <span className="min-w-0 truncate text-sm font-semibold text-navy-primary">
                       {applicant.studentName}
                     </span>
-                    <span className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-semibold ${applicantQueueBadge.cls}`}>
-                      {applicantQueueBadge.text}
+                    <span className="flex shrink-0 items-center gap-1">
+                      {isPinned && (
+                        <span className="rounded-full bg-soft-gold px-2 py-1 text-[10px] font-semibold text-navy-primary">
+                          Lookup match
+                        </span>
+                      )}
+                      <span className={`rounded-full px-2 py-1 text-[10px] font-semibold ${applicantQueueBadge.cls}`}>
+                        {applicantQueueBadge.text}
+                      </span>
                     </span>
                   </span>
                   <span className="mt-2 block truncate text-xs text-text-secondary">

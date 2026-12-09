@@ -91,11 +91,12 @@ function buildSlotISO(dateStr, hour) {
 
 router.get('/review-queue', requireRole('faculty', 'admin'), async (_req, res) => {
   try {
-    const [appointmentsSnapshot, pendingEnrollmentsSnapshot] = await Promise.all([
+    const [appointmentsSnapshot, pendingEnrollmentsSnapshot, studentsSnapshot] = await Promise.all([
       db.collection('freshmanAppointments').get(),
       db.collection('enrollments')
         .where('status', '==', 'PENDING_FACULTY_CHECK')
         .get(),
+      db.collection('users').where('role', '==', 'student').get(),
     ])
     const appointments = appointmentsSnapshot.docs.map((document) => {
       const data = document.data()
@@ -112,16 +113,10 @@ router.get('/review-queue', requireRole('faculty', 'admin'), async (_req, res) =
       }
     }
 
-    const studentUids = [...new Set([
-      ...appointments.map(({ uid }) => uid),
-      ...pendingEnrollmentCounts.keys(),
-    ])]
-    const studentSnapshots = await Promise.all(
-      studentUids.map((uid) => db.collection('users').doc(uid).get())
-    )
-    const students = studentSnapshots
-      .filter((snapshot) => snapshot.exists)
-      .map((snapshot) => ({ uid: snapshot.id, data: snapshot.data() }))
+    const students = studentsSnapshot.docs.map((document) => ({
+      uid: document.id,
+      data: document.data(),
+    }))
 
     return res.json({
       applicants: buildFacultyReviewQueue({

@@ -60,3 +60,50 @@ test('omits records without a human-readable lookup code or student role', () =>
 
   assert.deepEqual(queueItems, [])
 })
+
+test('includes earlier-date student applicants alongside current appointments', () => {
+  const queueItems = buildFacultyReviewQueue({
+    appointments: [
+      {
+        uid: 'current-applicant',
+        data: {
+          queueNumber: 'Q-20261210-AM-001',
+          status: 'BOOKED',
+          date: '2026-12-10',
+          updatedAt: '2026-12-10T00:00:00.000Z',
+        },
+      },
+    ],
+    pendingEnrollmentCounts: new Map(),
+    students: [
+      {
+        uid: 'older-applicant',
+        data: {
+          role: 'student',
+          enrollmentNumber: 'ENR-2026-0018',
+          enrollmentType: 'NEW',
+          firstName: 'Earlier',
+          lastName: 'Applicant',
+          freshmanAppointmentDate: '2026-12-04',
+          updatedAt: '2026-12-04T00:00:00.000Z',
+        },
+      },
+      {
+        uid: 'current-applicant',
+        data: {
+          role: 'student',
+          enrollmentNumber: 'ENR-2026-0019',
+          enrollmentType: 'NEW',
+          documentSubmissionStatus: 'RECEIVED',
+          classificationStatus: 'ASSIGNED',
+        },
+      },
+    ],
+  })
+
+  assert.equal(queueItems.length, 2)
+  assert.equal(queueItems[0].lookupCode, 'ENR-2026-0018')
+  assert.equal(queueItems[0].appointmentDate, '2026-12-04')
+  assert.equal(queueItems[1].lookupCode, 'ENR-2026-0019')
+  assert.equal(queueItems[1].appointmentDate, '2026-12-10')
+})

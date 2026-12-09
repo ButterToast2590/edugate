@@ -28,9 +28,12 @@ export function filterAndPaginateApplicantQueue(
   const isPinned = (applicant) =>
     [applicant.lookupCode, applicant.enrollmentNumber, applicant.queueNumber]
       .some((code) => pinnedCodes.has(String(code || '').trim().toUpperCase()))
-  const filteredApplicants = (Array.isArray(applicants) ? applicants : [])
-    .filter(matchingStatus)
-    .sort((left, right) => Number(isPinned(right)) - Number(isPinned(left)))
+  const allApplicants = Array.isArray(applicants) ? applicants : []
+  const pinnedApplicants = allApplicants.filter(isPinned)
+  const filteredApplicants = [...new Set([
+    ...pinnedApplicants,
+    ...allApplicants.filter(matchingStatus),
+  ])].sort((left, right) => Number(isPinned(right)) - Number(isPinned(left)))
   const pageCount = Math.max(1, Math.ceil(filteredApplicants.length / pageSize))
   const currentPage = Math.min(Math.max(1, Math.floor(Number(page) || 1)), pageCount)
   const startIndex = (currentPage - 1) * pageSize
