@@ -7,7 +7,7 @@ import shared from 'edugate-shared'
 import { normalizeStatus } from '../lib/status'
 
 const emptyForm = { code: '', name: '', years: '4' }
-const { cleanCode } = shared
+const { cleanCode, HttpError, readCourseCode, readCourseName, readYears } = shared
 
 export default function ProgramsManager() {
   const toast = useToast()
@@ -73,11 +73,36 @@ export default function ProgramsManager() {
     e.preventDefault()
     if (busy) return
     setFormError('')
+    setFieldErrors({})
+    let courseCode
+    let courseName
+    let years
+    try {
+      courseCode = readCourseCode(form.code)
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error
+      setFieldErrors({ code: error.message })
+      return
+    }
+    try {
+      courseName = readCourseName(form.name)
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error
+      setFieldErrors({ name: error.message })
+      return
+    }
+    try {
+      years = readYears(Number(form.years))
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error
+      setFieldErrors({ years: error.message })
+      return
+    }
     setBusy(true)
     const editing = drawer.editing
     const data = await apiFetch(editing ? '/api/programs/' + editing.code : '/api/programs', {
       method: editing ? 'PATCH' : 'POST',
-      body: JSON.stringify({ code: form.code, name: form.name, years: Number(form.years) }),
+      body: JSON.stringify({ code: courseCode, name: courseName, years }),
     })
     setBusy(false)
     if (data.error) {
@@ -253,7 +278,7 @@ export default function ProgramsManager() {
             </>
           )}
         >
-          <form id="program-form" onSubmit={handleSubmit} className="space-y-4">
+          <form id="program-form" noValidate onSubmit={handleSubmit} className="space-y-4">
             {formError && (
               <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
                 {formError}

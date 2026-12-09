@@ -201,7 +201,11 @@ export default function AcademicPeriods() {
     } else if (c.kind === 'close') {
       await setOverride(p, 'closed', 'Enrollment manually closed.')
     } else if (c.kind === 'delete') {
-      const ok = await run('/api/academic-periods/' + p.id, { method: 'DELETE' }, p.id + ' deleted.')
+      const ok = await run(
+        '/api/academic-periods/' + p.id,
+        { method: 'DELETE' },
+        periodLabel(p) + ' deleted.'
+      )
       if (ok && editing && editing.id === p.id) resetForm()
     }
   }
@@ -233,12 +237,12 @@ export default function AcademicPeriods() {
         }
       default:
         return {
-          title: 'Delete ' + c.period.id + '?',
+          title: 'Delete ' + periodLabel(c.period) + '?',
           message:
             'This permanently removes the period. Current periods cannot be deleted; set another period as current first. Remove any offerings and enrollment personnel assigned to it before deleting.',
           confirmLabel: 'Delete',
           danger: true,
-          requireText: c.period.id,
+          requireText: periodLabel(c.period),
         }
     }
   }

@@ -1,5 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { apiFetch } from '../api'
+import {
+  getAppointmentDateError,
+  getCampusOfficeStatus,
+  getTodayInCampusTimezone,
+  isAppointmentWindowEnded,
+  isValidCalendarDate,
+} from '../lib/appointmentSchedule'
 
 const DEFAULT_DOCS = [
   { id: 'PSA_BIRTH', label: 'PSA Birth Certificate', category: 'CORE', required: true },
@@ -32,15 +39,6 @@ const AUDIT_META = {
     summary:
       'School Personnel flagged missing or invalid requirements during Phase 2 check-in. Do not repeat the slot booking flow—coordinate directly with School Personnel or enrollment staff.',
   },
-}
-
-function todayManilaISO() {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Manila',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date())
 }
 
 function formatDuration(diffMs) {
@@ -77,7 +75,7 @@ function buildFallbackEndAt(appointment) {
 function getShiftTimerStatus(appointment, nowMs) {
   if (!appointment?.date) return { label: 'Status', text: '—', tone: 'text-slate-900' }
 
-  const todayManila = todayManilaISO()
+  const todayManila = getTodayInCampusTimezone()
   if (appointment.date > todayManila) {
     return {
       label: 'Shift status',
@@ -120,21 +118,33 @@ function getShiftTimerStatus(appointment, nowMs) {
   }
 }
 
-export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
-  const [selectedDate, setSelectedDate] = useState(todayManilaISO())
+export default function FreshmanPhaseOne({
+  profile,
+  showToast,
+  onBooked,
+  isEnrollmentOpen = false,
+  hasCurrentAcademicPeriod = false,
+}) {
+  const [selectedDate, setSelectedDate] = useState(getTodayInCampusTimezone())
+  const [maximumDate, setMaximumDate] = useState('')
   const [slots, setSlots] = useState([])
   const [selectedWindowId, setSelectedWindowId] = useState('AM_08_12')
+  const [dateAvailability, setDateAvailability] = useState(null)
+  const [availabilityError, setAvailabilityError] = useState('')
+  const [serverEnrollmentOpen, setServerEnrollmentOpen] = useState(null)
+  const [serverEnrollmentClosedReason, setServerEnrollmentClosedReason] = useState('')
   const [requiredDocs, setRequiredDocs] = useState(DEFAULT_DOCS)
   const [checkedDocs, setCheckedDocs] = useState([])
   const [toFollowDocIds, setToFollowDocIds] = useState([])
   const [holidayNote, setHolidayNote] = useState(
-    'Fixed schedule is 8:00 AM – 12:00 PM and 1:00 PM – 5:00 PM (PHT). Schedules may differ on holidays or campus closures.'
+    'Fixed appointment windows are 8:00 AM – 12:00 PM and 1:00 PM – 5:00 PM (PHT). Configured holidays and campus closures are unavailable.'
   )
   const [appointment, setAppointment] = useState(null)
   const [loadingSlots, setLoadingSlots] = useState(false)
   const [booking, setBooking] = useState(false)
   const [cancelling, setCancelling] = useState(false)
-  const [nowMs, setNowMs] = useState(0)
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const slotRequestVersion = useRef(0)
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 1000)
@@ -142,11 +152,42 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
   }, [])
 
   const fetchSlotData = useCallback(async (dateVal) => {
+    const requestVersion = ++slotRequestVersion.current
+    const dateError = getAppointmentDateError(dateVal)
     setLoadingSlots(true)
+    setAvailabilityError('')
+    setSlots([])
+    setDateAvailability({
+      date: dateVal,
+      isAvailable: false,
+      unavailableReason: dateError || 'Checking appointment availability...',
+    })
+    if (dateError) {
+      setAvailabilityError(dateError)
+      setLoadingSlots(false)
+      return
+    }
+
     try {
       const res = await apiFetch(`/api/students/me/appointment-slots?date=${encodeURIComponent(dateVal)}`)
       if (res.error) throw new Error(res.error)
+      if (requestVersion !== slotRequestVersion.current) return
+      if (
+        typeof res.enrollmentOpen !== 'boolean' ||
+        (res.enrollmentOpen && !isValidCalendarDate(res.maximumDate)) ||
+        !res.dateAvailability ||
+        typeof res.dateAvailability.isAvailable !== 'boolean' ||
+        !Array.isArray(res.slots) ||
+        res.slots.some((slot) => typeof slot.isAvailable !== 'boolean')
+      ) {
+        throw new Error('Appointment availability could not be confirmed. Refresh and try again.')
+      }
+
       setSlots(res.slots || [])
+      setMaximumDate(res.maximumDate || '')
+      setDateAvailability({ date: dateVal, ...res.dateAvailability })
+      setServerEnrollmentOpen(res.enrollmentOpen)
+      setServerEnrollmentClosedReason(res.enrollmentClosedReason || '')
       if (Array.isArray(res.requiredDocs) && res.requiredDocs.length > 0) {
         setRequiredDocs(res.requiredDocs)
       }
@@ -166,9 +207,18 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
         setSelectedWindowId(res.appointment.windowId)
       }
     } catch (err) {
-      showToast(err.message || 'Could not load fixed schedule slots', 'error')
+      if (requestVersion !== slotRequestVersion.current) return
+      const message = err.message || 'Could not load appointment availability.'
+      setSlots([])
+      setDateAvailability({
+        date: dateVal,
+        isAvailable: false,
+        unavailableReason: message,
+      })
+      setAvailabilityError(message)
+      showToast(message, 'error')
     } finally {
-      setLoadingSlots(false)
+      if (requestVersion === slotRequestVersion.current) setLoadingSlots(false)
     }
   }, [showToast])
 
@@ -219,11 +269,21 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
     return map
   }, [requiredDocs])
 
-  function toggleDoc(docId) {
+  function toggleCoreRequirements() {
     if (isPhase2Locked || booking || cancelling) return
-    setCheckedDocs((prev) =>
-      prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId]
-    )
+    const coreDocumentIds = requiredDocs
+      .filter((document) => document.category === 'CORE')
+      .map((document) => document.id)
+    if (coreDocumentIds.length === 0) return
+
+    setCheckedDocs((previousDocumentIds) => {
+      const allCoreDocumentsChecked = coreDocumentIds.every((documentId) =>
+        previousDocumentIds.includes(documentId)
+      )
+      return allCoreDocumentsChecked
+        ? previousDocumentIds.filter((documentId) => !coreDocumentIds.includes(documentId))
+        : [...new Set([...previousDocumentIds, ...coreDocumentIds])]
+    })
   }
 
   function toggleToFollow(docId) {
@@ -243,11 +303,79 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
   )
 
   const shiftTimer = useMemo(() => getShiftTimerStatus(appointment, nowMs), [appointment, nowMs])
+  const currentTime = useMemo(() => new Date(nowMs), [nowMs])
+  const todayInManila = useMemo(
+    () => getTodayInCampusTimezone(currentTime),
+    [currentTime]
+  )
+  const campusOfficeStatus = useMemo(
+    () => getCampusOfficeStatus(currentTime),
+    [currentTime]
+  )
+  const todayShiftsEnded =
+    selectedDate === todayInManila &&
+    isAppointmentWindowEnded(selectedDate, 'AM_08_12', currentTime) &&
+    isAppointmentWindowEnded(selectedDate, 'PM_01_05', currentTime)
+  const schedulingClosed = !isEnrollmentOpen || serverEnrollmentOpen === false
+  const schedulingClosedReason = !hasCurrentAcademicPeriod
+    ? 'No active academic period is configured. Appointment scheduling is unavailable.'
+    : serverEnrollmentClosedReason ||
+      'Enrollment is closed. Appointment scheduling is unavailable until enrollment opens.'
+  const canSchedule = !schedulingClosed
+  const selectedSlot = slots.find(
+    (slot) => slot.id === selectedWindowId && slot.date === selectedDate
+  )
+  const selectedSlotWindowEnded = isAppointmentWindowEnded(
+    selectedDate,
+    selectedWindowId,
+    currentTime
+  )
+  const canSelectSelectedSlot = Boolean(selectedSlot?.isAvailable) && !selectedSlotWindowEnded
+
+  function handleVisitDateChange(event) {
+    const nextDate = event.target.value
+    const dateError = getAppointmentDateError(nextDate, todayInManila, maximumDate)
+    if (dateError) {
+      setAvailabilityError(dateError)
+      return
+    }
+    setAvailabilityError('')
+    setSelectedDate(nextDate)
+  }
 
   async function handleBookPass(e) {
     e.preventDefault()
     if (isPhase2Locked) {
       showToast('Phase 2 audit is already recorded; repeat booking is locked.', 'info')
+      return
+    }
+    if (schedulingClosed) {
+      showToast(schedulingClosedReason, 'error')
+      return
+    }
+    const dateError = getAppointmentDateError(selectedDate, todayInManila, maximumDate)
+    if (dateError) {
+      setAvailabilityError(dateError)
+      showToast(dateError, 'error')
+      return
+    }
+    if (
+      dateAvailability?.date !== selectedDate ||
+      !dateAvailability.isAvailable
+    ) {
+      const message =
+        dateAvailability?.unavailableReason ||
+        'Date availability has not been confirmed. Choose another date or try again.'
+      showToast(message, 'error')
+      return
+    }
+    if (!canSelectSelectedSlot) {
+      const message =
+        (selectedSlotWindowEnded
+          ? `The ${selectedWindowId.startsWith('AM') ? 'morning' : 'afternoon'} appointment window has ended for today. Choose the next available open day.`
+          : selectedSlot?.unavailableReason) ||
+        'Choose an available appointment time window.'
+      showToast(message, 'error')
       return
     }
     if (!allDocsChecked) {
@@ -268,6 +396,7 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
       if (res.error) throw new Error(res.error)
       setAppointment(res.appointment)
       showToast(`Appointment requested. Queue code: ${res.appointment.queueNumber}`, 'success')
+      await fetchSlotData(selectedDate)
       if (onBooked) await onBooked()
     } catch (err) {
       showToast(err.message || 'Could not generate queue pass', 'error')
@@ -453,6 +582,11 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
 
       {!isPhase2Locked && (
         <form onSubmit={handleBookPass} className="grid gap-6 md:grid-cols-2">
+          {schedulingClosed && (
+            <div role="status" className="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 md:col-span-2">
+              <strong>Appointment scheduling is closed.</strong> {schedulingClosedReason}
+            </div>
+          )}
           <div className="rounded-[24px] border border-white/85 bg-white/75 p-5 shadow-[0_8px_28px_rgba(15,23,42,0.05)] backdrop-blur-2xl">
             <h3 className="text-sm font-semibold text-slate-900">1. Requirements to Be Submitted</h3>
             <p className="mt-1 text-xs text-slate-500">
@@ -460,28 +594,62 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
             </p>
 
             <div className="mt-4 space-y-2.5">
-              {requiredDocs.map((doc) => {
-                const isCore = doc.category === 'CORE'
-                const isChecked = isCore ? checkedDocs.includes(doc.id) : toFollowDocIds.includes(doc.id)
-                return (
-                  <label
-                    key={doc.id}
-                    className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-white/80 bg-white/60 p-3 text-xs text-slate-800 transition hover:bg-white/85"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={isChecked}
-                      disabled={booking || cancelling}
-                      onChange={() => (isCore ? toggleDoc(doc.id) : toggleToFollow(doc.id))}
-                      className="h-4 w-4 rounded accent-soft-gold"
-                    />
-                    <span className="flex-1">{doc.label}</span>
-                    <span className={`text-[10px] font-semibold ${isCore ? 'text-navy-primary' : 'text-amber-700'}`}>
-                      {isCore ? 'CORE REQUIREMENT' : isChecked ? 'TO FOLLOW / PENDING RELEASE' : 'SUBMIT WHEN AVAILABLE'}
+              <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-border-subtle bg-card-surface p-4 text-xs text-navy-primary transition hover:border-soft-gold">
+                <input
+                  type="checkbox"
+                  checked={allDocsChecked}
+                  disabled={booking || cancelling || !canSchedule}
+                  onChange={toggleCoreRequirements}
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded accent-soft-gold"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold">Core requirements</span>
+                    <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${
+                      allDocsChecked
+                        ? 'bg-emerald-100 text-emerald-900'
+                        : 'bg-warm-beige text-navy-primary'
+                    }`}>
+                      {allDocsChecked ? 'Available' : 'Pending'}
                     </span>
-                  </label>
-                )
-              })}
+                  </span>
+                  <span className="mt-1 block leading-5 text-text-secondary">
+                    {requiredDocs
+                      .filter((document) => document.category === 'CORE')
+                      .map((document) => document.label)
+                      .join(' and ')}
+                  </span>
+                </span>
+              </label>
+
+              <div role="note" className="rounded-2xl border border-soft-gold/60 bg-warm-beige px-4 py-3 text-xs leading-5 text-navy-primary">
+                <strong className="block">Important Reminder</strong>
+                Core requirements must be submitted in order to validate the registration.
+              </div>
+
+              {requiredDocs
+                .filter((document) => document.category !== 'CORE')
+                .map((document) => {
+                  const isToFollow = toFollowDocIds.includes(document.id)
+                  return (
+                    <label
+                      key={document.id}
+                      className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-white/80 bg-white/60 p-3 text-xs text-slate-800 transition hover:bg-white/85"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isToFollow}
+                        disabled={booking || cancelling || !canSchedule}
+                        onChange={() => toggleToFollow(document.id)}
+                        className="h-4 w-4 rounded accent-soft-gold"
+                      />
+                      <span className="flex-1">{document.label}</span>
+                      <span className="rounded-full bg-page-surface px-2.5 py-1 text-[10px] font-semibold text-text-secondary">
+                        {isToFollow ? 'Pending release' : 'Optional'}
+                      </span>
+                    </label>
+                  )
+                })}
             </div>
           </div>
 
@@ -495,25 +663,71 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
               <label className="block text-xs font-medium text-slate-700">Visit Date</label>
               <input
                 type="date"
-                min={todayManilaISO()}
+                min={todayInManila}
+                max={maximumDate || undefined}
                 value={selectedDate}
-                disabled={booking || cancelling}
-                onChange={(e) => setSelectedDate(e.target.value)}
+                disabled={booking || cancelling || !canSchedule}
+                onChange={handleVisitDateChange}
                 className="mt-1 w-full rounded-2xl border border-white/85 bg-white/80 px-3.5 py-2 text-xs text-slate-900 disabled:opacity-50"
               />
+              <p className="mt-1 text-[11px] leading-5 text-text-secondary">
+                Past dates are unavailable.
+                {maximumDate ? ` Choose a date on or before ${maximumDate}, the enrollment closing date.` : ''}
+              </p>
             </div>
+
+            <div
+              role="status"
+              className={`mt-3 rounded-xl border px-3 py-2 text-xs ${
+                campusOfficeStatus.isOpen
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : 'border-border-subtle bg-page-surface text-text-secondary'
+              }`}
+            >
+              <p className="font-semibold">
+                Campus Office Status: {campusOfficeStatus.label}
+              </p>
+              <p className="mt-1">
+                Manila time {campusOfficeStatus.timeLabel}. Office hours are 7:00 AM–7:00 PM.
+              </p>
+            </div>
+
+            {availabilityError && (
+              <p role="alert" className="mt-2 text-xs font-medium text-red-700">
+                {availabilityError}
+              </p>
+            )}
+            {todayShiftsEnded && (
+              <p role="status" className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-950">
+                Today’s appointment shifts have ended. Please select the next available open day.
+              </p>
+            )}
+            {dateAvailability?.date === selectedDate && !dateAvailability.isAvailable && !loadingSlots && (
+              <p role="status" className="mt-2 text-xs font-medium text-amber-900">
+                {dateAvailability.unavailableReason || 'This date is unavailable under the appointment schedule.'}
+              </p>
+            )}
 
             <div className="mt-4 space-y-2">
               {loadingSlots ? (
                 <div className="text-xs text-slate-500">Checking slot availability...</div>
-              ) : (
+              ) : slots.length > 0 ? (
                 slots.map((slot) => {
                   const picked = selectedWindowId === slot.id
+                  const slotWindowEnded = isAppointmentWindowEnded(
+                    selectedDate,
+                    slot.id,
+                    currentTime
+                  )
+                  const slotIsAvailable = slot.isAvailable && !slotWindowEnded
+                  const slotUnavailableReason = slotWindowEnded
+                    ? `The ${slot.id.startsWith('AM') ? 'morning' : 'afternoon'} appointment window has ended for today. Choose the next available open day.`
+                    : slot.unavailableReason
                   return (
                     <label
                       key={slot.id}
                       className={`flex cursor-pointer items-center justify-between rounded-2xl border p-3 text-xs transition ${
-                        slot.isFull
+                        !slotIsAvailable
                           ? 'cursor-not-allowed border-white/60 bg-white/35 text-slate-400'
                           : picked
                             ? 'border-soft-gold bg-warm-beige/70 text-slate-900 shadow-sm'
@@ -524,7 +738,7 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
                         <input
                           type="radio"
                           name="fixedSlot"
-                          disabled={slot.isFull || booking || cancelling}
+                          disabled={!slotIsAvailable || booking || cancelling || !canSchedule}
                           checked={picked}
                           onChange={() => setSelectedWindowId(slot.id)}
                           className="accent-soft-gold"
@@ -532,17 +746,33 @@ export default function FreshmanPhaseOne({ profile, showToast, onBooked }) {
                         <span className="font-medium">{slot.label}</span>
                       </div>
                       <span className="font-semibold">
-                        {slot.isFull ? 'Full' : `${slot.remaining}/${slot.capacity} left`}
+                        {slotIsAvailable
+                          ? `${slot.remaining} remaining`
+                          : slotUnavailableReason || (slot.isFull ? 'Full' : 'Unavailable')}
                       </span>
                     </label>
                   )
                 })
+              ) : (
+                <p role="status" className="text-xs text-slate-500">
+                  No appointment windows are available for this date.
+                </p>
               )}
             </div>
 
             <button
               type="submit"
-              disabled={booking || cancelling || !profile?.emailVerified || !allDocsChecked || loadingSlots}
+              disabled={
+                booking ||
+                cancelling ||
+                !profile?.emailVerified ||
+                !allDocsChecked ||
+                loadingSlots ||
+                !canSchedule ||
+                dateAvailability?.date !== selectedDate ||
+                !dateAvailability?.isAvailable ||
+                !canSelectSelectedSlot
+              }
               className="mt-5 w-full rounded-full bg-soft-gold px-4 py-2.5 text-xs font-semibold text-navy-primary shadow-sm transition hover:brightness-95 disabled:opacity-40"
             >
               {!profile?.emailVerified

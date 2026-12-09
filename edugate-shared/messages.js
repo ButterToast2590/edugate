@@ -6,7 +6,7 @@ const UNUNDERSTOOD = 'That request was not understood. Refresh the page and try 
 const MESSAGES = {
   misunderstood: UNUNDERSTOOD,
   courseCode:
-    'Course code must be 2 to 12 characters: letters, numbers and dashes only (for example BSIT)',
+    'Course code must be 2 to 20 characters: letters, numbers and dashes only (for example BSIT)',
   subjectCode:
     'Subject code must be 2 to 15 characters: letters, numbers and dashes only (for example IT101)',
   section: 'Section must be 1 to 20 characters (letters, numbers, and dashes)',

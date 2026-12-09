@@ -13,8 +13,18 @@ import shared, {
 import { normalizeStatus } from '../lib/status'
 import { readSessionValue, writeSessionValue } from '../utils/safeSessionState'
 
-const { cleanCode, MESSAGES } = shared
+const {
+  cleanCode,
+  MESSAGES,
+  HttpError,
+  readInstructor,
+  readMaxSlots,
+  readSection,
+  readSubjectCode,
+} = shared
 const semesterText = { 1: '1st semester', 2: '2nd semester', 3: 'Summer' }
+const MAX_PERIOD_KEY_LENGTH = 12
+const PERIOD_KEY_PATTERN = /^\d{4}-\d{4}-S[123]$/
 
 function periodKeyOf(p, idx) {
   if (p.id) return String(p.id)
@@ -66,7 +76,7 @@ export default function OfferingsManager() {
     readSessionValue(
       'edugate_admin_offerings_period_v1',
       '',
-      (value) => typeof value === 'string' && value.length <= 100
+      (value) => typeof value === 'string' && value.length <= MAX_PERIOD_KEY_LENGTH
     )
   )
   const [periods, setPeriods] = useState([])
@@ -127,6 +137,19 @@ export default function OfferingsManager() {
       }
       if (!Array.isArray(facultyData)) {
         setLoadError(facultyData?.error || 'Could not load School Personnel for offerings')
+        return
+      }
+      if (
+        facultyData.some(
+          (facultyMember) =>
+            !facultyMember ||
+            typeof facultyMember.uid !== 'string' ||
+            !facultyMember.uid.trim()
+        )
+      ) {
+        setLoadError(
+          'A School Personnel account has incomplete details. Refresh the page or contact support.'
+        )
         return
       }
       if (!Array.isArray(roomData)) {
@@ -387,10 +410,38 @@ export default function OfferingsManager() {
     setFormError('')
 
     const editing = drawer.editing
-    if (!editing && !selectedPeriodKey) {
-      setFormError('Add or select an academic period before creating an offering.')
+    if (!editing && !PERIOD_KEY_PATTERN.test(selectedPeriodKey)) {
+      setFormError('Choose a valid academic period key, such as 2026-2027-S1.')
       return
     }
+
+    const validationErrors = {}
+    try {
+      readSection(form.section)
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error
+      validationErrors.section = error.message
+    }
+    try {
+      readMaxSlots(form.maxSlots)
+      if (editing && Number(form.maxSlots) < Number(editing.enrolledCount || 0)) {
+        validationErrors.maxSlots =
+          `Max slots cannot be lower than currently enrolled students (${editing.enrolledCount}).`
+      }
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error
+      validationErrors.maxSlots = error.message
+    }
+    if (!editing) {
+      try {
+        readSubjectCode(form.subjectCode)
+      } catch (error) {
+        if (!(error instanceof HttpError)) throw error
+        validationErrors.subjectCode = error.message
+      }
+    }
+    setFieldErrors(validationErrors)
+    if (Object.keys(validationErrors).length > 0) return
 
     let scheduleSlots
     try {
@@ -409,6 +460,13 @@ export default function OfferingsManager() {
         ...current,
         instructor: MESSAGES.instructorRequired,
       }))
+      return
+    }
+    try {
+      readInstructor(form.instructor)
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error
+      setFieldErrors((current) => ({ ...current, instructor: error.message }))
       return
     }
 
@@ -668,8 +726,16 @@ export default function OfferingsManager() {
             value={selectedPeriodKey}
             onChange={(e) => setSelectedPeriodKey(e.target.value)}
             disabled={busy}
-            placeholder="Period key (e.g. 2026-2027-1)"
+            minLength={MAX_PERIOD_KEY_LENGTH}
+            maxLength={MAX_PERIOD_KEY_LENGTH}
+            placeholder="Period key (e.g. 2026-2027-S1)"
             aria-label="Academic period key"
+            aria-invalid={Boolean(selectedPeriodKey && !PERIOD_KEY_PATTERN.test(selectedPeriodKey))}
+            aria-describedby={
+              selectedPeriodKey && !PERIOD_KEY_PATTERN.test(selectedPeriodKey)
+                ? 'period-key-format-error'
+                : undefined
+            }
           />
         )}
 
@@ -691,10 +757,18 @@ export default function OfferingsManager() {
         <input
           className={pageInput + ' min-w-0 flex-1'}
           placeholder="Search by subject code, title, section, or teacher"
+          maxLength={120}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
       </div>
+      {periods.length === 0 &&
+        selectedPeriodKey &&
+        !PERIOD_KEY_PATTERN.test(selectedPeriodKey) && (
+          <p id="period-key-format-error" role="status" className="mt-2 text-sm text-red-700">
+            Enter a 12-character period key such as 2026-2027-S1.
+          </p>
+        )}
 
       <p className="mt-2 text-sm text-muted">
         Showing {filteredOfferings.length} of {offerings.length} offerings for {activePeriodLabel}
@@ -784,7 +858,7 @@ export default function OfferingsManager() {
             </>
           )}
         >
-          <form id="offering-form" onSubmit={handleSubmit} className="space-y-4">
+          <form id="offering-form" noValidate onSubmit={handleSubmit} className="space-y-4">
             {formError && (
               <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
                 {formError}
@@ -851,6 +925,7 @@ export default function OfferingsManager() {
                       placeholder="e.g. BSIT-101"
                       value={form.section}
                       onChange={set('section')}
+                      minLength={1}
                       maxLength={20}
                       disabled={busy}
                       aria-invalid={Boolean(fieldErrors.section)}
@@ -870,6 +945,7 @@ export default function OfferingsManager() {
                       type="number"
                       min="1"
                       max="200"
+                      step="1"
                       value={form.maxSlots}
                       onChange={set('maxSlots')}
                       disabled={busy}
@@ -897,6 +973,7 @@ export default function OfferingsManager() {
                     placeholder="e.g. BSIT-101"
                     value={form.section}
                     onChange={set('section')}
+                    minLength={1}
                     maxLength={20}
                     disabled={busy}
                     aria-invalid={Boolean(fieldErrors.section)}
@@ -912,6 +989,7 @@ export default function OfferingsManager() {
                     type="number"
                     min={Math.max(1, drawer.editing.enrolledCount || 1)}
                     max="200"
+                    step="1"
                     value={form.maxSlots}
                     onChange={set('maxSlots')}
                     disabled={busy}

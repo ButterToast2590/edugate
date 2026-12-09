@@ -99,6 +99,18 @@ export default function EnrollmentPersonnel() {
     try {
       const res = await apiFetch('/api/enrollment-personnel?periodId=' + encodeURIComponent(id))
       if (Array.isArray(res?.assigned) && Array.isArray(res?.unassigned)) {
+        const personnel = [...res.assigned, ...res.unassigned]
+        if (
+          personnel.some(
+            (person) => !person || typeof person.uid !== 'string' || !person.uid.trim()
+          )
+        ) {
+          setData({ assigned: [], unassigned: [], locked: false })
+          setLoadError(
+            'A School Personnel account has incomplete details. Refresh the page or contact support.'
+          )
+          return
+        }
         setData(res)
         setLoadError('')
         // Drop anyone who is no longer in the unassigned list

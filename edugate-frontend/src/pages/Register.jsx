@@ -2,8 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { sendEmailVerification, signInWithEmailAndPassword } from 'firebase/auth'
 import { auth } from '../firebase'
+import { apiFetch } from '../api'
 import CloudWaveDivider from '../components/CloudWaveDivider'
 import shared from 'edugate-shared'
+import {
+  getAssignedProgramCode,
+  resolveRegistrationProgramDefault,
+} from '../lib/registrationProgram'
 import './Register.css'
 
 const API = import.meta.env.VITE_API_URL || 'http://localhost:5000'
@@ -313,6 +318,9 @@ export default function Register() {
   const [draftStorageWarning, setDraftStorageWarning] = useState(storedDraftResult.warning)
   const [programs, setPrograms] = useState([])
   const [programLoadError, setProgramLoadError] = useState('')
+  const [programAssignmentNotice, setProgramAssignmentNotice] = useState('')
+  const [registrationProgramDefaultCode, setRegistrationProgramDefaultCode] = useState('')
+  const [isProgramDefaultsLoading, setIsProgramDefaultsLoading] = useState(true)
   const [form, setForm] = useState(() => ({
     ...EMPTY_REGISTRATION_FORM,
     ...storedDraftResult.draft?.form,
@@ -323,8 +331,10 @@ export default function Register() {
   const [busy, setBusy] = useState(false)
   const [step, setStep] = useState(() => storedDraftResult.draft?.step || 1)
   const [showPassword, setShowPassword] = useState(false)
+  const [hasConfirmedDetails, setHasConfirmedDetails] = useState(false)
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(Boolean(storedDraftResult.draft))
   const fieldRefs = useRef({})
+  const hasManuallySelectedProgram = useRef(false)
 
   useEffect(() => {
     if (!hasUnsavedChanges || !hasRegistrationDraftContent(form, step)) return undefined
@@ -338,24 +348,72 @@ export default function Register() {
   }, [form, hasUnsavedChanges, step])
 
   useEffect(() => {
-    fetch(API + '/api/students/programs')
-      .then((response) => {
+    let isMounted = true
+
+    async function loadProgramOptionsAndAssignedCourse() {
+      try {
+        const response = await fetch(API + '/api/students/programs')
         if (!response.ok) throw new Error('Program request failed')
-        return response.json()
-      })
-      .then((data) => {
-        if (!Array.isArray(data)) {
-          setProgramLoadError('Course and program options could not be loaded. Check your connection and refresh this page to try again.')
-          return
+        const programOptions = await response.json()
+        if (!Array.isArray(programOptions)) {
+          throw new Error('Program options were not returned in the expected format.')
         }
+        if (!isMounted) return
+
         setProgramLoadError('')
-        setPrograms(data)
-        if (data[0]) setForm((f) => ({ ...f, programCode: f.programCode || data[0].code }))
-      })
-      .catch(() => {
-        setProgramLoadError('Course and program options could not be loaded. Check your connection and refresh this page to try again.')
-      })
-  }, [])
+        setPrograms(programOptions)
+        const draftProgramCode = storedDraftResult.draft?.form?.programCode || ''
+        let studentProfileStatus = 'unavailable'
+        let assignedProgramCode = ''
+
+        try {
+          await auth.authStateReady()
+        } catch {
+          studentProfileStatus = 'unknown'
+        }
+        if (!isMounted) return
+
+        if (studentProfileStatus !== 'unknown' && auth.currentUser) {
+          const studentProfile = await apiFetch('/api/students/me')
+          if (!isMounted) return
+          if (studentProfile.error) {
+            studentProfileStatus =
+              studentProfile.httpStatus === 403 ? 'unavailable' : 'unknown'
+          } else {
+            studentProfileStatus = 'available'
+            assignedProgramCode = getAssignedProgramCode({
+              ...studentProfile.profile,
+              currentEnrollments: studentProfile.currentEnrollments,
+            })
+          }
+        }
+
+        const defaultSelection = resolveRegistrationProgramDefault(programOptions, {
+          assignedProgramCode,
+          draftProgramCode,
+          studentProfileStatus,
+        })
+        setProgramAssignmentNotice(defaultSelection.notice)
+        setRegistrationProgramDefaultCode(defaultSelection.programCode)
+        setForm((currentForm) => {
+          if (hasManuallySelectedProgram.current) return currentForm
+          return { ...currentForm, programCode: defaultSelection.programCode }
+        })
+      } catch {
+        if (!isMounted) return
+        setProgramLoadError(
+          'Course and program options could not be loaded. Check your connection and refresh this page to try again.'
+        )
+      } finally {
+        if (isMounted) setIsProgramDefaultsLoading(false)
+      }
+    }
+
+    loadProgramOptionsAndAssignedCourse()
+    return () => {
+      isMounted = false
+    }
+  }, [storedDraftResult])
 
   const set = (key) => (e) => {
     const raw = e.target.value
@@ -479,13 +537,15 @@ export default function Register() {
   }
 
   function clearRegistrationDraft() {
-    if (busy) return
+    if (busy || isProgramDefaultsLoading) return
     const storageWasCleared = clearStoredRegistrationDraft()
-    setForm({ ...EMPTY_REGISTRATION_FORM, programCode: programs[0]?.code || '' })
+    hasManuallySelectedProgram.current = false
+    setForm({ ...EMPTY_REGISTRATION_FORM, programCode: registrationProgramDefaultCode })
     setError('')
     setFieldErrors({})
     setStep(1)
     setShowPassword(false)
+    setHasConfirmedDetails(false)
     setHasUnsavedChanges(false)
     setDraftStorageWarning(
       storageWasCleared ? '' : 'This tab could not clear the saved application draft.'
@@ -497,6 +557,10 @@ export default function Register() {
     e.preventDefault()
     if (busy) return
     setError('')
+    if (!hasConfirmedDetails) {
+      setFieldErrors({ confirmation: 'Confirm that the information you entered is correct before submitting.' })
+      return
+    }
     const validationErrors = validateForm()
     setFieldErrors(validationErrors)
     if (Object.keys(validationErrors).length > 0) {
@@ -703,6 +767,11 @@ export default function Register() {
                 ))}
                 {fieldError('enrollmentType')}
               </div>
+              {isProgramDefaultsLoading && (
+                <p role="status" className="text-sm text-text-secondary">
+                  Checking course options and any existing student assignment...
+                </p>
+              )}
 
               {form.enrollmentType === 'EXISTING' && (
                 <div className="rounded-[20px] border border-border-subtle bg-page-surface p-4 text-sm">
@@ -733,6 +802,11 @@ export default function Register() {
               {programLoadError && (
                 <p role="alert" className="rounded-[18px] border border-border-subtle bg-pale-oat px-4 py-3 text-sm leading-6 text-navy-primary">
                   {programLoadError}
+                </p>
+              )}
+              {programAssignmentNotice && (
+                <p role="status" className="rounded-[18px] border border-soft-gold/60 bg-warm-beige px-4 py-3 text-sm leading-6 text-navy-primary">
+                  {programAssignmentNotice}
                 </p>
               )}
 
@@ -769,8 +843,10 @@ export default function Register() {
                 <select
                   ref={(element) => { fieldRefs.current.programCode = element }}
                   className={fieldClass('programCode')}
+                  disabled={isProgramDefaultsLoading}
                   value={form.programCode}
                   onChange={(e) => {
+                    hasManuallySelectedProgram.current = true
                     set('programCode')(e)
                     const selected = programs.find((program) => program.code === e.target.value)
                     if (Number(form.yearLevel) > Number(selected?.years || 4)) {
@@ -946,6 +1022,7 @@ export default function Register() {
                   placeholder="e.g. 09171234567"
                   type="tel"
                   inputMode="numeric"
+                  minLength={11}
                   maxLength={11}
                   value={form.contactNumber}
                   onChange={set('contactNumber')}
@@ -988,6 +1065,27 @@ export default function Register() {
               <p className="rounded-[18px] border border-border-subtle bg-warm-beige px-4 py-3 text-xs leading-relaxed text-navy-primary">
                 After you finish, we’ll create your student account and send an email verification link. You’ll then continue to the requirements and appointment stage.
               </p>
+              <div>
+                <label className="flex cursor-pointer items-start gap-3 rounded-[18px] border border-border-subtle bg-card-surface p-4 text-sm font-semibold text-navy-primary">
+                  <input
+                    type="checkbox"
+                    checked={hasConfirmedDetails}
+                    onChange={(event) => {
+                      setHasConfirmedDetails(event.target.checked)
+                      setFieldErrors((current) => ({ ...current, confirmation: '' }))
+                    }}
+                    aria-invalid={Boolean(fieldErrors.confirmation)}
+                    aria-describedby={fieldErrors.confirmation ? 'confirmation-error' : undefined}
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded accent-soft-gold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy-primary"
+                  />
+                  <span>All information that I input is correct</span>
+                </label>
+                {fieldErrors.confirmation && (
+                  <p id="confirmation-error" role="alert" className="mt-2 text-sm font-medium text-red-700">
+                    {fieldErrors.confirmation}
+                  </p>
+                )}
+              </div>
             </section>
           )}
 
@@ -1007,7 +1105,7 @@ export default function Register() {
                 <button
                   type="button"
                   onClick={clearRegistrationDraft}
-                  disabled={busy}
+                  disabled={busy || isProgramDefaultsLoading}
                   className="rounded-full px-5 py-3 text-sm font-semibold text-text-secondary transition hover:bg-page-surface hover:text-navy-primary disabled:opacity-50"
                 >
                   Clear draft
@@ -1022,10 +1120,18 @@ export default function Register() {
             {step < 4 ? (
               <button
                 type="submit"
-                disabled={busy || (step === 1 && form.enrollmentType === 'EXISTING')}
+                disabled={
+                  busy ||
+                  (step === 1 &&
+                    (form.enrollmentType === 'EXISTING' || isProgramDefaultsLoading))
+                }
                 className="rounded-full bg-soft-gold px-7 py-3 text-sm font-bold text-navy-primary shadow-sm transition hover:brightness-95 disabled:opacity-50"
               >
-                {busy && step === 3 ? 'Checking details...' : 'Continue'}
+                {isProgramDefaultsLoading && step === 1
+                  ? 'Checking course options...'
+                  : busy && step === 3
+                    ? 'Checking details...'
+                    : 'Continue'}
               </button>
             ) : (
               <button

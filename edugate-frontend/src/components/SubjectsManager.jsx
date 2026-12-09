@@ -8,7 +8,7 @@ import { normalizeStatus } from '../lib/status'
 
 const MAX_PREREQUISITES = 10
 const emptyForm = { code: '', title: '', units: '', prerequisites: [] }
-const { cleanCode } = shared
+const { cleanCode, HttpError, readSubjectCode, readSubjectTitle, readUnits } = shared
 const semesterLabel = { 1: '1st Semester', 2: '2nd Semester', 3: 'Summer' }
 const grade = (g) => Number(g).toFixed(2)
 const prereqKey = (list) => list.map((p) => p.code + ':' + Number(p.minGrade)).join(',')
@@ -219,6 +219,29 @@ export default function SubjectsManager() {
     e.preventDefault()
     if (busy) return
     setFormError('')
+    setFieldErrors({})
+
+    try {
+      readSubjectCode(form.code)
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error
+      setFieldErrors({ code: error.message })
+      return
+    }
+    try {
+      readSubjectTitle(form.title)
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error
+      setFieldErrors({ title: error.message })
+      return
+    }
+    try {
+      readUnits(Number(form.units))
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error
+      setFieldErrors({ units: error.message })
+      return
+    }
 
     if (pick.code) {
       setFormError(
@@ -382,6 +405,7 @@ export default function SubjectsManager() {
         <input
           className={pageInput + ' min-w-0 flex-1'}
           placeholder="Search by code or title"
+          maxLength={120}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
@@ -519,7 +543,7 @@ export default function SubjectsManager() {
             </>
           )}
         >
-          <form id="subject-form" onSubmit={handleSubmit} className="space-y-4">
+          <form id="subject-form" noValidate onSubmit={handleSubmit} className="space-y-4">
             {formError && (
               <p ref={errorRef} role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
                 {formError}

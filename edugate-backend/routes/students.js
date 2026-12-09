@@ -11,6 +11,7 @@ const {
 } = require('../lib/gradeScale')
 const { isEnrollmentOpen } = require('./academicPeriods')
 const freshmanAppointmentsRouter = require('./freshmanAppointments')
+const { getRegistrationEmailChangeRestriction } = require('../lib/registrationEmailChange')
 const { studentNameKey } = require('../lib/studentName')
 const {
   findCourseDocumentByCode,
@@ -651,6 +652,7 @@ router.post('/me/verify-email-sync', requireRole('student'), async (req, res) =>
 
     const data = snap.data()
     const verified = Boolean(authUser.emailVerified)
+    const verifiedEmail = String(authUser.email || '').trim().toLowerCase()
     const nextLifecycle =
       data.lifecycleStatus === 'CONVERTED_TO_STUDENT'
         ? 'CONVERTED_TO_STUDENT'
@@ -658,15 +660,129 @@ router.post('/me/verify-email-sync', requireRole('student'), async (req, res) =>
           ? 'APPLICANT_VERIFIED'
           : 'APPLICANT_PENDING_VERIFICATION'
 
-    await ref.update({
+    const profileUpdate = {
       emailVerified: verified,
       lifecycleStatus: nextLifecycle,
       updatedAt: new Date(),
-    })
+    }
+    if (verified && data.pendingRegistrationEmail) {
+      if (String(data.pendingRegistrationEmail).trim().toLowerCase() === verifiedEmail) {
+        profileUpdate.email = authUser.email
+        profileUpdate.personalEmail = authUser.email
+      }
+      profileUpdate.pendingRegistrationEmail = ''
+    }
+    await ref.update(profileUpdate)
 
-    res.json({ ok: true, emailVerified: verified, lifecycleStatus: nextLifecycle })
+    res.json({
+      ok: true,
+      emailVerified: verified,
+      lifecycleStatus: nextLifecycle,
+      email: profileUpdate.email || data.email || '',
+    })
   } catch (err) {
     sendError(res, err)
+  }
+})
+
+router.post('/me/registration-email-change', requireRole('student'), async (req, res) => {
+  try {
+    const uid = req.user.uid
+    const email = readStudentEmail(req.body?.email)
+    const auth = getAuth()
+    const authUser = await auth.getUser(uid)
+
+    if (email === String(authUser.email || '').trim().toLowerCase()) {
+      throw new HttpError(400, 'Enter a different email address.')
+    }
+
+    try {
+      const existingUser = await auth.getUserByEmail(email)
+      if (existingUser.uid !== uid) {
+        throw new HttpError(409, 'This email address is already associated with an account.', 'email')
+      }
+    } catch (error) {
+      if (error instanceof HttpError) throw error
+      if (error.code !== 'auth/user-not-found') throw error
+    }
+
+    const userRef = db.collection('users').doc(uid)
+    const now = Date.now()
+    const result = await db.runTransaction(async (transaction) => {
+      const userSnapshot = await transaction.get(userRef)
+      if (!userSnapshot.exists) throw new HttpError(404, 'Student record not found.')
+      const profile = userSnapshot.data()
+      const restriction = getRegistrationEmailChangeRestriction(profile, authUser, now)
+      if (restriction) throw new HttpError(restriction.status, restriction.message)
+      if (email === String(profile.email || '').trim().toLowerCase()) {
+        throw new HttpError(400, 'Enter a different email address.')
+      }
+
+      const windowStartedAt =
+        profile.verificationEmailWindowStartedAt === undefined
+          ? 0
+          : Number(profile.verificationEmailWindowStartedAt)
+      const lastSentAt =
+        profile.verificationEmailLastSentAt === undefined
+          ? 0
+          : Number(profile.verificationEmailLastSentAt)
+      const currentCount =
+        profile.verificationEmailRequestCount === undefined
+          ? 0
+          : Number(profile.verificationEmailRequestCount)
+      if (
+        !Number.isSafeInteger(windowStartedAt) ||
+        windowStartedAt < 0 ||
+        !Number.isSafeInteger(lastSentAt) ||
+        lastSentAt < 0 ||
+        !Number.isSafeInteger(currentCount) ||
+        currentCount < 0
+      ) {
+        throw new HttpError(503, 'Verification requests could not be validated. Please try again later.')
+      }
+      const windowExpired = now - windowStartedAt >= VERIFICATION_EMAIL_WINDOW_MS
+      const requestCount = windowExpired ? 0 : currentCount
+
+      if (lastSentAt && now - lastSentAt < VERIFICATION_EMAIL_COOLDOWN_MS) {
+        return {
+          allowed: false,
+          retryAfterSeconds: Math.ceil(
+            (VERIFICATION_EMAIL_COOLDOWN_MS - (now - lastSentAt)) / 1000
+          ),
+        }
+      }
+      if (requestCount >= MAX_VERIFICATION_EMAILS_PER_WINDOW) {
+        return {
+          allowed: false,
+          retryAfterSeconds: Math.ceil(
+            (VERIFICATION_EMAIL_WINDOW_MS - (now - windowStartedAt)) / 1000
+          ),
+        }
+      }
+
+      transaction.update(userRef, {
+        pendingRegistrationEmail: email,
+        verificationEmailWindowStartedAt: windowExpired ? now : windowStartedAt,
+        verificationEmailLastSentAt: now,
+        verificationEmailRequestCount: requestCount + 1,
+        updatedAt: new Date(now),
+      })
+      return { allowed: true }
+    })
+
+    if (!result.allowed) {
+      return res.status(HTTP.CONFLICT).json({
+        error: 'Please wait before requesting another verification email.',
+        retryAfterSeconds: result.retryAfterSeconds,
+      })
+    }
+    return res.json({
+      ok: true,
+      email,
+      cooldownSeconds: VERIFICATION_EMAIL_COOLDOWN_MS / 1000,
+    })
+  } catch (err) {
+    sendError(res, err, { authErrors: studentAuthErrors })
   }
 })
 
@@ -1264,6 +1380,7 @@ router.get('/me', requireRole('student'), async (req, res) => {
         middleName: rawProfile.middleName || '',
         lastName: rawProfile.lastName || '',
         email: rawProfile.email || '',
+        pendingEmailChange: rawProfile.pendingRegistrationEmail || '',
         verificationResendAfterSeconds: Math.ceil(verificationResendAfterMs / 1000),
         personalEmail: rawProfile.personalEmail || rawProfile.email || '',
         emailVerified,

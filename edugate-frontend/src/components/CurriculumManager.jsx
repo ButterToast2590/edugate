@@ -8,7 +8,7 @@ import { normalizeStatus } from '../lib/status'
 
 const semesterLabel = { 1: '1st semester', 2: '2nd semester', 3: 'Summer' }
 const fmtGrade = (g) => Number(g).toFixed(2)
-const { cleanCode } = shared
+const { cleanCode, HttpError, readSubjectCode } = shared
 
 export default function CurriculumManager() {
   const toast = useToast()
@@ -240,9 +240,12 @@ export default function CurriculumManager() {
     setLookupError('')
     setLookupFieldError('')
     setLookupResult(null)
-    const code = cleanCode(lookupCode)
-    if (!code) {
-      setLookupFieldError('Enter a subject code such as IT101.')
+    let code
+    try {
+      code = readSubjectCode(lookupCode)
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error
+      setLookupFieldError(error.message)
       return
     }
     const res = await apiFetch('/api/curricula/subject-lookup?code=' + encodeURIComponent(code))
@@ -308,6 +311,8 @@ export default function CurriculumManager() {
                 <input
                   className={pageField + ' flex-1 uppercase' + (lookupFieldError ? ' border-red-500' : '')}
                   placeholder="e.g. IT101"
+                  minLength={2}
+                  maxLength={15}
                   value={lookupCode}
                   onChange={(e) => {
                     setLookupCode(cleanCode(e.target.value))

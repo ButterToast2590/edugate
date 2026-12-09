@@ -564,6 +564,7 @@ export default function TuitionFeesManager() {
                     <input
                       className={fieldClass('feeName-' + fee.rowId)}
                       value={fee.name}
+                      minLength={1}
                       maxLength={80}
                       onChange={(event) => updateFeeRow(fee.rowId, 'name', event.target.value)}
                       disabled={busy}

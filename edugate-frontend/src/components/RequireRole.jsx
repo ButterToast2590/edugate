@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Navigate, useLocation } from 'react-router-dom'
 import { onAuthStateChanged } from 'firebase/auth'
 import { auth } from '../firebase'
+import { getPortalPathForRole } from '../utils/portalPaths'
 
 const APPLICATION_ROLES = ['student', 'admin', 'faculty', 'cashier']
 
@@ -96,7 +97,7 @@ export default function RequireRole({ roles, children }) {
     return <Navigate to="/login" replace />
   }
   if (!roles.includes(authState.role)) {
-    return <Navigate to={'/' + authState.role} replace />
+    return <Navigate to={getPortalPathForRole(authState.role)} replace />
   }
   return children
 }

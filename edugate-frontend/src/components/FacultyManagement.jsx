@@ -57,6 +57,20 @@ export default function FacultyManagement() {
     try {
       const data = await apiFetch('/api/faculty')
       if (Array.isArray(data)) {
+        if (
+          data.some(
+            (facultyMember) =>
+              !facultyMember ||
+              typeof facultyMember.uid !== 'string' ||
+              !facultyMember.uid.trim()
+          )
+        ) {
+          setFaculty([])
+          setLoadError(
+            'A School Personnel account has incomplete details. Refresh the page or contact an administrator.'
+          )
+          return
+        }
         setFaculty(data.map((facultyMember) => ({
           ...facultyMember,
           status: normalizeStatus(facultyMember.status),
@@ -361,6 +375,7 @@ export default function FacultyManagement() {
         <input
           className="min-w-0 flex-1 rounded-xl border border-line bg-white px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-ios-blue"
           placeholder="Search by name, email or department"
+          maxLength={254}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
@@ -480,7 +495,7 @@ export default function FacultyManagement() {
             </>
           )}
         >
-          <form id="faculty-form" onSubmit={handleSubmit} className="space-y-4">
+          <form id="faculty-form" noValidate onSubmit={handleSubmit} className="space-y-4">
             {formError && (
               <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
                 {formError}
@@ -492,6 +507,7 @@ export default function FacultyManagement() {
                 className={fieldClass('firstName')}
                 value={form.firstName}
                 onChange={set('firstName')}
+                minLength={2}
                 maxLength={50}
                 disabled={busy}
                 aria-invalid={Boolean(fieldErrors.firstName)}
@@ -510,6 +526,7 @@ export default function FacultyManagement() {
                 className={fieldClass('lastName')}
                 value={form.lastName}
                 onChange={set('lastName')}
+                minLength={2}
                 maxLength={50}
                 disabled={busy}
                 aria-invalid={Boolean(fieldErrors.lastName)}
@@ -532,6 +549,7 @@ export default function FacultyManagement() {
                   placeholder="e.g. jdelacruz"
                   value={form.username}
                   onChange={set('username')}
+                  minLength={3}
                   maxLength={40}
                   disabled={busy}
                   aria-invalid={Boolean(fieldErrors.email)}
@@ -586,6 +604,7 @@ export default function FacultyManagement() {
                 inputMode="numeric"
                 value={form.contactNumber}
                 onChange={set('contactNumber')}
+                minLength={11}
                 maxLength={11}
                 disabled={busy}
                 aria-invalid={Boolean(fieldErrors.contactNumber)}

@@ -48,7 +48,9 @@ export default function ConfirmDialog({
             <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-ink">{requireText}</span>{' '}
             to confirm
             <input
+              type="text"
               autoFocus
+              maxLength={requireText.length}
               value={typed}
               onChange={(e) => setTyped(e.target.value)}
               className="mt-2 w-full rounded-lg border border-line px-3 py-2 text-ink outline-none focus:border-ios-blue focus:ring-2 focus:ring-ios-blue/30"

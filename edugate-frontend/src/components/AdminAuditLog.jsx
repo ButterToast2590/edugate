@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import shared from 'edugate-shared'
 import { apiFetch } from '../api'
+import { formatAuditSummary, formatStatusLabel } from '../utils/displayLabels'
 
 const PAGE_SIZE = 10
 const ROLE_LABELS = {
@@ -16,11 +17,11 @@ function formatTimestamp(value) {
 }
 
 function formatAction(value) {
-  return String(value || '').replace(/[._]/g, ' ')
+  return formatStatusLabel(value)
 }
 
 function formatTargetType(value) {
-  return String(value || '').replace(/_/g, ' ')
+  return formatStatusLabel(value)
 }
 
 async function requestAuditPage(role, cursor) {
@@ -182,14 +183,15 @@ export default function AdminAuditLog() {
             {entries.map((entry) => (
               <tr key={entry.id} className="align-top text-ink">
                 <td className="whitespace-nowrap px-4 py-3 text-muted">{formatTimestamp(entry.createdAt)}</td>
-                <td className="px-4 py-3">{entry.actorEmail || entry.actorUid || 'Staff account'}</td>
+                <td className="px-4 py-3">{entry.actorEmail || 'Staff account'}</td>
                 <td className="px-4 py-3">{ROLE_LABELS[entry.actorRole] || 'Staff'}</td>
-                <td className="px-4 py-3 capitalize">{formatAction(entry.action)}</td>
-                <td className="px-4 py-3 capitalize">
+                <td className="px-4 py-3">{formatAction(entry.action)}</td>
+                <td className="px-4 py-3">
                   <span>{formatTargetType(entry.targetType)}</span>
-                  {entry.targetId && <span className="mt-1 block font-mono text-xs text-muted">{entry.targetId}</span>}
                 </td>
-                <td className="max-w-sm px-4 py-3 text-muted">{entry.summary}</td>
+                <td className="max-w-sm px-4 py-3 text-muted">
+                  {formatAuditSummary(entry.summary, entry.targetId)}
+                </td>
               </tr>
             ))}
             {!loading && !loadError && entries.length === 0 && (

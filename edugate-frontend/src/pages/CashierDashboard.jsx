@@ -1,7 +1,13 @@
 import { useState } from 'react'
 import { apiFetch } from '../api'
+import { formatStatusLabel } from '../utils/displayLabels'
 import ConfirmDialog from '../components/ConfirmDialog'
 import SignOutButton from '../components/SignOutButton'
+import {
+  CASHIER_CONFIRMATION_CODE_LENGTH,
+  containsControlCharacters,
+  getCashierConfirmationCodeError,
+} from '../utils/inputValidation'
 
 function formatCurrency(cents) {
   return new Intl.NumberFormat('en-PH', {
@@ -37,8 +43,9 @@ export default function CashierDashboard() {
     event.preventDefault()
     if (searching || processing) return
     const confirmationCode = code.trim().toUpperCase()
-    if (!confirmationCode) {
-      setError('Enter the student’s Cashier confirmation code.')
+    const confirmationCodeError = getCashierConfirmationCodeError(confirmationCode)
+    if (confirmationCodeError) {
+      setError(confirmationCodeError)
       return
     }
 
@@ -64,13 +71,22 @@ export default function CashierDashboard() {
 
   async function processPayment() {
     if (!record || !selectedPlan || processing) return
+    const normalizedReceiptNumber = receiptNumber.trim()
+    if (
+      !normalizedReceiptNumber ||
+      normalizedReceiptNumber.length > 100 ||
+      containsControlCharacters(normalizedReceiptNumber)
+    ) {
+      setError('Enter a valid receipt or payment reference (1 to 100 characters).')
+      return
+    }
     setProcessing(true)
     setError('')
     const result = await apiFetch('/api/cashier/payments', {
       method: 'POST',
       body: JSON.stringify({
         code: record.confirmationCode,
-        receiptNumber,
+        receiptNumber: normalizedReceiptNumber,
         planId: selectedPlan.id,
         paymentMethod,
         amountCents: selectedPlan.downPaymentCents,
@@ -116,13 +132,15 @@ export default function CashierDashboard() {
           <p className="mt-1 text-sm text-muted">
             Enter the code the student received after School Personnel approval and payment-plan selection.
           </p>
-          <form onSubmit={lookupStudent} className="mt-4 flex flex-col gap-3 sm:flex-row">
+          <form onSubmit={lookupStudent} noValidate className="mt-4 flex flex-col gap-3 sm:flex-row">
             <label className="flex flex-1 flex-col gap-1.5 text-sm font-medium">
               Confirmation code
               <input
                 type="text"
                 autoComplete="off"
-                maxLength={12}
+                minLength={CASHIER_CONFIRMATION_CODE_LENGTH}
+                maxLength={CASHIER_CONFIRMATION_CODE_LENGTH}
+                required
                 value={code}
                 disabled={searching || processing}
                 onChange={(event) =>
@@ -131,6 +149,9 @@ export default function CashierDashboard() {
                 placeholder="12-character code"
                 className="rounded-xl border border-line bg-surface px-3.5 py-2.5 font-mono uppercase tracking-widest outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60"
               />
+              <span className="text-xs font-normal text-muted">
+                Enter the 12-character code using letters A–Z except I and O, and numbers 2–9.
+              </span>
             </label>
             <button
               type="submit"
@@ -296,6 +317,7 @@ export default function CashierDashboard() {
                   Official Receipt (OR) / Reference Number
                   <input
                     type="text"
+                    minLength={1}
                     maxLength={100}
                     value={receiptNumber}
                     disabled={processing || record.status === 'PAID'}
@@ -334,7 +356,7 @@ export default function CashierDashboard() {
                   <p><strong>Student:</strong> {record.raf.studentName}</p>
                   <p><strong>Enrollment No.:</strong> {record.raf.enrollmentNumber || 'Pending'}</p>
                   <p><strong>Program:</strong> {record.raf.programName} ({record.raf.programCode})</p>
-                  <p><strong>Year / Type:</strong> Year {record.raf.yearLevel} · {record.raf.studentType}</p>
+                  <p><strong>Year / Type:</strong> Year {record.raf.yearLevel} · {formatStatusLabel(record.raf.studentType)}</p>
                   <p><strong>Academic period:</strong> {record.assessment.periodLabel || record.periodKey}</p>
                   <p><strong>Units:</strong> {record.raf.units}</p>
                 </div>
@@ -388,7 +410,7 @@ export default function CashierDashboard() {
                   <p className="border-t border-slate-500 pt-2">Cashier / Registrar</p>
                 </div>
                 <p className="mt-6 text-center text-[10px] text-slate-500">
-                  RAF ID: {record.raf.id} · Generated {formatPaymentDate(record.raf.generatedAt)}
+                  Generated {formatPaymentDate(record.raf.generatedAt)}
                 </p>
               </section>
             )}

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
-import { reload, sendEmailVerification } from 'firebase/auth'
+import { reload, sendEmailVerification, verifyBeforeUpdateEmail } from 'firebase/auth'
 import { apiFetch } from '../api'
+import { formatStatusLabel } from '../utils/displayLabels'
 import { auth } from '../firebase'
 import ConfirmDialog from '../components/ConfirmDialog'
 import FreshmanPhaseOne from '../components/FreshmanPhaseOne'
@@ -14,21 +15,21 @@ import {
   normalizeCourseKey,
   normalizeOfferingBatchCode,
 } from 'edugate-shared'
+import shared from 'edugate-shared'
 import { readSessionValue, writeSessionValue } from '../utils/safeSessionState'
+import { isValidPercentageGrade } from '../utils/inputValidation'
 
 export const QUICK_SCORES = [95, 90, 85, 80, 75]
 const STUDENT_TABS = ['enroll', 'checklist', 'enrollment', 'payment']
+const { readStudentEmail } = shared
 
 export function previewGradeFromRaw(rawText) {
   const trimmed = String(rawText ?? '').trim()
   if (!trimmed) {
     return { valid: false, empty: true, gradePoint: null, error: null }
   }
-  if (trimmed.includes(',') || /^-0(\.0+)?$/.test(trimmed)) {
-    return { valid: false, empty: false, gradePoint: null, error: 'Enter 0 to 100 only' }
-  }
   const pct = Number(trimmed)
-  if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+  if (!isValidPercentageGrade(trimmed)) {
     return { valid: false, empty: false, gradePoint: null, error: 'Enter 0 to 100 only' }
   }
 
@@ -132,6 +133,10 @@ export default function StudentDashboard() {
   const [verificationBusy, setVerificationBusy] = useState(false)
   const [verificationCooldown, setVerificationCooldown] = useState(0)
   const [verificationCheckMessage, setVerificationCheckMessage] = useState('')
+  const [isEmailChangeFormOpen, setIsEmailChangeFormOpen] = useState(false)
+  const [emailChangeDraft, setEmailChangeDraft] = useState('')
+  const [emailChangeError, setEmailChangeError] = useState('')
+  const [emailChangeBusy, setEmailChangeBusy] = useState(false)
   const verificationCheckInProgress = useRef(false)
   const initialTabInitialized = useRef(Boolean(restoredTab))
   const [droppingId, setDroppingId] = useState('')
@@ -295,6 +300,72 @@ export default function StudentDashboard() {
     }
   }
 
+  async function handleRegistrationEmailChange(event) {
+    event.preventDefault()
+    if (emailChangeBusy) return
+
+    let normalizedEmail
+    try {
+      normalizedEmail = readStudentEmail(emailChangeDraft)
+    } catch (validationError) {
+      setEmailChangeError(validationError.message || 'Enter a valid email address.')
+      return
+    }
+
+    const user = auth.currentUser
+    if (!user) {
+      setEmailChangeError('Your sign-in session has expired. Sign in again to change your email.')
+      return
+    }
+
+    setEmailChangeBusy(true)
+    setEmailChangeError('')
+    try {
+      const request = await apiFetch('/api/students/me/registration-email-change', {
+        method: 'POST',
+        body: JSON.stringify({ email: normalizedEmail }),
+      })
+      if (request.retryAfterSeconds) setVerificationCooldown(Number(request.retryAfterSeconds))
+      if (request.error) {
+        setEmailChangeError(request.error)
+        return
+      }
+
+      setVerificationCooldown(Number(request.cooldownSeconds || 60))
+      await verifyBeforeUpdateEmail(user, normalizedEmail)
+      setData((current) =>
+        current
+          ? {
+              ...current,
+              profile: {
+                ...current.profile,
+                pendingEmailChange: normalizedEmail,
+              },
+            }
+          : current
+      )
+      setEmailChangeDraft('')
+      setIsEmailChangeFormOpen(false)
+      showToast(
+        `A confirmation link was sent to ${normalizedEmail}. Confirm the link to finish changing your email.`,
+        'success'
+      )
+    } catch (error) {
+      const messageByAuthError = {
+        'auth/email-already-in-use': 'That email address is already associated with an account.',
+        'auth/invalid-email': 'Enter a valid email address.',
+        'auth/requires-recent-login': 'Sign in again before changing your email address.',
+        'auth/too-many-requests': 'Too many requests. Please wait before trying again.',
+      }
+      setEmailChangeError(
+        messageByAuthError[error.code] ||
+          'Could not send the email change confirmation. Please try again later.'
+      )
+    } finally {
+      setEmailChangeBusy(false)
+    }
+  }
+
   async function handleCopyCashierCode(code) {
     try {
       await navigator.clipboard.writeText(code)
@@ -365,6 +436,9 @@ export default function StudentDashboard() {
                 ...current.profile,
                 emailVerified: true,
                 lifecycleStatus: result.lifecycleStatus,
+                email: result.email || current.profile.email,
+                personalEmail: result.email || current.profile.personalEmail,
+                pendingEmailChange: '',
               },
             }
           : current
@@ -936,7 +1010,7 @@ export default function StudentDashboard() {
               </h1>
               <p className="mt-0.5 text-sm text-slate-600">
                 {profile.programCode} • Year {profile.yearLevel} •{' '}
-                {classificationPending ? 'Classification pending' : profile.studentType} ({profile.admitType || profile.applicantType})
+                {classificationPending ? 'Classification pending' : formatStatusLabel(profile.studentType)} ({formatStatusLabel(profile.admitType || profile.applicantType)})
               </p>
               <p className="mt-1.5 text-xs text-slate-500">
                 Enrollment No. <span className="font-mono font-semibold text-slate-800">{profile.enrollmentNumber || 'Pending'}</span> • Deadline{' '}
@@ -972,6 +1046,11 @@ export default function StudentDashboard() {
               <p className="mt-1 text-xs text-slate-600">
                 Check {profile.email} for the verification link. Enrollment and appointment requests stay locked until verification is complete.
               </p>
+              {profile.pendingEmailChange && (
+                <p className="mt-2 text-xs font-medium text-navy-primary">
+                  An email change request is pending for {profile.pendingEmailChange}. Check that inbox for the confirmation link; if it does not arrive, try again after the verification cooldown.
+                </p>
+              )}
               <p className="mt-1 text-xs text-slate-500">
                 Once you verify your email, this page will update automatically.
               </p>
@@ -985,7 +1064,7 @@ export default function StudentDashboard() {
                   type="button"
                   disabled={verificationBusy || verificationCooldown > 0}
                   onClick={handleResendVerification}
-                  className="rounded-full bg-ios-blue px-4 py-2 text-xs font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
+                  className="rounded-full bg-navy-primary px-4 py-2 text-xs font-semibold text-white hover:bg-deep-navy disabled:opacity-50"
                 >
                   {verificationBusy
                     ? 'Please wait...'
@@ -993,9 +1072,59 @@ export default function StudentDashboard() {
                       ? `Resend available in ${verificationCooldown >= 60
                           ? `${Math.floor(verificationCooldown / 60)}m ${verificationCooldown % 60}s`
                           : `${verificationCooldown}s`}`
-                      : 'Resend verification link'}
+                      : `Resend verification link to ${profile.email}`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsEmailChangeFormOpen((isOpen) => !isOpen)
+                    setEmailChangeError('')
+                  }}
+                  className="rounded-full border border-border-subtle bg-card-surface px-4 py-2 text-xs font-semibold text-navy-primary hover:bg-page-surface"
+                >
+                  {isEmailChangeFormOpen ? 'Cancel email change' : 'Change Email'}
                 </button>
               </div>
+              {isEmailChangeFormOpen && (
+                <form onSubmit={handleRegistrationEmailChange} className="mt-4 rounded-2xl border border-border-subtle bg-card-surface p-4">
+                  <label className="block text-xs font-semibold text-navy-primary" htmlFor="registration-email-change">
+                    New email address
+                  </label>
+                  <input
+                    id="registration-email-change"
+                    type="email"
+                    autoComplete="email"
+                    maxLength={254}
+                    required
+                    value={emailChangeDraft}
+                    onChange={(event) => {
+                      setEmailChangeDraft(event.target.value)
+                      setEmailChangeError('')
+                    }}
+                    className="mt-2 w-full rounded-xl border border-border-subtle bg-white px-3 py-2 text-sm text-navy-primary outline-none focus-visible:ring-2 focus-visible:ring-soft-gold"
+                    aria-invalid={Boolean(emailChangeError)}
+                    aria-describedby={emailChangeError ? 'registration-email-change-error' : undefined}
+                  />
+                  {emailChangeError && (
+                    <p id="registration-email-change-error" role="alert" className="mt-2 text-xs font-medium text-red-700">
+                      {emailChangeError}
+                    </p>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={emailChangeBusy || verificationCooldown > 0 || !emailChangeDraft.trim()}
+                    className="mt-3 rounded-full bg-soft-gold px-4 py-2 text-xs font-bold text-navy-primary hover:brightness-95 disabled:opacity-50"
+                  >
+                    {emailChangeBusy
+                      ? 'Sending confirmation...'
+                      : verificationCooldown > 0
+                        ? `Available in ${verificationCooldown >= 60
+                            ? `${Math.floor(verificationCooldown / 60)}m ${verificationCooldown % 60}s`
+                            : `${verificationCooldown}s`}`
+                        : 'Send confirmation link'}
+                  </button>
+                </form>
+              )}
             </div>
           )}
 
@@ -1089,7 +1218,13 @@ export default function StudentDashboard() {
         {profile.emailVerified && (
           <>
             {isApplicantOnboarding && (
-              <FreshmanPhaseOne profile={profile} showToast={showToast} onBooked={loadPortal} />
+              <FreshmanPhaseOne
+                profile={profile}
+                showToast={showToast}
+                onBooked={loadPortal}
+                isEnrollmentOpen={currentPeriod?.enrollmentOpen === true}
+                hasCurrentAcademicPeriod={Boolean(currentPeriod)}
+              />
             )}
             {(!isApplicantOnboarding || applicantChecklistAvailable) && (
               <>
@@ -1694,7 +1829,7 @@ export default function StudentDashboard() {
                               </td>
                               <td className="p-2">{offeringRoomLabel(enrollment)}</td>
                               <td className="p-2">{enrollment.instructor || 'To be announced'}</td>
-                              <td className="p-2">{enrollment.status}</td>
+                              <td className="p-2">{formatStatusLabel(enrollment.status)}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -1728,7 +1863,7 @@ export default function StudentDashboard() {
                             <td className="p-3 text-slate-800">{enr.units}</td>
                             <td className="p-3">
                               <span className="rounded-full border border-slate-200/80 bg-white/70 px-2.5 py-0.5 text-xs font-medium text-slate-700">
-                                {enr.status}
+                                {formatStatusLabel(enr.status)}
                               </span>
                             </td>
                             <td className="p-3">
@@ -1973,7 +2108,7 @@ export default function StudentDashboard() {
                                 </span>
                               ))}
                             </td>
-                            <td className="p-2">{enrollment.status}</td>
+                            <td className="p-2">{formatStatusLabel(enrollment.status)}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -1993,7 +2128,7 @@ export default function StudentDashboard() {
                   <div>
                     Enter a raw grade (<strong className="text-slate-900">0–100</strong>) to preview the{' '}
                     <strong className="text-slate-900">1.00–5.00</strong> grade point. Self-inputted grades stay{' '}
-                    <strong className="text-slate-900">UNVERIFIED</strong> until School Personnel confirms them.
+                    <strong className="text-slate-900">not yet verified</strong> until School Personnel confirms them.
                   </div>
                   <button
                     type="button"
@@ -2081,22 +2216,25 @@ export default function StudentDashboard() {
                                     <div className="text-xs text-slate-600">{item.subjectTitle}</div>
                                   </td>
                                   <td className="p-2.5 text-xs">
-                                    <span className="font-medium text-slate-800">{item.status}</span>
+                                    <span className="font-medium text-slate-800">{formatStatusLabel(item.status)}</span>
                                     {item.verificationStatus === 'UNVERIFIED' && (
                                       <span className="ml-1.5 rounded-full border border-slate-200 bg-white/80 px-2 py-0.5 text-[10px] font-medium text-slate-600">
-                                        UNVERIFIED
+                                        Not yet verified
                                       </span>
                                     )}
                                     {isVerified && (
                                       <span className="ml-1.5 rounded-full bg-slate-900 px-2 py-0.5 text-[10px] font-medium text-white">
-                                        VERIFIED
+                                        Verified
                                       </span>
                                     )}
                                   </td>
                                   <td className="p-2.5">
                                     <input
-                                      type="text"
+                                      type="number"
                                       inputMode="decimal"
+                                      min="0"
+                                      max="100"
+                                      step="0.01"
                                       placeholder="0–100"
                                       disabled={isVerified || savingCode === code || savingBatch}
                                       value={draftRaw}

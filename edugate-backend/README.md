@@ -145,6 +145,17 @@ New applicants use the student portal's document-submission appointment before c
 
 The backend enforces these transitions; frontend states are informational only. The relevant route groups are mounted at `/api/students` and `/api/faculty-appointments`.
 
+Appointment windows are fixed at 8:00 AM–12:00 PM and 1:00 PM–5:00 PM PHT.
+To close a specific date, create `appointmentClosures/{YYYY-MM-DD}` with
+`isClosed: true` and `closureType: HOLIDAY`, `CAMPUS_CLOSURE`, or `OTHER`;
+an optional `reason` is shown to students. A single time window can be
+deactivated in `appointmentSlots/{YYYY-MM-DD}__{AM_08_12|PM_01_05}` with
+`isOpen: false` and an optional `unavailableReason`. A configured capacity of
+zero closes a window. Appointment availability counts active `BOOKED` and
+`PENDING` records in `freshmanAppointments`, rather than relying on a possibly
+stale slot counter. Booking is also disabled unless the current academic period
+is open; the API enforces the same rule transactionally.
+
 ## Registration password policy
 
 New applicant passwords must contain 8–64 characters. Registration validates the limit in both the form and API before creating the Firebase Authentication user. No uppercase, lowercase, number, or symbol requirement is currently applied.

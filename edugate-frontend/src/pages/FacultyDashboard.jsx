@@ -3,6 +3,12 @@ import { apiFetch } from '../api'
 import ConfirmDialog from '../components/ConfirmDialog'
 import SignOutButton from '../components/SignOutButton'
 import { useToast } from '../components/toastContext'
+import {
+  getCreditedUnitsError,
+  getStudentLookupCodeError,
+  MAX_CREDITED_UNITS,
+} from '../utils/inputValidation'
+import { formatStatusLabel } from '../utils/displayLabels'
 
 const DEFAULT_DOCS = [
   { id: 'PSA_BIRTH', label: 'PSA Birth Certificate', category: 'CORE', required: true },
@@ -134,8 +140,9 @@ export default function FacultyDashboard() {
     setLookupError('')
 
     const trimmed = codeInput.trim()
-    if (!trimmed) {
-      setLookupError('Enter an enrollment code (e.g. ENR-2026-0001) or queue code first.')
+    const lookupErrorMessage = getStudentLookupCodeError(trimmed)
+    if (lookupErrorMessage) {
+      setLookupError(lookupErrorMessage)
       return
     }
 
@@ -269,15 +276,13 @@ export default function FacultyDashboard() {
   async function saveCreditedUnits(e) {
     e.preventDefault()
     if (!appt?.uid || classificationSaving) return
-    const units = Number(appt.isNewApplicant ? record?.verifiedCreditedUnits ?? 0 : creditedUnits)
-    if (
-      !Number.isFinite(units) ||
-      units < 0 ||
-      (!appt.isNewApplicant && creditedUnits.trim() === '')
-    ) {
-      setFormError('Enter a credited-unit total of zero or more.')
+    const unitsText = String(appt.isNewApplicant ? record?.verifiedCreditedUnits ?? 0 : creditedUnits)
+    const creditedUnitsError = getCreditedUnitsError(unitsText)
+    if (creditedUnitsError) {
+      setFormError(creditedUnitsError)
       return
     }
+    const units = Number(unitsText)
 
     setClassificationSaving(true)
     const res = await apiFetch(
@@ -303,7 +308,7 @@ export default function FacultyDashboard() {
         : prev
     )
     setFormError('')
-    toast.success(`Assigned ${res.studentType} based on ${res.creditedUnits} credited units.`)
+    toast.success(`Assigned ${formatStatusLabel(res.studentType)} based on ${res.creditedUnits} credited units.`)
   }
 
   async function reviewChecklistGrade(subjectCode, gradeDecision) {
@@ -407,9 +412,15 @@ export default function FacultyDashboard() {
   }
 
   const badge = SHIFT_BADGE[record?.shiftStatus] || {
-    text: record?.shiftStatus || 'Status',
+    text: formatStatusLabel(record?.shiftStatus),
     cls: 'bg-surface text-muted',
   }
+  const studentDisplayName =
+    typeof appt?.studentName === 'string' &&
+    appt.studentName.trim() &&
+    appt.studentName !== appt.uid
+      ? appt.studentName
+      : 'Name unavailable'
 
   return (
     <div className="mx-auto max-w-4xl px-4 py-6 sm:px-6 sm:py-8">
@@ -424,22 +435,25 @@ export default function FacultyDashboard() {
         />
       </div>
 
-      {/* Code Lookup (Enrollment Code / Queue Code / UID) */}
       <form
         onSubmit={runLookup}
+        noValidate
         className="mt-6 rounded-card border border-line bg-white p-4 sm:p-6"
       >
         <label htmlFor="student-code-input" className="block text-sm font-semibold text-ink">
-          Enter student enrollment number, queue code, or UID
+          Student enrollment number or appointment queue code
         </label>
         <p className="mt-1 text-xs text-muted sm:text-sm">
-          Find a New applicant by enrollment number, appointment queue code, or UID.
+          Find a new applicant by their enrollment number or appointment queue code.
         </p>
 
         <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
           <input
             id="student-code-input"
             type="text"
+            minLength={1}
+            maxLength={128}
+            required
             value={codeInput}
             disabled={searching || saving}
             onChange={(e) => setCodeInput(e.target.value)}
@@ -482,11 +496,11 @@ export default function FacultyDashboard() {
                   Enrollment # {appt.enrollmentNumber || '—'}
                   {appt.queueNumber ? ` · Queue ${appt.queueNumber}` : ''}
                 </p>
-                <h2 className="mt-0.5 text-xl font-bold text-ink">{appt.studentName}</h2>
+                <h2 className="mt-0.5 text-xl font-bold text-ink">{studentDisplayName}</h2>
                 <p className="text-sm text-muted">
                   {appt.programCode ? `${appt.programCode} · ` : ''}
-                  {appt.admitType || appt.applicantType} ·{' '}
-                  {appt.classificationStatus === 'ASSIGNED' ? appt.studentType : 'Classification pending'} · Year {appt.yearLevel}
+                  {formatStatusLabel(appt.admitType || appt.applicantType)} ·{' '}
+                  {appt.classificationStatus === 'ASSIGNED' ? formatStatusLabel(appt.studentType) : 'Classification pending'} · Year {appt.yearLevel}
                 </p>
               </div>
               <span className={`rounded-full px-3 py-1 text-xs font-semibold ${badge.cls}`}>
@@ -515,7 +529,7 @@ export default function FacultyDashboard() {
               <div>
                 <dt className="text-xs text-muted">Document-submission status</dt>
                 <dd className="mt-0.5 font-medium text-ink">
-                  {appt.documentSubmissionStatus || 'NOT_REQUESTED'}
+                  {formatStatusLabel(appt.documentSubmissionStatus || 'NOT_REQUESTED')}
                 </dd>
               </div>
               <div>
@@ -578,7 +592,7 @@ export default function FacultyDashboard() {
                               : `${Number(grade.grade).toFixed(2)} (${grade.rawGrade ?? '—'}%)`}
                           </td>
                           <td className="p-3">
-                            <div>{grade.status}</div>
+                            <div>{formatStatusLabel(grade.status)}</div>
                             {grade.reviewNotes && (
                               <div className="max-w-xs text-xs text-muted">{grade.reviewNotes}</div>
                             )}
@@ -640,6 +654,7 @@ export default function FacultyDashboard() {
                     <input
                       type="number"
                       min="0"
+                      max={MAX_CREDITED_UNITS}
                       step="0.01"
                       value={
                         appt.isNewApplicant
@@ -649,8 +664,12 @@ export default function FacultyDashboard() {
                       readOnly={appt.isNewApplicant}
                       disabled={classificationSaving || saving || appt.isNewApplicant}
                       onChange={(e) => setCreditedUnits(e.target.value)}
+                      aria-describedby="credited-units-help"
                       className="rounded-xl bg-surface px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60"
                     />
+                    <span id="credited-units-help" className="sr-only">
+                      Enter credited units as a number from 0 to {MAX_CREDITED_UNITS}.
+                    </span>
                   </label>
                   <button
                     type="submit"
@@ -672,7 +691,7 @@ export default function FacultyDashboard() {
               )}
               {appt.classificationStatus === 'ASSIGNED' && (
                 <p className="mt-3 text-sm text-ink">
-                  Assigned {appt.studentType} with {appt.academicCreditedUnits ?? 0} credited units.
+                  Assigned {formatStatusLabel(appt.studentType)} with {appt.academicCreditedUnits ?? 0} credited units.
                 </p>
               )}
             </section>
@@ -720,7 +739,7 @@ export default function FacultyDashboard() {
                           {enrollment.schedule || 'To be announced'}
                           <div className="text-xs text-muted">{enrollment.room || 'Room TBA'}</div>
                         </td>
-                        <td className="p-3">{enrollment.status}</td>
+                        <td className="p-3">{formatStatusLabel(enrollment.status)}</td>
                         <td className="p-3">
                           {enrollment.status === 'PENDING_FACULTY_CHECK' ? (
                             <div className="flex flex-wrap gap-2">
@@ -779,7 +798,7 @@ export default function FacultyDashboard() {
                       />
                       <span className="flex-1 font-medium text-ink">{doc.label}</span>
                       <span className="text-[10px] font-semibold text-muted">
-                        {isChecked ? 'RECEIVED' : doc.category === 'CORE' ? 'CORE' : 'FOLLOW-UP'}
+                        {isChecked ? 'Received' : doc.category === 'CORE' ? 'Required' : 'Follow-up'}
                       </span>
                     </label>
                     {doc.category === 'FOLLOW_UP' && (

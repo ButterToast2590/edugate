@@ -4,10 +4,13 @@ import { createPortal } from 'react-dom'
 import { signInWithEmailAndPassword, signOut } from 'firebase/auth'
 import { auth } from '../firebase'
 import shared from 'edugate-shared'
+import { getPortalPathForRole } from '../utils/portalPaths'
 
 const PERSONNEL_ROLES = ['admin', 'faculty', 'cashier']
 const API = import.meta.env.VITE_API_URL || 'http://localhost:5000'
 const FORGOT_PASSWORD_COOLDOWN_SECONDS = 60
+const MAX_EMAIL_LENGTH = 254
+const MAX_LOGIN_PASSWORD_LENGTH = 4096
 
 export default function LoginPortalModal({ initialPortalRole, onClose }) {
   const navigate = useNavigate()
@@ -86,6 +89,14 @@ export default function LoginPortalModal({ initialPortalRole, onClose }) {
   async function handleLogin(e) {
     e.preventDefault()
     setError('')
+    if (email.length > MAX_EMAIL_LENGTH) {
+      setError(`Email address must be ${MAX_EMAIL_LENGTH} characters or fewer.`)
+      return
+    }
+    if (password.length > MAX_LOGIN_PASSWORD_LENGTH) {
+      setError(`Password must be ${MAX_LOGIN_PASSWORD_LENGTH} characters or fewer.`)
+      return
+    }
     setIsLoginRequestLoading(true)
     try {
       const cred = await signInWithEmailAndPassword(auth, email, password)
@@ -103,7 +114,7 @@ export default function LoginPortalModal({ initialPortalRole, onClose }) {
         )
         return
       }
-      navigate('/' + role)
+      navigate(getPortalPathForRole(role))
     } catch {
       setError('Incorrect email or password.')
     } finally {
@@ -168,6 +179,7 @@ export default function LoginPortalModal({ initialPortalRole, onClose }) {
             <input
               type="email"
               value={email}
+              maxLength={MAX_EMAIL_LENGTH}
               onChange={(e) => {
                 setEmail(e.target.value)
                 setError('')
@@ -181,6 +193,7 @@ export default function LoginPortalModal({ initialPortalRole, onClose }) {
               <input
                 type={isPasswordVisible ? 'text' : 'password'}
                 value={password}
+                maxLength={MAX_LOGIN_PASSWORD_LENGTH}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Password"
                 className={field + ' pr-16'}

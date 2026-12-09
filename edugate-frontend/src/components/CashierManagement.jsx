@@ -19,6 +19,7 @@ const {
 } = shared
 
 const emptyForm = { firstName: '', lastName: '', email: '', contactNumber: '' }
+const MAX_APSO_EMAIL_LENGTH = 52
 const cashierName = (cashier) =>
   [cashier.firstName, cashier.lastName].filter(Boolean).join(' ') || '(no name yet)'
 
@@ -26,6 +27,12 @@ async function readCashierAccounts() {
   const data = await apiFetch('/api/cashier-accounts')
   if (!Array.isArray(data)) {
     return { cashiers: null, error: data?.error || MESSAGES.misunderstood }
+  }
+  if (data.some((cashier) => !cashier || typeof cashier.uid !== 'string' || !cashier.uid.trim())) {
+    return {
+      cashiers: null,
+      error: 'A Cashier account has incomplete details. Refresh the page or contact an administrator.',
+    }
   }
   return {
     cashiers: data.map((cashier) => ({
@@ -257,6 +264,7 @@ export default function CashierManagement() {
         <input
           className="min-w-0 flex-1 rounded-xl border border-line bg-white px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-ios-blue"
           placeholder="Search by name or email"
+          maxLength={254}
           value={search}
           onChange={(event) => setSearch(event.target.value)}
         />
@@ -335,27 +343,27 @@ export default function CashierManagement() {
             </>
           )}
         >
-          <form id="cashier-form" onSubmit={handleSubmit} className="space-y-4">
+          <form id="cashier-form" noValidate onSubmit={handleSubmit} className="space-y-4">
             {formError && <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{formError}</p>}
             <label className={label}>
               First name
-              <input className={fieldClass('firstName')} value={form.firstName} onChange={set('firstName')} maxLength={50} disabled={busy} required />
+              <input className={fieldClass('firstName')} value={form.firstName} onChange={set('firstName')} minLength={2} maxLength={50} disabled={busy} required />
               {fieldErrors.firstName && <span role="alert" className="text-sm font-normal text-red-600">{fieldErrors.firstName}</span>}
             </label>
             <label className={label}>
               Last name
-              <input className={fieldClass('lastName')} value={form.lastName} onChange={set('lastName')} maxLength={50} disabled={busy} required />
+              <input className={fieldClass('lastName')} value={form.lastName} onChange={set('lastName')} minLength={2} maxLength={50} disabled={busy} required />
               {fieldErrors.lastName && <span role="alert" className="text-sm font-normal text-red-600">{fieldErrors.lastName}</span>}
             </label>
             <label className={label}>
               APSO email
-              <input type="email" className={fieldClass('email')} value={form.email} onChange={set('email')} maxLength={55} disabled={busy} required />
+              <input type="email" className={fieldClass('email')} value={form.email} onChange={set('email')} maxLength={MAX_APSO_EMAIL_LENGTH} disabled={busy} required />
               {fieldErrors.email && <span role="alert" className="text-sm font-normal text-red-600">{fieldErrors.email}</span>}
               <span className="text-xs font-normal text-muted">A temporary password will be shown once after saving.</span>
             </label>
             <label className={label}>
               Contact number (optional)
-              <input type="tel" inputMode="numeric" placeholder="e.g. 09171234567" className={fieldClass('contactNumber')} value={form.contactNumber} onChange={set('contactNumber')} maxLength={11} disabled={busy} />
+              <input type="tel" inputMode="numeric" placeholder="e.g. 09171234567" className={fieldClass('contactNumber')} value={form.contactNumber} onChange={set('contactNumber')} minLength={11} maxLength={11} disabled={busy} />
               {fieldErrors.contactNumber && <span role="alert" className="text-sm font-normal text-red-600">{fieldErrors.contactNumber}</span>}
             </label>
           </form>

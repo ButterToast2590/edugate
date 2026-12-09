@@ -3,6 +3,18 @@ const { getAuth } = require('firebase-admin/auth')
 const { getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
 const { HttpError, sendError } = require('edugate-shared')
+const { isEnrollmentOpen } = require('./academicPeriods')
+const {
+  countActiveAppointmentsForSlot,
+  getCampusDate,
+  getCampusOfficeStatus,
+  getConfiguredSlotCapacity,
+  getDateClosureReason,
+  getSlotClosureReason,
+  getTodayInCampusTimezone,
+  hasAppointmentWindowEnded,
+  isValidAppointmentDate,
+} = require('../lib/appointmentSchedule')
 
 const router = express.Router()
 const db = getFirestore()
@@ -29,22 +41,6 @@ function isNewApplicant(userData) {
   )
 }
 
-function isValidDateYMD(dateStr) {
-  const value = String(dateStr || '').trim()
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
-  const parsed = new Date(`${value}T00:00:00.000Z`)
-  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
-}
-
-function getManilaTodayYMD() {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Manila',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date())
-}
-
 function slotDocId(dateStr, windowId) {
   return `${dateStr}__${windowId}`
 }
@@ -69,20 +65,74 @@ router.get('/me/appointment-slots', requireRole('student'), async (req, res) => 
   try {
     FIXED_TIME_WINDOWS.forEach(assertOperatingWindow)
     const uid = req.user.uid
-    const dateStr = isValidDateYMD(req.query.date) ? String(req.query.date).trim() : getManilaTodayYMD()
-    const userSnap = await db.collection('users').doc(uid).get()
+    const requestedDate = req.query.date === undefined ? getTodayInCampusTimezone() : String(req.query.date).trim()
+    if (!isValidAppointmentDate(requestedDate)) {
+      throw new HttpError(400, 'Choose a valid appointment date.', 'date')
+    }
+    const dateStr = requestedDate
+    const today = getTodayInCampusTimezone()
+    if (dateStr < today) {
+      throw new HttpError(400, 'This visit date is in the past. Choose today or a future date.', 'date')
+    }
+
+    const [userSnap, slotSnaps, closureSnap, dayAppointmentsSnap, apptSnap, currentPeriodsSnap] =
+      await Promise.all([
+        db.collection('users').doc(uid).get(),
+        Promise.all(
+          FIXED_TIME_WINDOWS.map((window) =>
+            db.collection('appointmentSlots').doc(slotDocId(dateStr, window.id)).get()
+          )
+        ),
+        db.collection('appointmentClosures').doc(dateStr).get(),
+        db.collection('freshmanAppointments').where('date', '==', dateStr).get(),
+        db.collection('freshmanAppointments').doc(uid).get(),
+        db.collection('academicPeriods').where('isCurrent', '==', true).limit(1).get(),
+      ])
     if (!userSnap.exists || !isNewApplicant(userSnap.data())) {
       throw new HttpError(403, 'Document appointments are available to new applicants only')
     }
 
-    const slotSnaps = await Promise.all(
-      FIXED_TIME_WINDOWS.map((w) => db.collection('appointmentSlots').doc(slotDocId(dateStr, w.id)).get())
-    )
+    const closureReason = getDateClosureReason(closureSnap.exists ? closureSnap.data() : null)
+    const currentPeriod = currentPeriodsSnap.docs[0]?.data()
+    const enrollmentOpen = currentPeriod ? isEnrollmentOpen(currentPeriod) : false
+    const maximumDate = currentPeriod ? getCampusDate(currentPeriod.enrollmentEnd) : ''
+    if (enrollmentOpen && !isValidAppointmentDate(maximumDate)) {
+      throw new HttpError(503, 'The enrollment closing date could not be verified. Appointment scheduling is unavailable.')
+    }
+    if (maximumDate && dateStr > maximumDate) {
+      throw new HttpError(
+        400,
+        `Choose a visit date on or before ${maximumDate}, the enrollment closing date.`,
+        'date'
+      )
+    }
+    const enrollmentClosedReason = currentPeriodsSnap.empty
+      ? 'No active academic period is configured. Appointment scheduling is unavailable.'
+      : 'Enrollment is closed. Appointment scheduling is unavailable until enrollment opens.'
+    const dayAppointments = dayAppointmentsSnap.docs.map((appointmentSnapshot) => appointmentSnapshot.data())
+    const campusOfficeStatus = getCampusOfficeStatus()
+    const todayShiftsEnded =
+      dateStr === today &&
+      FIXED_TIME_WINDOWS.every((window) =>
+        hasAppointmentWindowEnded(dateStr, window.endHour)
+      )
 
     const slots = FIXED_TIME_WINDOWS.map((w, idx) => {
       const snap = slotSnaps[idx]
-      const bookedCount = snap.exists ? Number(snap.data().bookedCount || 0) : 0
-      const cap = snap.exists && snap.data().capacity ? Number(snap.data().capacity) : w.capacity
+      const slotConfiguration = snap.exists ? snap.data() : null
+      const bookedCount = countActiveAppointmentsForSlot(dayAppointments, dateStr, w.id)
+      const capacity = getConfiguredSlotCapacity(slotConfiguration, w.capacity)
+      const isFull = bookedCount >= capacity
+      const slotClosureReason = getSlotClosureReason(slotConfiguration)
+      const windowEnded = hasAppointmentWindowEnded(dateStr, w.endHour)
+      const unavailableReason = !enrollmentOpen
+        ? enrollmentClosedReason
+        : closureReason ||
+          slotClosureReason ||
+          (windowEnded
+            ? `The ${w.id.startsWith('AM') ? 'morning' : 'afternoon'} appointment window has ended for today. Choose the next available open day.`
+            : '') ||
+          (isFull ? 'No remaining capacity in this time window.' : '')
       return {
         id: w.id,
         label: w.label,
@@ -91,20 +141,32 @@ router.get('/me/appointment-slots', requireRole('student'), async (req, res) => 
         endHour: w.endHour,
         startAt: buildSlotISO(dateStr, w.startHour),
         endAt: buildSlotISO(dateStr, w.endHour),
-        capacity: cap,
+        capacity,
         bookedCount,
-        remaining: Math.max(0, cap - bookedCount),
-        isFull: bookedCount >= cap,
+        remaining: Math.max(0, capacity - bookedCount),
+        isFull,
+        isOpen: !slotClosureReason,
+        isAvailable:
+          enrollmentOpen && !closureReason && !slotClosureReason && !windowEnded && !isFull,
+        unavailableReason,
       }
     })
 
-    const apptSnap = await db.collection('freshmanAppointments').doc(uid).get()
     const appointment = apptSnap.exists && apptSnap.data().status !== 'CANCELLED' ? apptSnap.data() : null
 
     return res.json({
       date: dateStr,
+      maximumDate,
+      enrollmentOpen,
+      enrollmentClosedReason: enrollmentOpen ? '' : enrollmentClosedReason,
+      campusOfficeStatus,
+      todayShiftsEnded,
+      dateAvailability: {
+        isAvailable: !closureReason,
+        unavailableReason: closureReason,
+      },
       holidayNote:
-        'Fixed schedule is 8:00 AM – 12:00 PM and 1:00 PM – 5:00 PM (PHT). Schedules and priority lane hours may differ on holidays or campus closures.',
+        'Fixed appointment windows are 8:00 AM – 12:00 PM and 1:00 PM – 5:00 PM (PHT). Configured holidays and campus closures are unavailable.',
       gracePeriodMinutes: 20,
       requiredDocs: REQUIRED_FRESHMAN_DOCS,
       slots,
@@ -123,13 +185,19 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
     if (!authUser.emailVerified) {
       throw new HttpError(403, 'Verify your email address before requesting an appointment')
     }
-    const { date, windowId, checkedDocIds, toFollowDocIds } = req.body || {}
+    const {
+      date: requestedDate,
+      windowId,
+      checkedDocIds,
+      toFollowDocIds,
+    } = req.body || {}
+    const date = typeof requestedDate === 'string' ? requestedDate.trim() : ''
 
-    if (!isValidDateYMD(date)) {
+    if (!isValidAppointmentDate(date)) {
       throw new HttpError(400, 'Please choose a valid appointment date', 'date')
     }
-    if (date < getManilaTodayYMD()) {
-      throw new HttpError(400, 'Cannot book a past date', 'date')
+    if (date < getTodayInCampusTimezone()) {
+      throw new HttpError(400, 'This visit date is in the past. Choose today or a future date.', 'date')
     }
 
     const win = FIXED_TIME_WINDOWS.find((w) => w.id === windowId)
@@ -162,18 +230,66 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
     const userRef = db.collection('users').doc(uid)
     const apptRef = db.collection('freshmanAppointments').doc(uid)
     const targetSlotRef = db.collection('appointmentSlots').doc(slotDocId(date, win.id))
+    const closureRef = db.collection('appointmentClosures').doc(date)
+    const currentPeriodsQuery = db.collection('academicPeriods').where('isCurrent', '==', true).limit(1)
+    const dayAppointmentsQuery = db.collection('freshmanAppointments').where('date', '==', date)
 
     const savedAppointment = await db.runTransaction(async (tx) => {
       assertOperatingWindow(win)
-      const [userSnap, existingApptSnap, targetSlotSnap] = await Promise.all([
+      if (date < getTodayInCampusTimezone()) {
+        throw new HttpError(400, 'This visit date is in the past. Choose today or a future date.', 'date')
+      }
+      const [
+        userSnap,
+        existingApptSnap,
+        targetSlotSnap,
+        closureSnap,
+        currentPeriodsSnap,
+        dayAppointmentsSnap,
+      ] = await Promise.all([
         tx.get(userRef),
         tx.get(apptRef),
         tx.get(targetSlotRef),
+        tx.get(closureRef),
+        tx.get(currentPeriodsQuery),
+        tx.get(dayAppointmentsQuery),
       ])
 
       if (!userSnap.exists) {
         throw new HttpError(404, 'Student profile not found')
       }
+      const currentPeriod = currentPeriodsSnap.docs[0]?.data()
+      if (!currentPeriod || !isEnrollmentOpen(currentPeriod)) {
+        throw new HttpError(
+          409,
+          currentPeriodsSnap.empty
+            ? 'No active academic period is configured. Appointment scheduling is unavailable.'
+            : 'Enrollment is closed. Appointment scheduling is unavailable until enrollment opens.'
+        )
+      }
+      const maximumDate = getCampusDate(currentPeriod.enrollmentEnd)
+      if (!isValidAppointmentDate(maximumDate)) {
+        throw new HttpError(503, 'The enrollment closing date could not be verified. Appointment scheduling is unavailable.')
+      }
+      if (date > maximumDate) {
+        throw new HttpError(
+          400,
+          `Choose a visit date on or before ${maximumDate}, the enrollment closing date.`,
+          'date'
+        )
+      }
+      if (hasAppointmentWindowEnded(date, win.endHour)) {
+        throw new HttpError(
+          409,
+          `The ${win.id.startsWith('AM') ? 'morning' : 'afternoon'} appointment window has ended for today. Choose the next available open day.`,
+          'windowId'
+        )
+      }
+      const closureReason = getDateClosureReason(closureSnap.exists ? closureSnap.data() : null)
+      if (closureReason) {
+        throw new HttpError(409, closureReason, 'date')
+      }
+
       const userData = userSnap.data()
       if (!isNewApplicant(userData)) {
         throw new HttpError(403, 'Document appointments are available to new applicants only')
@@ -201,6 +317,19 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
       const sameSlotAsBefore =
         prevAppt && prevAppt.date === date && prevAppt.windowId === win.id
 
+      const slotConfiguration = targetSlotSnap.exists ? targetSlotSnap.data() : null
+      const slotClosureReason = getSlotClosureReason(slotConfiguration)
+      if (slotClosureReason) {
+        throw new HttpError(409, slotClosureReason, 'windowId')
+      }
+
+      const currentBooked = countActiveAppointmentsForSlot(
+        dayAppointmentsSnap.docs.map((appointmentSnapshot) => appointmentSnapshot.data()),
+        date,
+        win.id
+      )
+      const capacity = getConfiguredSlotCapacity(slotConfiguration, win.capacity)
+
       if (prevAppt && !sameSlotAsBefore && prevAppt.date && prevAppt.windowId) {
         const prevSlotRef = db.collection('appointmentSlots').doc(slotDocId(prevAppt.date, prevAppt.windowId))
         const prevSlotSnap = await tx.get(prevSlotRef)
@@ -210,17 +339,11 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
         }
       }
 
-      const currentBooked = targetSlotSnap.exists ? Number(targetSlotSnap.data().bookedCount || 0) : 0
-      const cap =
-        targetSlotSnap.exists && targetSlotSnap.data().capacity
-          ? Number(targetSlotSnap.data().capacity)
-          : win.capacity
-
-      if (!sameSlotAsBefore && currentBooked >= cap) {
+      if (!sameSlotAsBefore && currentBooked >= capacity) {
         throw new HttpError(409, 'That time slot just reached full capacity. Pick another slot.')
       }
 
-      const nextBooked = sameSlotAsBefore ? Math.max(1, currentBooked) : currentBooked + 1
+      const nextBooked = sameSlotAsBefore ? currentBooked : currentBooked + 1
       const queueNumber =
         sameSlotAsBefore && prevAppt.queueNumber
           ? prevAppt.queueNumber
@@ -265,7 +388,7 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
           date,
           windowId: win.id,
           label: win.label,
-          capacity: cap,
+          capacity,
           bookedCount: nextBooked,
           updatedAt: now,
         },
