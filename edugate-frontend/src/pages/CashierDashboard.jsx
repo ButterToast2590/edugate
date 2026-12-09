@@ -67,7 +67,9 @@ export default function CashierDashboard() {
     setPaymentPlanId(
       result.payment?.paymentPlanKey || result.assessment?.selectedPlan?.id || 'LOW'
     )
-    setPaymentMethod(result.payment?.paymentMethod || 'CASH')
+    setPaymentMethod(
+      result.payment?.paymentMethod || result.assessment?.paymentMethod || 'CASH'
+    )
   }
 
   async function processPayment() {
@@ -112,8 +114,9 @@ export default function CashierDashboard() {
   }
 
   const cashierPaymentOptions = (record?.cashierPaymentOptions || []).filter(Boolean)
-  const selectedPlan = cashierPaymentOptions.find((option) => option.id === paymentPlanId)
   const studentSelectedPlan = record?.assessment?.selectedPlan
+  const selectedPlan =
+    cashierPaymentOptions.find((option) => option.id === paymentPlanId) || studentSelectedPlan
 
   return (
     <main className="playful-page-background min-h-screen px-4 py-8 text-ink sm:px-6">
@@ -277,23 +280,20 @@ export default function CashierDashboard() {
               <section className="rounded-card border border-line bg-white p-5 shadow-sm sm:p-6 print:hidden">
                 <h2 className="text-lg font-semibold">Process payment</h2>
                 <p className="mt-1 text-sm text-muted">
-                  Choose the plan being settled at the counter. The exact amount due is recalculated from the assessment.
+                  Confirm the student&apos;s saved plan and payment method. The exact amount due is recalculated from the assessment.
                 </p>
-                <label className="mt-4 flex flex-col gap-1.5 text-sm font-medium">
-                  Payment plan
-                  <select
-                    value={paymentPlanId}
-                    disabled={processing || record.status === 'PAID'}
-                    onChange={(event) => setPaymentPlanId(event.target.value)}
-                    className="rounded-xl border border-line bg-surface px-3.5 py-2.5 outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60"
-                  >
-                    {cashierPaymentOptions.map((option) => (
-                      <option key={option.id} value={option.id}>
-                        {option.label} ({option.percentage}%)
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                  <div className="rounded-xl border border-[#D8CBB4] bg-[#FCFBF8] p-4">
+                    <p className="text-xs font-medium text-muted">Student-selected payment plan</p>
+                    <p className="mt-1 font-semibold text-navy-primary">{studentSelectedPlan?.label || selectedPlan?.label}</p>
+                  </div>
+                  <div className="rounded-xl border border-[#D8CBB4] bg-[#FCFBF8] p-4">
+                    <p className="text-xs font-medium text-muted">Student-selected payment method</p>
+                    <p className="mt-1 font-semibold text-navy-primary">
+                      {paymentMethod === 'EWALLET' ? 'E-Wallet' : paymentMethod === 'BANK_TRANSFER' ? 'Bank Transfer' : paymentMethod === 'CHECK' ? 'Check' : 'Cash / Over-the-Counter'}
+                    </p>
+                  </div>
+                </div>
                 <div className="mt-4 rounded-xl bg-surface p-4">
                   <p className="text-sm text-muted">{selectedPlan?.label || 'Choose a plan'}</p>
                   <p className="mt-1 text-3xl font-bold">
@@ -303,20 +303,6 @@ export default function CashierDashboard() {
                     Exact amount due · Remaining assessment: {formatCurrency(selectedPlan?.remainingCents)}
                   </p>
                 </div>
-                <label className="mt-4 flex flex-col gap-1.5 text-sm font-medium">
-                  Payment method
-                  <select
-                    value={paymentMethod}
-                    disabled={processing || record.status === 'PAID'}
-                    onChange={(event) => setPaymentMethod(event.target.value)}
-                    className="rounded-xl border border-line bg-surface px-3.5 py-2.5 outline-none focus:ring-2 focus:ring-ios-blue disabled:opacity-60"
-                  >
-                    <option value="CASH">Cash</option>
-                    <option value="BANK_TRANSFER">Bank transfer</option>
-                    <option value="EWALLET">GCash / E-Wallet</option>
-                    <option value="CHECK">Check</option>
-                  </select>
-                </label>
                 <label className="mt-4 flex flex-col gap-1.5 text-sm font-medium">
                   Official Receipt (OR) / Reference Number
                   <input

@@ -28,6 +28,13 @@ function isValidAppointmentDate(value) {
   return Number.isFinite(parsedDate.getTime()) && parsedDate.toISOString().slice(0, 10) === dateText
 }
 
+function getEnrollmentPeriodDateError(visitDate, enrollmentStartDate, enrollmentEndDate) {
+  if (visitDate < enrollmentStartDate || visitDate > enrollmentEndDate) {
+    return `Choose a visit date between ${enrollmentStartDate} and ${enrollmentEndDate}, within the active enrollment period.`
+  }
+  return ''
+}
+
 function getTodayInCampusTimezone(now = new Date()) {
   const dateParts = getCampusDateParts(now)
   const year = dateParts.find((part) => part.type === 'year')?.value
@@ -147,6 +154,7 @@ module.exports = {
   getCampusMinutesAfterMidnight,
   getConfiguredSlotCapacity,
   getDateClosureReason,
+  getEnrollmentPeriodDateError,
   getSlotClosureReason,
   getTodayInCampusTimezone,
   hasAppointmentWindowEnded,

@@ -20,11 +20,11 @@ import shared from 'edugate-shared'
 import { readSessionValue, writeSessionValue } from '../utils/safeSessionState'
 import { isValidPercentageGrade } from '../utils/inputValidation'
 
-export const QUICK_SCORES = [95, 90, 85, 80, 75]
+const QUICK_SCORES = [95, 90, 85, 80, 75]
 const STUDENT_TABS = ['enroll', 'checklist', 'enrollment', 'payment']
 const { readStudentEmail } = shared
 
-export function previewGradeFromRaw(rawText) {
+function previewGradeFromRaw(rawText) {
   const trimmed = String(rawText ?? '').trim()
   if (!trimmed) {
     return { valid: false, empty: true, gradePoint: null, error: null }
@@ -48,7 +48,7 @@ export function previewGradeFromRaw(rawText) {
   return { valid: true, empty: false, gradePoint: gp, error: null }
 }
 
-export function formatDeadlinePH(iso) {
+function formatDeadlinePH(iso) {
   if (!iso) return 'No deadline set'
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
@@ -167,6 +167,7 @@ export default function StudentDashboard() {
   )
   const [paymentAssessment, setPaymentAssessment] = useState(null)
   const [paymentPlanKey, setPaymentPlanKey] = useState('')
+  const [paymentMethod, setPaymentMethod] = useState('CASH')
   const [paymentLoading, setPaymentLoading] = useState(false)
   const [paymentSaving, setPaymentSaving] = useState(false)
   const [paymentError, setPaymentError] = useState('')
@@ -237,6 +238,7 @@ export default function StudentDashboard() {
       }
       setPaymentAssessment(res.paymentAssessment || null)
       setPaymentPlanKey(res.paymentAssessment?.selectedPlan?.id || '')
+      setPaymentMethod(res.paymentAssessment?.paymentMethod || 'CASH')
       if (res.currentPeriod?.periodKey && !res.cashierConfirmation) {
         apiFetch('/api/students/me/cashier-confirmation', { method: 'POST' })
           .then((cashierResult) => {
@@ -388,7 +390,9 @@ export default function StudentDashboard() {
       return
     }
     setPaymentAssessment(result.assessment)
+    setPaymentMethod(result.assessment?.paymentMethod || paymentMethod)
     setPaymentPlanKey(result.assessment?.selectedPlan?.id || '')
+    setPaymentMethod(result.assessment?.paymentMethod || 'CASH')
   }
 
   async function savePaymentPlan() {
@@ -397,7 +401,7 @@ export default function StudentDashboard() {
     setPaymentError('')
     const result = await apiFetch('/api/students/me/payment-plan', {
       method: 'POST',
-      body: JSON.stringify({ planId: paymentPlanKey }),
+      body: JSON.stringify({ planId: paymentPlanKey, paymentMethod }),
     })
     setPaymentSaving(false)
     if (result.error) {
@@ -459,6 +463,7 @@ export default function StudentDashboard() {
   const isProfileEmailVerified = data?.profile?.emailVerified
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Initial portal load hydrates async server state.
     loadPortal()
   }, [])
 
@@ -1229,6 +1234,8 @@ export default function StudentDashboard() {
                 onBooked={loadPortal}
                 isEnrollmentOpen={currentPeriod?.enrollmentOpen === true}
                 hasCurrentAcademicPeriod={Boolean(currentPeriod)}
+                enrollmentStart={currentPeriod?.enrollmentStart || ''}
+                enrollmentEnd={currentPeriod?.enrollmentEnd || ''}
               />
             )}
             {(!isApplicantOnboarding || applicantChecklistAvailable) && (
@@ -1555,7 +1562,7 @@ export default function StudentDashboard() {
                                                   ))}
                                                 </td>
                                                 <td className="p-2.5 text-slate-700">{offeringRoomLabel(offering)}</td>
-                                                <td className="p-2.5 text-slate-700">{offering.instructor || 'To be announced'}</td>
+                                                <td className="p-2.5 text-slate-700">{formatInstructorName(offering.instructor) || 'To be announced'}</td>
                                                 <td className="p-2.5 text-slate-700">
                                                   {offering.unitsAvailable === false ? 'Unavailable' : offering.units}
                                                 </td>
@@ -1613,7 +1620,7 @@ export default function StudentDashboard() {
                                       ))}
                                     </td>
                                     <td className="p-3">{offeringRoomLabel(offering)}</td>
-                                    <td className="p-3">{offering.instructor || 'To be announced'}</td>
+                                    <td className="p-3">{formatInstructorName(offering.instructor) || 'To be announced'}</td>
                                     <td className="p-3">
                                       {offering.unitsAvailable === false ? 'Unavailable' : offering.units}
                                     </td>
@@ -1980,6 +1987,20 @@ export default function StudentDashboard() {
                         </button>
                       ))}
                     </div>
+                    <label className="mt-4 flex max-w-md flex-col gap-1.5 text-sm font-medium text-slate-800">
+                      How will you pay?
+                      <select
+                        value={paymentMethod}
+                        disabled={paymentSaving || data.cashierConfirmation?.status === 'PAID'}
+                        onChange={(event) => setPaymentMethod(event.target.value)}
+                        className="rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-slate-900 outline-none focus:border-navy-primary focus:ring-2 focus:ring-soft-gold/60 disabled:opacity-60"
+                      >
+                        <option value="CASH">Cash / Over-the-Counter</option>
+                        <option value="EWALLET">E-Wallet</option>
+                        <option value="BANK_TRANSFER">Bank Transfer</option>
+                        <option value="CHECK">Check</option>
+                      </select>
+                    </label>
                     {data.paymentSummary ? (
                       <p role="status" className="mt-4 rounded-xl bg-emerald-50 px-3.5 py-2.5 text-sm text-emerald-900">
                         Settled by Cashier: <strong>
@@ -1988,7 +2009,9 @@ export default function StudentDashboard() {
                       </p>
                     ) : activePaymentAssessment.selectedPlan && (
                       <p role="status" className="mt-4 rounded-xl bg-emerald-50 px-3.5 py-2.5 text-sm text-emerald-900">
-                        Saved plan: <strong>{activePaymentAssessment.selectedPlan.label}</strong>. Your Cashier code is ready.
+                        Saved plan: <strong>{activePaymentAssessment.selectedPlan.label}</strong>.
+                        Payment method: <strong>{paymentMethod === 'EWALLET' ? 'E-Wallet' : paymentMethod === 'BANK_TRANSFER' ? 'Bank Transfer' : paymentMethod === 'CHECK' ? 'Check' : 'Cash / Over-the-Counter'}</strong>.
+                        Your Cashier code is <strong className="font-mono tracking-widest">{data.cashierConfirmation?.code || 'being prepared'}</strong>.
                       </p>
                     )}
                     <div className="mt-5 flex flex-wrap items-center justify-between gap-3">

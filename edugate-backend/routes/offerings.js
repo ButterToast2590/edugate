@@ -294,6 +294,7 @@ router.get('/', requireRole('admin', 'faculty', 'cashier', 'student'), async (re
       (a, b) =>
         a.subjectCode.localeCompare(b.subjectCode) || a.section.localeCompare(b.section)
     )
+    res.set('Cache-Control', 'no-store')
     res.json(list)
   } catch (err) {
     sendError(res, err)

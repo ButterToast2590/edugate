@@ -20,7 +20,12 @@ const {
   canonicalSubjectCode,
   readSubjectUnits,
 } = require('../lib/courseRecordLookup')
-const { calculateAssessment, findPaymentOption } = require('../lib/paymentAssessment')
+const {
+  calculateAssessment,
+  findPaymentOption,
+  loadPaymentPlanPercentages,
+  paymentPlanPercentagesFromAssessment,
+} = require('../lib/paymentAssessment')
 const {
   MAX_STUDENT_LOAD_UNITS,
   checklistEntryState,
@@ -339,7 +344,14 @@ function readBatchCode(value) {
   return batchCode
 }
 
-function buildApprovedLoadAssessment(student, periodKey, periodLabel, periodEnrollments, feeSchedule) {
+function buildApprovedLoadAssessment(
+  student,
+  periodKey,
+  periodLabel,
+  periodEnrollments,
+  feeSchedule,
+  paymentPlanPercentages
+) {
   const pendingRequests = periodEnrollments.filter(
     (enrollment) => !['APPROVED', 'REJECTED', 'DROPPED'].includes(enrollment.status)
   )
@@ -363,7 +375,8 @@ function buildApprovedLoadAssessment(student, periodKey, periodLabel, periodEnro
   const assessment = calculateAssessment(
     units,
     feeSchedule.tuitionRateCents,
-    feeSchedule.fixedFees
+    feeSchedule.fixedFees,
+    paymentPlanPercentages
   )
   return {
     ...assessment,
@@ -1389,6 +1402,7 @@ router.get('/me', requireRole('student'), async (req, res) => {
       .map((doc) => ({ id: doc.id, ...doc.data() }))
       .sort((a, b) => String(a.subjectCode || '').localeCompare(String(b.subjectCode || '')))
 
+    res.set('Cache-Control', 'no-store')
     res.json({
       profile: {
         uid: rawProfile.uid,
@@ -1552,12 +1566,14 @@ router.get('/me/payment-assessment', requireRole('student'), async (req, res) =>
     const periodEnrollments = enrollmentsSnapshot.docs
       .map((document) => ({ id: document.id, ...document.data() }))
       .filter((enrollment) => enrollment.periodKey === currentPeriod.id)
-    const [feeScheduleSnapshot, handoffSnapshot] = await Promise.all([
+    const [feeScheduleSnapshot, handoffSnapshot, previousAssessmentSnapshot, currentPlanPercentages] = await Promise.all([
       db.collection('tuitionFeeSchedules').doc(`${currentPeriod.id}__${student.programCode}`).get(),
       db
         .collection(CASHIER_HANDOFF_COLLECTION)
         .doc(cashierHandoffDocumentId(uid, currentPeriod.id))
         .get(),
+      db.collection('studentAssessments').doc(`${uid}__${currentPeriod.id}`).get(),
+      loadPaymentPlanPercentages(db),
     ])
     if (
       handoffSnapshot.exists &&
@@ -1566,12 +1582,22 @@ router.get('/me/payment-assessment', requireRole('student'), async (req, res) =>
       throw new HttpError(409, 'This enrollment has already been paid and completed')
     }
 
+    const lockedPlanPercentages =
+      handoffSnapshot.exists &&
+      handoffSnapshot.data().paymentPlanKey &&
+      previousAssessmentSnapshot.exists
+        ? paymentPlanPercentagesFromAssessment(
+            previousAssessmentSnapshot.data(),
+            currentPlanPercentages
+          )
+        : currentPlanPercentages
     const assessment = buildApprovedLoadAssessment(
       student,
       currentPeriod.id,
       periodLabelOf(currentPeriod),
       periodEnrollments,
-      feeScheduleSnapshot.exists ? feeScheduleSnapshot.data() : null
+      feeScheduleSnapshot.exists ? feeScheduleSnapshot.data() : null,
+      lockedPlanPercentages
     )
     const selectedPlanKey = handoffSnapshot.exists
       ? handoffSnapshot.data().paymentPlanKey || null
@@ -1579,6 +1605,9 @@ router.get('/me/payment-assessment', requireRole('student'), async (req, res) =>
     res.json({
       assessment: {
         ...assessment,
+        paymentMethod: handoffSnapshot.exists
+          ? handoffSnapshot.data().paymentMethod || assessment.paymentMethod || 'CASH'
+          : assessment.paymentMethod || 'CASH',
         selectedPlan: selectedPlanKey
           ? findPaymentOption(assessment, selectedPlanKey)
           : null,
@@ -1592,8 +1621,12 @@ router.get('/me/payment-assessment', requireRole('student'), async (req, res) =>
 router.post('/me/payment-plan', requireRole('student'), async (req, res) => {
   try {
     const planId = String(req.body?.planId || '').trim().toUpperCase()
+    const paymentMethod = String(req.body?.paymentMethod || '').trim().toUpperCase()
     if (!['LOW', 'HIGH'].includes(planId)) {
       throw new HttpError(400, 'Choose the Low or High down-payment option.', 'planId')
+    }
+    if (!['CASH', 'BANK_TRANSFER', 'EWALLET', 'CHECK'].includes(paymentMethod)) {
+      throw new HttpError(400, 'Choose a valid payment method.', 'paymentMethod')
     }
 
     const uid = req.user.uid
@@ -1634,6 +1667,7 @@ router.post('/me/payment-plan', requireRole('student'), async (req, res) => {
         transaction.get(handoffRef),
         transaction.get(assessmentRef),
       ])
+      const currentPlanPercentages = await loadPaymentPlanPercentages(db, transaction)
       if (handoffSnapshot.exists && handoffSnapshot.data().status === 'PAID') {
         throw new HttpError(409, 'This enrollment has already been paid and completed')
       }
@@ -1643,7 +1677,15 @@ router.post('/me/payment-plan', requireRole('student'), async (req, res) => {
         currentPeriod.id,
         periodLabelOf(currentPeriod),
         periodEnrollments,
-        feeScheduleSnapshot.exists ? feeScheduleSnapshot.data() : null
+        feeScheduleSnapshot.exists ? feeScheduleSnapshot.data() : null,
+        handoffSnapshot.exists &&
+          handoffSnapshot.data().paymentPlanKey &&
+          previousAssessmentSnapshot.exists
+          ? paymentPlanPercentagesFromAssessment(
+              previousAssessmentSnapshot.data(),
+              currentPlanPercentages
+            )
+          : currentPlanPercentages
       )
       const selectedPlan = findPaymentOption(assessment, planId)
       if (!selectedPlan) throw new HttpError(400, 'Choose a valid payment plan.')
@@ -1653,6 +1695,7 @@ router.post('/me/payment-plan', requireRole('student'), async (req, res) => {
         periodKey: currentPeriod.id,
         enrollments: periodEnrollments,
         paymentPlanKey: selectedPlan.id,
+        paymentMethod,
       })
       if (handoff.status !== 'READY') {
         throw new HttpError(409, 'Finish School Personnel review before displaying a Cashier confirmation code')
@@ -1663,6 +1706,7 @@ router.post('/me/payment-plan', requireRole('student'), async (req, res) => {
         {
           ...assessment,
           selectedPlan,
+          paymentMethod,
           createdAt: previousAssessmentSnapshot.exists
             ? previousAssessmentSnapshot.data().createdAt || now
             : now,
@@ -1677,6 +1721,7 @@ router.post('/me/payment-plan', requireRole('student'), async (req, res) => {
           status: 'READY',
           code: handoff.code,
           paymentPlanKey: selectedPlan.id,
+          paymentMethod,
         },
       }
     })

@@ -1,10 +1,31 @@
 const { HttpError } = require('edugate-shared')
 const {
   countActiveAppointmentsForSlot,
+  getEnrollmentPeriodDateError,
   getConfiguredSlotCapacity,
   getRemainingSlotCount,
   getSlotClosureReason,
+  isValidAppointmentDate,
 } = require('./appointmentSchedule')
+
+const APPOINTMENT_CHANGE_LOCK_MESSAGE =
+  'This appointment is locked because staff have already reviewed the submitted documents'
+
+function assertAppointmentCanBeChanged(appointment) {
+  if (
+    appointment &&
+    (appointment.phase2Audit ||
+      !['BOOKED', 'PENDING', 'CANCELLED'].includes(appointment.status))
+  ) {
+    throw new HttpError(409, APPOINTMENT_CHANGE_LOCK_MESSAGE)
+  }
+}
+
+function assertAppointmentCanBeCancelled(appointment) {
+  if (!appointment || appointment.status === 'CANCELLED') return false
+  assertAppointmentCanBeChanged(appointment)
+  return true
+}
 
 async function reserveAppointmentSlot(transaction, {
   targetSlotRef,
@@ -14,8 +35,32 @@ async function reserveAppointmentSlot(transaction, {
   label,
   defaultCapacity,
   existingAppointment,
+  enrollmentStartDate,
+  enrollmentEndDate,
   now,
 }) {
+  if (
+    !isValidAppointmentDate(enrollmentStartDate) ||
+    !isValidAppointmentDate(enrollmentEndDate) ||
+    enrollmentStartDate > enrollmentEndDate
+  ) {
+    throw new HttpError(
+      503,
+      'The active enrollment date range could not be verified. Appointment scheduling is unavailable.'
+    )
+  }
+  if (!isValidAppointmentDate(date)) {
+    throw new HttpError(400, 'Please choose a valid appointment date.', 'date')
+  }
+  const enrollmentPeriodDateError = getEnrollmentPeriodDateError(
+    date,
+    enrollmentStartDate,
+    enrollmentEndDate
+  )
+  if (enrollmentPeriodDateError) {
+    throw new HttpError(400, enrollmentPeriodDateError, 'date')
+  }
+
   const [slotSnapshot, appointmentsSnapshot] = await Promise.all([
     transaction.get(targetSlotRef),
     transaction.get(appointmentsForDateQuery),
@@ -76,4 +121,8 @@ async function reserveAppointmentSlot(transaction, {
   }
 }
 
-module.exports = { reserveAppointmentSlot }
+module.exports = {
+  assertAppointmentCanBeCancelled,
+  assertAppointmentCanBeChanged,
+  reserveAppointmentSlot,
+}

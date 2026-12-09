@@ -93,3 +93,45 @@ test('a ready cashier code pauses and reactivates without changing its value', a
   assert.equal(changedPlan.code, readyCode)
   assert.equal(changedPlan.paymentPlanKey, 'HIGH')
 })
+
+test('payment method stays synchronized with a ready cashier handoff', async () => {
+  const documents = new Map()
+  const db = {
+    collection: (collectionName) => ({
+      doc: (documentId) => ({ collectionName, documentId }),
+    }),
+  }
+  const transaction = {
+    async get(reference) {
+      const document = documents.get(reference.collectionName + '/' + reference.documentId)
+      return { exists: Boolean(document), data: () => document }
+    },
+    create(reference, value) {
+      documents.set(reference.collectionName + '/' + reference.documentId, value)
+    },
+    update(reference, value) {
+      const key = reference.collectionName + '/' + reference.documentId
+      documents.set(key, { ...documents.get(key), ...value })
+    },
+  }
+  const options = {
+    studentUid: 'student-method',
+    periodKey: '2026-2027-S1',
+    enrollments: [{ id: 'class-1', status: 'APPROVED' }],
+    paymentPlanKey: 'LOW',
+  }
+
+  const firstSelection = await synchronizeCashierHandoff(transaction, db, {
+    ...options,
+    paymentMethod: 'EWALLET',
+  })
+  assert.equal(firstSelection.status, 'READY')
+  assert.equal(firstSelection.paymentMethod, 'EWALLET')
+
+  const changedMethod = await synchronizeCashierHandoff(transaction, db, {
+    ...options,
+    paymentMethod: 'BANK_TRANSFER',
+  })
+  assert.equal(changedMethod.paymentMethod, 'BANK_TRANSFER')
+  assert.equal(changedMethod.code, firstSelection.code)
+})

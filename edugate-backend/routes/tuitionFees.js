@@ -4,11 +4,32 @@ const { HttpError, sendError, readCourseCode, readCurrencyAmount, readFeeName } 
 const { requireRole } = require('../middleware/auth')
 const { recordAuditLog } = require('../lib/auditLog')
 const { findCourseDocumentByCode } = require('../lib/courseRecordLookup')
+const {
+  DEFAULT_PAYMENT_PLAN_PERCENTAGES,
+  PAYMENT_PLAN_SETTINGS_COLLECTION,
+  PAYMENT_PLAN_SETTINGS_DOCUMENT,
+  normalizePaymentPlanPercentages,
+} = require('../lib/paymentAssessment')
 
 const router = express.Router()
 const FEE_SCHEDULE_COLLECTION = 'tuitionFeeSchedules'
 const PERIOD_ID = /^\d{4}-\d{4}-S[123]$/
 const MAX_FIXED_FEES = 30
+
+function readPaymentPlanPercentages(value) {
+  try {
+    if (!Number.isInteger(value?.LOW) || !Number.isInteger(value?.HIGH)) {
+      throw new Error('Both percentages are required')
+    }
+    return normalizePaymentPlanPercentages(value)
+  } catch {
+    throw new HttpError(
+      400,
+      'Enter whole-number percentages from 1 to 99, with Low below High.',
+      'paymentPlanPercentages'
+    )
+  }
+}
 
 function feeScheduleId(periodKey, programCode) {
   return periodKey + '__' + programCode
@@ -88,6 +109,50 @@ router.get('/', requireRole('admin'), async (req, res) => {
         left.programCode.localeCompare(right.programCode)
     )
     res.json(schedules)
+  } catch (error) {
+    sendError(res, error)
+  }
+})
+
+router.get('/payment-plan-percentages', requireRole('admin'), async (_req, res) => {
+  try {
+    const snapshot = await getFirestore()
+      .collection(PAYMENT_PLAN_SETTINGS_COLLECTION)
+      .doc(PAYMENT_PLAN_SETTINGS_DOCUMENT)
+      .get()
+    const percentages = snapshot.exists
+      ? normalizePaymentPlanPercentages(snapshot.data())
+      : DEFAULT_PAYMENT_PLAN_PERCENTAGES
+    res.json({ ...percentages, FULL: 100 })
+  } catch (error) {
+    sendError(res, error)
+  }
+})
+
+router.put('/payment-plan-percentages', requireRole('admin'), async (req, res) => {
+  try {
+    const percentages = readPaymentPlanPercentages({
+      LOW: req.body?.LOW,
+      HIGH: req.body?.HIGH,
+    })
+    const db = getFirestore()
+    const settingsRef = db
+      .collection(PAYMENT_PLAN_SETTINGS_COLLECTION)
+      .doc(PAYMENT_PLAN_SETTINGS_DOCUMENT)
+    const now = new Date()
+    await db.runTransaction(async (transaction) => {
+      transaction.set(
+        settingsRef,
+        { ...percentages, updatedAt: now, updatedByUid: req.user.uid },
+        { merge: true }
+      )
+    })
+    await recordAuditLog(db, req.user, {
+      action: 'payment_plan_percentages.updated',
+      targetType: 'payment_plan_settings',
+      summary: 'Updated the Low and High payment plan percentages.',
+    })
+    res.json({ ...percentages, FULL: 100 })
   } catch (error) {
     sendError(res, error)
   }
@@ -174,3 +239,4 @@ router.delete('/:periodKey/:programCode', requireRole('admin'), async (req, res)
 })
 
 module.exports = router
+module.exports.readPaymentPlanPercentages = readPaymentPlanPercentages

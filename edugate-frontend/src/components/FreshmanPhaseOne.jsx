@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { apiFetch } from '../api'
 import {
   getAppointmentDateError,
+  getCampusDate,
   getCampusOfficeStatus,
   getTodayInCampusTimezone,
   formatRemainingSlotLabel,
@@ -125,9 +126,15 @@ export default function FreshmanPhaseOne({
   onBooked,
   isEnrollmentOpen = false,
   hasCurrentAcademicPeriod = false,
+  enrollmentStart = '',
+  enrollmentEnd = '',
 }) {
-  const [selectedDate, setSelectedDate] = useState(getTodayInCampusTimezone())
-  const [maximumDate, setMaximumDate] = useState('')
+  const initialToday = getTodayInCampusTimezone()
+  const initialEnrollmentStartDate = getCampusDate(enrollmentStart)
+  const initialSelectedDate =
+    initialEnrollmentStartDate > initialToday ? initialEnrollmentStartDate : initialToday
+  const [selectedDate, setSelectedDate] = useState(initialSelectedDate)
+  const [serverDateBounds, setServerDateBounds] = useState(null)
   const [slots, setSlots] = useState([])
   const [selectedWindowId, setSelectedWindowId] = useState('AM_08_12')
   const [dateAvailability, setDateAvailability] = useState(null)
@@ -146,6 +153,14 @@ export default function FreshmanPhaseOne({
   const [cancelling, setCancelling] = useState(false)
   const [nowMs, setNowMs] = useState(() => Date.now())
   const slotRequestVersion = useRef(0)
+  const visitDateInputRef = useRef(null)
+  const todayInManila = getTodayInCampusTimezone(new Date(nowMs))
+  const enrollmentStartDate =
+    serverDateBounds?.enrollmentStartDate || getCampusDate(enrollmentStart)
+  const maximumDate = serverDateBounds?.maximumDate || getCampusDate(enrollmentEnd)
+  const minimumDate =
+    serverDateBounds?.minimumDate ||
+    (enrollmentStartDate > todayInManila ? enrollmentStartDate : todayInManila)
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 1000)
@@ -154,7 +169,12 @@ export default function FreshmanPhaseOne({
 
   const fetchSlotData = useCallback(async (dateVal, preserveWindowSelection = false) => {
     const requestVersion = ++slotRequestVersion.current
-    const dateError = getAppointmentDateError(dateVal)
+    const dateError = getAppointmentDateError(
+      dateVal,
+      todayInManila,
+      maximumDate,
+      enrollmentStartDate
+    )
     setLoadingSlots(true)
     setAvailabilityError('')
     setSlots([])
@@ -175,7 +195,12 @@ export default function FreshmanPhaseOne({
       if (requestVersion !== slotRequestVersion.current) return
       if (
         typeof res.enrollmentOpen !== 'boolean' ||
-        (res.enrollmentOpen && !isValidCalendarDate(res.maximumDate)) ||
+        (res.enrollmentOpen &&
+          (!isValidCalendarDate(res.enrollmentStartDate) ||
+            !isValidCalendarDate(res.minimumDate) ||
+            !isValidCalendarDate(res.maximumDate) ||
+            res.enrollmentStartDate > res.maximumDate ||
+            res.minimumDate > res.maximumDate)) ||
         !res.dateAvailability ||
         typeof res.dateAvailability.isAvailable !== 'boolean' ||
         !Array.isArray(res.slots) ||
@@ -195,7 +220,11 @@ export default function FreshmanPhaseOne({
       }
 
       setSlots(res.slots || [])
-      setMaximumDate(res.maximumDate || '')
+      setServerDateBounds({
+        enrollmentStartDate: res.enrollmentStartDate || '',
+        minimumDate: res.minimumDate || '',
+        maximumDate: res.maximumDate || '',
+      })
       setDateAvailability({ date: dateVal, ...res.dateAvailability })
       setServerEnrollmentOpen(res.enrollmentOpen)
       setServerEnrollmentClosedReason(res.enrollmentClosedReason || '')
@@ -231,7 +260,7 @@ export default function FreshmanPhaseOne({
     } finally {
       if (requestVersion === slotRequestVersion.current) setLoadingSlots(false)
     }
-  }, [showToast])
+  }, [enrollmentStartDate, maximumDate, showToast, todayInManila])
 
   useEffect(() => {
     const loadTimer = window.setTimeout(() => {
@@ -315,7 +344,7 @@ export default function FreshmanPhaseOne({
 
   const shiftTimer = useMemo(() => getShiftTimerStatus(appointment, nowMs), [appointment, nowMs])
   const currentTime = useMemo(() => new Date(nowMs), [nowMs])
-  const todayInManila = useMemo(
+  const currentTodayInManila = useMemo(
     () => getTodayInCampusTimezone(currentTime),
     [currentTime]
   )
@@ -324,7 +353,7 @@ export default function FreshmanPhaseOne({
     [currentTime]
   )
   const todayShiftsEnded =
-    selectedDate === todayInManila &&
+    selectedDate === currentTodayInManila &&
     isAppointmentWindowEnded(selectedDate, 'AM_08_12', currentTime) &&
     isAppointmentWindowEnded(selectedDate, 'PM_01_05', currentTime)
   const schedulingClosed = !isEnrollmentOpen || serverEnrollmentOpen === false
@@ -346,6 +375,11 @@ export default function FreshmanPhaseOne({
     selectedWindowId,
     currentTime
   )
+  const activeAppointmentWindowEnded = Boolean(
+    appointment?.date &&
+      appointment?.windowId &&
+      isAppointmentWindowEnded(appointment.date, appointment.windowId, currentTime)
+  )
   const canSelectSelectedSlot =
     Boolean(selectedSlot?.isAvailable) &&
     !selectedSlotWindowEnded &&
@@ -353,7 +387,12 @@ export default function FreshmanPhaseOne({
 
   function handleVisitDateChange(event) {
     const nextDate = event.target.value
-    const dateError = getAppointmentDateError(nextDate, todayInManila, maximumDate)
+    const dateError = getAppointmentDateError(
+      nextDate,
+      currentTodayInManila,
+      maximumDate,
+      enrollmentStartDate
+    )
     if (dateError) {
       setAvailabilityError(dateError)
       return
@@ -367,6 +406,12 @@ export default function FreshmanPhaseOne({
     fetchSlotData(selectedDate, true)
   }
 
+  function handleChangeSlot() {
+    const visitDateInput = visitDateInputRef.current
+    visitDateInput?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    visitDateInput?.focus({ preventScroll: true })
+  }
+
   async function handleBookPass(e) {
     e.preventDefault()
     if (isPhase2Locked) {
@@ -377,7 +422,12 @@ export default function FreshmanPhaseOne({
       showToast(schedulingClosedReason, 'error')
       return
     }
-    const dateError = getAppointmentDateError(selectedDate, todayInManila, maximumDate)
+    const dateError = getAppointmentDateError(
+      selectedDate,
+      currentTodayInManila,
+      maximumDate,
+      enrollmentStartDate
+    )
     if (dateError) {
       setAvailabilityError(dateError)
       showToast(dateError, 'error')
@@ -569,14 +619,24 @@ export default function FreshmanPhaseOne({
                 record receipt.
               </p>
               <div className="pt-2">
-                <button
-                  type="button"
-                  disabled={cancelling || booking}
-                  onClick={handleCancelPass}
-                  className="rounded-full border border-white/85 bg-white/75 px-3.5 py-1.5 text-xs font-medium text-slate-800 shadow-sm transition hover:bg-white disabled:opacity-50"
-                >
-                  {cancelling ? 'Releasing...' : 'Change / Cancel slot'}
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={cancelling || booking}
+                    onClick={handleChangeSlot}
+                    className="rounded-full border border-soft-gold/60 bg-warm-beige/70 px-3.5 py-1.5 text-xs font-semibold text-navy-primary shadow-sm transition hover:bg-warm-beige disabled:opacity-50"
+                  >
+                    Change slot
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cancelling || booking}
+                    onClick={handleCancelPass}
+                    className="rounded-full border border-white/85 bg-white/75 px-3.5 py-1.5 text-xs font-medium text-slate-800 shadow-sm transition hover:bg-white disabled:opacity-50"
+                  >
+                    {cancelling ? 'Cancelling...' : 'Cancel appointment'}
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -690,11 +750,21 @@ export default function FreshmanPhaseOne({
               Select a date and fixed time window ({holidayNote})
             </p>
 
+            {appointment && ['BOOKED', 'PENDING'].includes(appointment.status) && (
+              <p className="mt-3 rounded-xl border border-soft-gold/50 bg-warm-beige/50 px-3 py-2 text-xs leading-5 text-navy-primary">
+                {activeAppointmentWindowEnded
+                  ? 'Your booked window has ended. You can still cancel or choose another available date and shift; your current appointment remains active until the change is confirmed.'
+                  : 'Choose another available date and shift to update your appointment. Your current slot remains active until the change is confirmed.'}
+              </p>
+            )}
+
             <div className="mt-3">
-              <label className="block text-xs font-medium text-slate-700">Visit Date</label>
+              <label htmlFor="appointment-visit-date" className="block text-xs font-medium text-slate-700">Visit Date</label>
               <input
+                id="appointment-visit-date"
+                ref={visitDateInputRef}
                 type="date"
-                min={todayInManila}
+                min={minimumDate}
                 max={maximumDate || undefined}
                 value={selectedDate}
                 disabled={booking || cancelling || !canSchedule}
@@ -703,7 +773,11 @@ export default function FreshmanPhaseOne({
               />
               <p className="mt-1 text-[11px] leading-5 text-text-secondary">
                 Past dates are unavailable.
-                {maximumDate ? ` Choose a date on or before ${maximumDate}, the enrollment closing date.` : ''}
+                {enrollmentStartDate && maximumDate
+                  ? ` Choose a date within the enrollment period: ${enrollmentStartDate} to ${maximumDate}.`
+                  : maximumDate
+                    ? ` Choose a date on or before ${maximumDate}, the enrollment closing date.`
+                    : ''}
               </p>
             </div>
 

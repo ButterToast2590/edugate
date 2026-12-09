@@ -32,6 +32,7 @@ async function synchronizeCashierHandoff(transaction, db, options) {
     updatedStatus,
     removedEnrollmentId,
     paymentPlanKey,
+    paymentMethod,
   } = options
   const currentEnrollments = enrollments
     .filter((enrollment) => enrollment.id !== removedEnrollmentId)
@@ -50,11 +51,14 @@ async function synchronizeCashierHandoff(transaction, db, options) {
       status: 'PAID',
       code: null,
       paymentPlanKey: existingHandoff.paymentPlanKey || null,
+      paymentMethod: existingHandoff.paymentMethod || null,
       becameReady: false,
     }
   }
   const selectedPaymentPlan =
     paymentPlanKey === undefined ? existingHandoff?.paymentPlanKey || null : paymentPlanKey
+  const selectedPaymentMethod =
+    paymentMethod === undefined ? existingHandoff?.paymentMethod || null : paymentMethod
   const nextStatus = cashierHandoffStatus(currentEnrollments, Boolean(selectedPaymentPlan))
 
   if (!handoffSnapshot.exists && nextStatus !== 'READY') {
@@ -71,12 +75,14 @@ async function synchronizeCashierHandoff(transaction, db, options) {
     if (
       existingHandoff.status !== nextStatus ||
       !existingHandoff.confirmationCode ||
-      existingHandoff.paymentPlanKey !== selectedPaymentPlan
+      existingHandoff.paymentPlanKey !== selectedPaymentPlan ||
+      existingHandoff.paymentMethod !== selectedPaymentMethod
     ) {
       transaction.update(handoffRef, {
         status: nextStatus,
         confirmationCode,
         paymentPlanKey: selectedPaymentPlan,
+        paymentMethod: selectedPaymentMethod,
         updatedAt: new Date(),
         ...(nextStatus === 'READY' ? { readyAt: new Date() } : {}),
       })
@@ -88,6 +94,7 @@ async function synchronizeCashierHandoff(transaction, db, options) {
       status: nextStatus,
       confirmationCode,
       paymentPlanKey: selectedPaymentPlan,
+      paymentMethod: selectedPaymentMethod,
       createdAt: new Date(),
       updatedAt: new Date(),
       ...(nextStatus === 'READY' ? { readyAt: new Date() } : {}),
@@ -98,6 +105,7 @@ async function synchronizeCashierHandoff(transaction, db, options) {
     status: nextStatus,
     code: nextStatus === 'READY' ? confirmationCode : null,
     paymentPlanKey: selectedPaymentPlan,
+    paymentMethod: selectedPaymentMethod,
     becameReady,
   }
 }

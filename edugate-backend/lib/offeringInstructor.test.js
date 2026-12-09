@@ -40,4 +40,5 @@ test('preserves manually entered instructor names without exposing personnel rec
 
   assert.equal(resolveName({ instructor: 'Visiting Lecturer' }), 'Visiting Lecturer')
   assert.equal(resolveName({ instructorUid: 'missing-user', instructor: 'Stale Name' }), '')
+  assert.equal(resolveName({ instructor: 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4' }), '')
 })

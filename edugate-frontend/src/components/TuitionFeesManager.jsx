@@ -44,16 +44,33 @@ function emptyForm(periods) {
 }
 
 async function fetchTuitionFeeData() {
-  const [periodData, programData, scheduleData] = await Promise.all([
+  const [periodData, programData, scheduleData, paymentPlanData] = await Promise.all([
     apiFetch('/api/academic-periods'),
     apiFetch('/api/programs'),
     apiFetch('/api/tuition-fees'),
+    apiFetch('/api/tuition-fees/payment-plan-percentages'),
   ])
-  if (!Array.isArray(periodData) || !Array.isArray(programData) || !Array.isArray(scheduleData)) {
-    const error = periodData?.error || programData?.error || scheduleData?.error
+  if (
+    !Array.isArray(periodData) ||
+    !Array.isArray(programData) ||
+    !Array.isArray(scheduleData) ||
+    !Number.isInteger(paymentPlanData?.LOW) ||
+    !Number.isInteger(paymentPlanData?.HIGH) ||
+    paymentPlanData?.FULL !== 100
+  ) {
+    const error =
+      periodData?.error ||
+      programData?.error ||
+      scheduleData?.error ||
+      paymentPlanData?.error
     throw new Error(error || shared.MESSAGES.misunderstood)
   }
-  return { periods: periodData, programs: programData, schedules: scheduleData }
+  return {
+    periods: periodData,
+    programs: programData,
+    schedules: scheduleData,
+    paymentPlanPercentages: paymentPlanData,
+  }
 }
 
 export default function TuitionFeesManager() {
@@ -61,6 +78,10 @@ export default function TuitionFeesManager() {
   const [periods, setPeriods] = useState([])
   const [programs, setPrograms] = useState([])
   const [schedules, setSchedules] = useState([])
+  const [paymentPlanPercentages, setPaymentPlanPercentages] = useState({ LOW: 30, HIGH: 50, FULL: 100 })
+  const [percentageInputs, setPercentageInputs] = useState({ LOW: '30', HIGH: '50' })
+  const [percentageError, setPercentageError] = useState('')
+  const [savingPercentages, setSavingPercentages] = useState(false)
   const [periodFilter, setPeriodFilter] = useState('all')
   const [programFilter, setProgramFilter] = useState('all')
   const [loading, setLoading] = useState(true)
@@ -80,12 +101,59 @@ export default function TuitionFeesManager() {
       setPeriods(data.periods)
       setPrograms(data.programs)
       setSchedules(data.schedules)
+      setPaymentPlanPercentages(data.paymentPlanPercentages)
+      setPercentageInputs({
+        LOW: String(data.paymentPlanPercentages.LOW),
+        HIGH: String(data.paymentPlanPercentages.HIGH),
+      })
       setLoadError('')
     } catch (error) {
       console.error('Could not load Tuition & Fees:', error)
       setLoadError(error.message || shared.MESSAGES.misunderstood)
     } finally {
       setLoading(false)
+    }
+  }
+
+  async function savePaymentPlanPercentages(event) {
+    event.preventDefault()
+    if (loading || savingPercentages || busy) return
+    const low = Number(percentageInputs.LOW)
+    const high = Number(percentageInputs.HIGH)
+    if (
+      !/^\d+$/.test(percentageInputs.LOW) ||
+      !/^\d+$/.test(percentageInputs.HIGH) ||
+      !Number.isInteger(low) ||
+      !Number.isInteger(high) ||
+      low < 1 ||
+      low > 99 ||
+      high < 1 ||
+      high > 99 ||
+      low >= high
+    ) {
+      setPercentageError('Enter whole-number percentages from 1 to 99, with Low below High.')
+      return
+    }
+
+    setSavingPercentages(true)
+    setPercentageError('')
+    try {
+      const result = await apiFetch('/api/tuition-fees/payment-plan-percentages', {
+        method: 'PUT',
+        body: JSON.stringify({ LOW: low, HIGH: high }),
+      })
+      if (result.error) {
+        setPercentageError(result.error)
+        return
+      }
+      setPaymentPlanPercentages(result)
+      setPercentageInputs({ LOW: String(result.LOW), HIGH: String(result.HIGH) })
+      toast.success('Payment plan percentages updated. Existing assigned assessments are unchanged.')
+    } catch (error) {
+      console.error('Could not update payment plan percentages:', error)
+      setPercentageError(shared.MESSAGES.misunderstood)
+    } finally {
+      setSavingPercentages(false)
     }
   }
 
@@ -97,6 +165,11 @@ export default function TuitionFeesManager() {
         setPeriods(data.periods)
         setPrograms(data.programs)
         setSchedules(data.schedules)
+        setPaymentPlanPercentages(data.paymentPlanPercentages)
+        setPercentageInputs({
+          LOW: String(data.paymentPlanPercentages.LOW),
+          HIGH: String(data.paymentPlanPercentages.HIGH),
+        })
         setLoadError('')
       })
       .catch((error) => {
@@ -313,6 +386,66 @@ export default function TuitionFeesManager() {
           Add fee schedule
         </button>
       </div>
+
+      <section className="mt-5 rounded-[24px] border border-[#D8CBB4] bg-[#FCFBF8] p-5 shadow-sm sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="text-lg font-bold text-[#1F2A44]">Payment Plan Percentages</h3>
+            <p className="mt-1 text-sm text-[#4D5870]">
+              Set the down-payment share used for new assessments. Already-assigned student plans keep their saved percentages.
+            </p>
+          </div>
+          <span className="rounded-full bg-[#F4EBD6] px-3 py-1 text-xs font-semibold text-[#1F2A44]">
+            Full Plan · {paymentPlanPercentages.FULL}%
+          </span>
+        </div>
+        <form onSubmit={savePaymentPlanPercentages} className="mt-4">
+          <div className="grid gap-3 sm:grid-cols-3">
+            {[
+              { id: 'LOW', label: 'Low Plan (%)' },
+              { id: 'HIGH', label: 'High Plan (%)' },
+            ].map((plan) => (
+              <label key={plan.id} className="flex flex-col gap-1.5 text-sm font-medium text-[#1F2A44]">
+                {plan.label}
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min="1"
+                  max="99"
+                  step="1"
+                  required
+                  value={percentageInputs[plan.id]}
+                  disabled={loading || savingPercentages || busy}
+                  aria-invalid={Boolean(percentageError)}
+                  onChange={(event) => {
+                    setPercentageInputs((current) => ({ ...current, [plan.id]: event.target.value }))
+                    setPercentageError('')
+                  }}
+                  className="rounded-xl border border-[#D8CBB4] bg-white px-3.5 py-2.5 text-[#151D30] outline-none focus:border-[#C6A75E] focus:ring-2 focus:ring-[#C6A75E]/40 disabled:opacity-60"
+                />
+              </label>
+            ))}
+            <div className="flex flex-col gap-1.5 text-sm font-medium text-[#1F2A44]">
+              Full Plan (%)
+              <div className="rounded-xl border border-[#D8CBB4] bg-[#F7F2E9] px-3.5 py-2.5 text-[#4D5870]">
+                {paymentPlanPercentages.FULL} · Fixed
+              </div>
+            </div>
+          </div>
+          {percentageError && (
+            <p role="alert" className="mt-3 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
+              {percentageError}
+            </p>
+          )}
+          <button
+            type="submit"
+            disabled={loading || savingPercentages || busy}
+            className="mt-4 rounded-full bg-[#C6A75E] px-5 py-2.5 text-sm font-semibold text-[#1F2A44] transition hover:brightness-95 disabled:opacity-50"
+          >
+            {savingPercentages ? 'Saving...' : 'Save percentages'}
+          </button>
+        </form>
+      </section>
 
       {loadError && (
         <div role="alert" className="mt-5 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">

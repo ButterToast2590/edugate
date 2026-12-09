@@ -1,10 +1,15 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { apiFetch } from '../api'
 import ConfirmDialog from '../components/ConfirmDialog'
 import APSOUniversityLogo from '../components/APSOUniversityLogo'
 import SignOutButton from '../components/SignOutButton'
 import { useToast } from '../components/toastContext'
 import {
+  filterAndPaginateApplicantQueue,
+  isApplicantQueueItemPinned,
+} from '../lib/applicantQueue'
+import {
+  getCashierConfirmationCodeError,
   getCreditedUnitsError,
   getStudentLookupCodeError,
   MAX_CREDITED_UNITS,
@@ -69,6 +74,13 @@ function formatDatePH(dateValue) {
   })
 }
 
+function formatCurrency(amountCents) {
+  return 'PHP ' + (Number(amountCents || 0) / 100).toLocaleString('en-PH', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })
+}
+
 function getApplicantClassification(appointment) {
   if (appointment?.classificationStatus !== 'ASSIGNED') return 'Classification pending'
   return formatStatusLabel(appointment.studentType)
@@ -91,6 +103,10 @@ export default function FacultyDashboard() {
   const [applicantQueue, setApplicantQueue] = useState([])
   const [queueLoading, setQueueLoading] = useState(true)
   const [queueError, setQueueError] = useState('')
+  const [queueStatusFilter, setQueueStatusFilter] = useState('ALL')
+  const [queuePage, setQueuePage] = useState(1)
+  const [pinnedLookupCodes, setPinnedLookupCodes] = useState([])
+  const queueItemRefs = useRef(new Map())
   const [activeReviewTab, setActiveReviewTab] = useState('class-load')
 
   const [record, setRecord] = useState(null) // { requiredDocs, shiftStatus, appointment }
@@ -103,12 +119,38 @@ export default function FacultyDashboard() {
   const [classificationSaving, setClassificationSaving] = useState(false)
   const [reviewingChecklistCode, setReviewingChecklistCode] = useState('')
   const [reviewingEnrollmentId, setReviewingEnrollmentId] = useState('')
+  const [paymentPlanKey, setPaymentPlanKey] = useState('')
+  const [paymentPlanSaving, setPaymentPlanSaving] = useState(false)
   const [loadReviewNotes, setLoadReviewNotes] = useState('')
   const [notes, setNotes] = useState('')
   const [formError, setFormError] = useState('')
   const [gradeReviewError, setGradeReviewError] = useState('')
   const [saving, setSaving] = useState(false)
   const [confirmAction, setConfirmAction] = useState(null) // { type: 'save' | 'signout' | 'clear' }
+
+  const queuePageResult = useMemo(
+    () =>
+      filterAndPaginateApplicantQueue(applicantQueue, {
+        statusFilter: queueStatusFilter,
+        page: queuePage,
+        pageSize: 10,
+        pinnedLookupCodes,
+      }),
+    [applicantQueue, pinnedLookupCodes, queuePage, queueStatusFilter]
+  )
+  const pinnedVisibleApplicant = queuePageResult.applicants.find((applicant) =>
+    isApplicantQueueItemPinned(applicant, pinnedLookupCodes)
+  )
+  const pinnedVisibleApplicantCode = pinnedVisibleApplicant?.lookupCode
+
+  useEffect(() => {
+    if (!pinnedVisibleApplicantCode) return undefined
+    const applicantElement = queueItemRefs.current.get(pinnedVisibleApplicantCode)
+    if (!applicantElement) return undefined
+    applicantElement.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    applicantElement.focus({ preventScroll: true })
+    return undefined
+  }, [pinnedVisibleApplicantCode])
 
   const docsList = record?.requiredDocs?.length ? record.requiredDocs : DEFAULT_DOCS
   const appt = record?.appointment || null
@@ -142,6 +184,7 @@ export default function FacultyDashboard() {
       setQueueError(response.error)
       return
     }
+    setQueueError('')
     setApplicantQueue(Array.isArray(response.applicants) ? response.applicants : [])
   }, [])
 
@@ -168,6 +211,7 @@ export default function FacultyDashboard() {
 
   function hydrateAuditForm(data) {
     setRecord(data)
+    setPaymentPlanKey(data?.paymentAssessment?.selectedPlan?.id || '')
     const savedStatuses = data?.appointment?.documentStatuses || {}
     const existingReceived =
       data?.appointment?.phase2Audit?.receivedDocIds ||
@@ -209,6 +253,7 @@ export default function FacultyDashboard() {
     setCheckedDocs(new Set())
     setLoadReviewNotes('')
     setNotes('')
+    setPaymentPlanKey('')
     setActiveReviewTab('class-load')
   }
 
@@ -228,15 +273,25 @@ export default function FacultyDashboard() {
       return
     }
 
+    setQueueStatusFilter('ALL')
+    setQueuePage(1)
+    setPinnedLookupCodes([
+      lookupCode,
+      res.appointment?.enrollmentNumber,
+      res.appointment?.queueNumber,
+    ].filter(Boolean))
     hydrateAuditForm(res)
     setActiveReviewTab(res.enrollments?.length ? 'class-load' : 'documents')
   }
 
   function requestApplicantLookup(rawLookupCode) {
     const lookupCode = String(rawLookupCode || '').trim()
-    const lookupErrorMessage = getStudentLookupCodeError(lookupCode)
-    if (lookupErrorMessage) {
-      setLookupError(lookupErrorMessage)
+    const applicantCodeError = getStudentLookupCodeError(lookupCode)
+    const cashierCodeError = getCashierConfirmationCodeError(lookupCode)
+    if (applicantCodeError && cashierCodeError) {
+      setLookupError(
+        'Enter a valid enrollment number, appointment queue code, or cashier handoff code.'
+      )
       return
     }
 
@@ -502,7 +557,40 @@ export default function FacultyDashboard() {
     setLoadReviewNotes('')
     setFormError('')
     loadApplicantQueue()
+    if (activeLookupCode) loadApplicantByCode(activeLookupCode)
     toast.success(`Class request ${reviewDecision.toLowerCase()}.`)
+  }
+
+  async function assignPaymentPlan() {
+    if (!appt?.uid || !paymentPlanKey || paymentPlanSaving) return
+    setPaymentPlanSaving(true)
+    setFormError('')
+    const res = await apiFetch(
+      `/api/faculty-appointments/students/${encodeURIComponent(appt.uid)}/payment-plan`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ planId: paymentPlanKey }),
+      }
+    )
+    setPaymentPlanSaving(false)
+    if (res.error) {
+      setFormError(res.error)
+      return
+    }
+    setRecord((current) =>
+      current
+        ? {
+            ...current,
+            paymentAssessment: {
+              ...current.paymentAssessment,
+              ...res.assessment,
+              confirmationCode: res.cashierConfirmation?.code || '',
+            },
+          }
+        : current
+    )
+    setFormError('')
+    toast.success(`Payment plan assigned. Cashier code ${res.cashierConfirmation.code} is ready.`)
   }
 
   function handleClearClick() {
@@ -545,7 +633,7 @@ export default function FacultyDashboard() {
             Quick applicant lookup
           </label>
           <p className="mt-1 text-xs leading-5 text-text-secondary">
-            Search with an enrollment number or appointment queue code.
+            Search with an enrollment number, appointment queue code, or cashier handoff code.
           </p>
           <div className="mt-3 flex flex-col gap-2">
             <input
@@ -556,8 +644,12 @@ export default function FacultyDashboard() {
               required
               value={codeInput}
               disabled={searching || saving}
-              onChange={(event) => setCodeInput(event.target.value)}
-              placeholder="ENR-2026-0001 or Q-20261209-AM-001"
+              onChange={(event) => {
+                setCodeInput(event.target.value)
+                setQueuePage(1)
+                setPinnedLookupCodes([])
+              }}
+              placeholder="Enrollment, queue, or handoff code"
               className="w-full rounded-xl border border-border-subtle bg-page-surface px-3.5 py-2.5 text-sm text-navy-primary outline-none placeholder:text-text-secondary focus:border-soft-gold focus:ring-2 focus:ring-soft-gold/40 disabled:opacity-60"
             />
             <button
@@ -586,6 +678,23 @@ export default function FacultyDashboard() {
             </span>
           </div>
 
+          <label htmlFor="applicant-queue-status" className="sr-only">
+            Filter applicants by review status
+          </label>
+          <select
+            id="applicant-queue-status"
+            value={queueStatusFilter}
+            onChange={(event) => {
+              setQueueStatusFilter(event.target.value)
+              setQueuePage(1)
+            }}
+            className="mb-3 w-full rounded-xl border border-border-subtle bg-page-surface px-3 py-2 text-sm text-navy-primary outline-none focus:border-soft-gold focus:ring-2 focus:ring-soft-gold/40"
+          >
+            <option value="ALL">All</option>
+            <option value="PENDING">Pending</option>
+            <option value="DONE">Done</option>
+          </select>
+
           {queueLoading && (
             <p role="status" className="rounded-xl bg-page-surface px-3 py-3 text-sm text-text-secondary">
               Loading applicant queue…
@@ -603,14 +712,16 @@ export default function FacultyDashboard() {
               </button>
             </div>
           )}
-          {!queueLoading && !queueError && applicantQueue.length === 0 && (
+          {!queueLoading && !queueError && queuePageResult.filteredCount === 0 && (
             <p className="rounded-xl bg-page-surface px-3 py-3 text-sm leading-5 text-text-secondary">
-              No applicants are currently in the review queue. You can still look up a student above.
+              {applicantQueue.length === 0
+                ? 'No applicants are currently in the review queue. You can still look up a student above.'
+                : 'No applicants match this status filter.'}
             </p>
           )}
 
           <div className="space-y-2">
-            {applicantQueue.map((applicant) => {
+            {queuePageResult.applicants.map((applicant) => {
               const applicantQueueBadge =
                 QUEUE_STATUS_BADGE[applicant.queueStatus] || {
                   text: formatStatusLabel(applicant.queueStatus),
@@ -620,6 +731,10 @@ export default function FacultyDashboard() {
               return (
                 <button
                   key={applicant.lookupCode}
+                  ref={(element) => {
+                    if (element) queueItemRefs.current.set(applicant.lookupCode, element)
+                    else queueItemRefs.current.delete(applicant.lookupCode)
+                  }}
                   type="button"
                   disabled={searching || saving}
                   onClick={() => requestApplicantLookup(applicant.lookupCode)}
@@ -650,6 +765,34 @@ export default function FacultyDashboard() {
               )
             })}
           </div>
+
+          {!queueLoading && !queueError && queuePageResult.filteredCount > 0 && (
+            <div className="mt-4 flex items-center justify-between gap-2 border-t border-border-subtle pt-3">
+              <span className="text-xs text-text-secondary">
+                Page {queuePageResult.page} of {queuePageResult.pageCount}
+                {' · '}
+                {queuePageResult.filteredCount} applicants
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={queuePageResult.page <= 1}
+                  onClick={() => setQueuePage(queuePageResult.page - 1)}
+                  className="rounded-full border border-border-subtle px-3 py-1.5 text-xs font-semibold text-navy-primary disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  disabled={queuePageResult.page >= queuePageResult.pageCount}
+                  onClick={() => setQueuePage(queuePageResult.page + 1)}
+                  className="rounded-full border border-border-subtle px-3 py-1.5 text-xs font-semibold text-navy-primary disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="border-t border-border-subtle px-4 py-4">
@@ -988,6 +1131,62 @@ export default function FacultyDashboard() {
                   {(record.enrollments || []).filter((enrollment) => enrollment.status === 'PENDING_FACULTY_CHECK').length} awaiting review
                 </span>
               </div>
+              {record.paymentAssessment ? (
+                <div className="mt-5 rounded-[20px] border border-[#D8CBB4] bg-[#FCFBF8] p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#4D5870]">Payment assessment</p>
+                      <p className="mt-1 text-2xl font-bold text-[#1F2A44]">
+                        {formatCurrency(record.paymentAssessment.totalCents)}
+                      </p>
+                      <p className="mt-1 text-xs text-[#4D5870]">
+                        {record.paymentAssessment.units} approved units · {record.paymentAssessment.periodLabel}
+                      </p>
+                    </div>
+                    {record.paymentAssessment.confirmationCode && (
+                      <div className="rounded-xl bg-[#F4EBD6] px-4 py-3 text-right">
+                        <p className="text-xs font-semibold text-[#4D5870]">Cashier code</p>
+                        <p className="mt-1 font-mono text-sm font-bold tracking-widest text-[#1F2A44]">
+                          {record.paymentAssessment.confirmationCode}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                  <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                    {record.paymentAssessment.paymentOptions?.map((option) => (
+                      <button
+                        key={option.id}
+                        type="button"
+                        disabled={paymentPlanSaving}
+                        onClick={() => setPaymentPlanKey(option.id)}
+                        aria-pressed={paymentPlanKey === option.id}
+                        className={`rounded-xl border p-3 text-left transition ${
+                          paymentPlanKey === option.id
+                            ? 'border-[#C6A75E] bg-[#F4EBD6] ring-2 ring-[#C6A75E]/30'
+                            : 'border-[#D8CBB4] bg-white hover:bg-[#F7F2E9]'
+                        }`}
+                      >
+                        <p className="font-semibold text-[#1F2A44]">{option.label}</p>
+                        <p className="mt-1 text-sm text-[#4D5870]">
+                          {formatCurrency(option.downPaymentCents)} due · {formatCurrency(option.remainingCents)} remaining
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!paymentPlanKey || paymentPlanSaving}
+                    onClick={assignPaymentPlan}
+                    className="mt-4 rounded-full bg-[#C6A75E] px-5 py-2.5 text-sm font-semibold text-[#1F2A44] hover:bg-[#B9974F] disabled:opacity-50"
+                  >
+                    {paymentPlanSaving ? 'Assigning...' : 'Assign plan & generate Cashier code'}
+                  </button>
+                </div>
+              ) : (
+                <p className="mt-4 rounded-[20px] border border-dashed border-[#D8CBB4] bg-[#FCFBF8] p-4 text-sm text-[#4D5870]">
+                  The assessed payment plan appears after all class requests are finalized and a tuition fee schedule is configured.
+                </p>
+              )}
               {record.enrollments?.length > 0 ? (
                 <>
               {record.enrollments.some((enrollment) => enrollment.status === 'PENDING_FACULTY_CHECK') && (

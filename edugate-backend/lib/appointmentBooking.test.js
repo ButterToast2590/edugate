@@ -1,6 +1,11 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { reserveAppointmentSlot } = require('./appointmentBooking')
+const {
+  assertAppointmentCanBeCancelled,
+  assertAppointmentCanBeChanged,
+  reserveAppointmentSlot,
+} = require('./appointmentBooking')
+const { hasAppointmentWindowEnded } = require('./appointmentSchedule')
 
 function createMemoryStore(initialAppointments = [], initialSlots = []) {
   const appointments = new Map(initialAppointments.map((item) => [item.uid, { ...item }]))
@@ -58,6 +63,9 @@ function createMemoryStore(initialAppointments = [], initialSlots = []) {
     getSlot(id) {
       return slots.get(id)
     },
+    appointment(uid) {
+      return appointments.get(uid)
+    },
   }
 }
 
@@ -65,29 +73,40 @@ const DATE = '2026-12-10'
 const WINDOW_ID = 'AM_08_12'
 const SLOT_ID = `${DATE}__${WINDOW_ID}`
 
-function createBookingReferences(studentUid) {
+function createBookingReferences(studentUid, date = DATE, windowId = WINDOW_ID) {
   return {
-    targetSlotRef: { kind: 'slot', id: SLOT_ID },
-    appointmentsForDateQuery: { kind: 'appointments-for-date', date: DATE },
+    targetSlotRef: { kind: 'slot', id: `${date}__${windowId}` },
+    appointmentsForDateQuery: { kind: 'appointments-for-date', date },
     appointmentRef: { kind: 'appointment', id: studentUid },
   }
 }
 
-async function reserveForStudent(transaction, studentUid, existingAppointment = null) {
-  const references = createBookingReferences(studentUid)
+async function reserveForStudent(
+  transaction,
+  studentUid,
+  existingAppointment = null,
+  date = DATE,
+  windowId = WINDOW_ID,
+  defaultCapacity = 1,
+  enrollmentStartDate = '2026-12-01',
+  enrollmentEndDate = '2027-01-31'
+) {
+  const references = createBookingReferences(studentUid, date, windowId)
   const reservation = await reserveAppointmentSlot(transaction, {
     ...references,
-    date: DATE,
-    windowId: WINDOW_ID,
+    date,
+    windowId,
     label: 'Morning',
-    defaultCapacity: 1,
+    defaultCapacity,
     existingAppointment,
+    enrollmentStartDate,
+    enrollmentEndDate,
     now: new Date('2026-12-09T12:00:00.000Z'),
   })
   transaction.set(references.appointmentRef, {
     uid: studentUid,
-    date: DATE,
-    windowId: WINDOW_ID,
+    date,
+    windowId,
     status: 'PENDING',
   })
   return reservation
@@ -138,4 +157,93 @@ test('concurrent bookings for the last slot allow one winner and return a confli
   assert.match(rejectedAttempt.reason.message, /full capacity/i)
   assert.equal(store.getAppointmentCount(), 1)
   assert.equal(store.getSlot(SLOT_ID).bookedCount, 1)
+})
+
+test('expired appointment windows do not prevent canceling or selecting a future slot', async () => {
+  const now = new Date('2026-12-10T10:59:00.000Z')
+  const expiredAppointment = {
+    uid: 'student-a',
+    date: '2026-12-10',
+    windowId: 'AM_08_12',
+    status: 'PENDING',
+  }
+
+  assert.equal(hasAppointmentWindowEnded(expiredAppointment.date, 12, now), true)
+  assert.doesNotThrow(() => assertAppointmentCanBeChanged(expiredAppointment))
+  assert.equal(assertAppointmentCanBeCancelled(expiredAppointment), true)
+  assert.equal(assertAppointmentCanBeCancelled({ ...expiredAppointment, status: 'CANCELLED' }), false)
+
+  const store = createMemoryStore([expiredAppointment])
+  const futureReservation = await store.runTransaction((transaction) =>
+    reserveForStudent(transaction, 'student-a', expiredAppointment, '2026-12-11')
+  )
+
+  assert.equal(futureReservation.remaining, 0)
+  assert.equal(store.getSlot(`2026-12-11__${WINDOW_ID}`).bookedCount, 1)
+})
+
+test('rescheduling a month ahead deducts one slot within the enrollment window', async () => {
+  const expiredAppointment = {
+    uid: 'student-a',
+    date: '2026-12-10',
+    windowId: 'AM_08_12',
+    status: 'PENDING',
+  }
+  const targetDate = '2027-01-10'
+  const targetSlotId = `${targetDate}__${WINDOW_ID}`
+  const store = createMemoryStore([expiredAppointment], [
+    [targetSlotId, { capacity: 25, bookedCount: 0 }],
+  ])
+
+  const reservation = await store.runTransaction((transaction) =>
+    reserveForStudent(
+      transaction,
+      'student-a',
+      expiredAppointment,
+      targetDate,
+      WINDOW_ID,
+      25
+    )
+  )
+
+  assert.equal(reservation.remaining, 24)
+  assert.equal(store.getSlot(targetSlotId).bookedCount, 1)
+  assert.equal(store.getSlot(`${expiredAppointment.date}__${expiredAppointment.windowId}`), undefined)
+})
+
+test('out-of-period rescheduling rejects without creating a target slot or changing the old appointment', async () => {
+  const expiredAppointment = {
+    uid: 'student-a',
+    date: '2026-12-10',
+    windowId: 'AM_08_12',
+    status: 'PENDING',
+  }
+  const targetDate = '2027-02-01'
+  const targetSlotId = `${targetDate}__${WINDOW_ID}`
+  const previousSlotId = `${expiredAppointment.date}__${expiredAppointment.windowId}`
+  const store = createMemoryStore([expiredAppointment], [
+    [previousSlotId, { capacity: 25, bookedCount: 1 }],
+  ])
+
+  await assert.rejects(
+    store.runTransaction((transaction) =>
+      reserveForStudent(
+        transaction,
+        'student-a',
+        expiredAppointment,
+        targetDate,
+        WINDOW_ID,
+        25,
+        '2026-12-01',
+        '2027-01-31'
+      )
+    ),
+    (error) =>
+      error.status === 400 &&
+      /2026-12-01 and 2027-01-31/.test(error.message)
+  )
+
+  assert.equal(store.getSlot(targetSlotId), undefined)
+  assert.equal(store.getSlot(previousSlotId).bookedCount, 1)
+  assert.deepEqual(store.appointment('student-a'), expiredAppointment)
 })

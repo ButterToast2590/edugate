@@ -7,6 +7,7 @@ const {
   getCampusMinutesAfterMidnight,
   getConfiguredSlotCapacity,
   getDateClosureReason,
+  getEnrollmentPeriodDateError,
   getRemainingSlotCount,
   getSlotClosureReason,
   getTodayInCampusTimezone,
@@ -28,6 +29,21 @@ test('enrollment end timestamps use their Manila calendar date', () => {
   assert.equal(getCampusDate('2026-12-10T16:30:00.000Z'), '2026-12-11')
 })
 
+test('appointment dates must remain within the active enrollment period', () => {
+  assert.equal(
+    getEnrollmentPeriodDateError('2027-01-10', '2026-12-01', '2027-01-31'),
+    ''
+  )
+  assert.match(
+    getEnrollmentPeriodDateError('2026-11-30', '2026-12-01', '2027-01-31'),
+    /2026-12-01 and 2027-01-31/
+  )
+  assert.match(
+    getEnrollmentPeriodDateError('2027-02-01', '2026-12-01', '2027-01-31'),
+    /2026-12-01 and 2027-01-31/
+  )
+})
+
 test('appointment window cutoffs and campus office hours use Manila time', () => {
   assert.equal(getCampusMinutesAfterMidnight(new Date('2026-12-10T03:59:00.000Z')), 11 * 60 + 59)
   assert.equal(
@@ -43,6 +59,27 @@ test('appointment window cutoffs and campus office hours use Manila time', () =>
     true
   )
   assert.equal(getCampusOfficeStatus(new Date('2026-12-09T23:00:00.000Z')).label, 'Open')
+  assert.equal(getCampusOfficeStatus(new Date('2026-12-10T11:00:00.000Z')).label, 'Closed')
+})
+
+test('6:59 AM Manila time keeps today’s appointment windows bookable', () => {
+  const now = new Date('2026-12-09T22:59:00.000Z')
+
+  assert.equal(getTodayInCampusTimezone(now), '2026-12-10')
+  assert.equal(getCampusOfficeStatus(now).label, 'Closed')
+  assert.equal(hasAppointmentWindowEnded('2026-12-10', 12, now), false)
+  assert.equal(hasAppointmentWindowEnded('2026-12-10', 17, now), false)
+})
+
+test('6:59 PM Manila time ends today’s windows without blocking future dates', () => {
+  const now = new Date('2026-12-10T10:59:00.000Z')
+
+  assert.equal(getTodayInCampusTimezone(now), '2026-12-10')
+  assert.equal(getCampusOfficeStatus(now).label, 'Open')
+  assert.equal(hasAppointmentWindowEnded('2026-12-10', 12, now), true)
+  assert.equal(hasAppointmentWindowEnded('2026-12-10', 17, now), true)
+  assert.equal(hasAppointmentWindowEnded('2026-12-11', 12, now), false)
+  assert.equal(hasAppointmentWindowEnded('2026-12-11', 17, now), false)
   assert.equal(getCampusOfficeStatus(new Date('2026-12-10T11:00:00.000Z')).label, 'Closed')
 })
 

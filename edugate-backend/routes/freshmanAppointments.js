@@ -4,11 +4,16 @@ const { getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
 const { HttpError, sendError } = require('edugate-shared')
 const { isEnrollmentOpen } = require('./academicPeriods')
-const { reserveAppointmentSlot } = require('../lib/appointmentBooking')
+const {
+  assertAppointmentCanBeCancelled,
+  assertAppointmentCanBeChanged,
+  reserveAppointmentSlot,
+} = require('../lib/appointmentBooking')
 const {
   getCampusDate,
   getCampusOfficeStatus,
   getDateClosureReason,
+  getEnrollmentPeriodDateError,
   getRemainingSlotCount,
   getTodayInCampusTimezone,
   hasAppointmentWindowEnded,
@@ -94,17 +99,31 @@ router.get('/me/appointment-slots', requireRole('student'), async (req, res) => 
     const closureReason = getDateClosureReason(closureSnap.exists ? closureSnap.data() : null)
     const currentPeriod = currentPeriodsSnap.docs[0]?.data()
     const enrollmentOpen = currentPeriod ? isEnrollmentOpen(currentPeriod) : false
+    const enrollmentStartDate = currentPeriod ? getCampusDate(currentPeriod.enrollmentStart) : ''
     const maximumDate = currentPeriod ? getCampusDate(currentPeriod.enrollmentEnd) : ''
-    if (enrollmentOpen && !isValidAppointmentDate(maximumDate)) {
-      throw new HttpError(503, 'The enrollment closing date could not be verified. Appointment scheduling is unavailable.')
+    const hasValidEnrollmentDateRange =
+      isValidAppointmentDate(enrollmentStartDate) &&
+      isValidAppointmentDate(maximumDate) &&
+      enrollmentStartDate <= maximumDate
+    if (
+      enrollmentOpen &&
+      !hasValidEnrollmentDateRange
+    ) {
+      throw new HttpError(503, 'The active enrollment date range could not be verified. Appointment scheduling is unavailable.')
     }
-    if (maximumDate && dateStr > maximumDate) {
+    const periodDateError =
+      hasValidEnrollmentDateRange
+        ? getEnrollmentPeriodDateError(dateStr, enrollmentStartDate, maximumDate)
+        : ''
+    if (periodDateError) {
       throw new HttpError(
         400,
-        `Choose a visit date on or before ${maximumDate}, the enrollment closing date.`,
+        periodDateError,
         'date'
       )
     }
+    const minimumDate =
+      enrollmentStartDate && enrollmentStartDate > today ? enrollmentStartDate : today
     const enrollmentClosedReason = currentPeriodsSnap.empty
       ? 'No active academic period is configured. Appointment scheduling is unavailable.'
       : 'Enrollment is closed. Appointment scheduling is unavailable until enrollment opens.'
@@ -155,6 +174,8 @@ router.get('/me/appointment-slots', requireRole('student'), async (req, res) => 
 
     return res.json({
       date: dateStr,
+      enrollmentStartDate,
+      minimumDate,
       maximumDate,
       enrollmentOpen,
       enrollmentClosedReason: enrollmentOpen ? '' : enrollmentClosedReason,
@@ -262,14 +283,24 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
             : 'Enrollment is closed. Appointment scheduling is unavailable until enrollment opens.'
         )
       }
+      const enrollmentStartDate = getCampusDate(currentPeriod.enrollmentStart)
       const maximumDate = getCampusDate(currentPeriod.enrollmentEnd)
-      if (!isValidAppointmentDate(maximumDate)) {
-        throw new HttpError(503, 'The enrollment closing date could not be verified. Appointment scheduling is unavailable.')
+      if (
+        !isValidAppointmentDate(enrollmentStartDate) ||
+        !isValidAppointmentDate(maximumDate) ||
+        enrollmentStartDate > maximumDate
+      ) {
+        throw new HttpError(503, 'The active enrollment date range could not be verified. Appointment scheduling is unavailable.')
       }
-      if (date > maximumDate) {
+      const periodDateError = getEnrollmentPeriodDateError(
+        date,
+        enrollmentStartDate,
+        maximumDate
+      )
+      if (periodDateError) {
         throw new HttpError(
           400,
-          `Choose a visit date on or before ${maximumDate}, the enrollment closing date.`,
+          periodDateError,
           'date'
         )
       }
@@ -290,38 +321,26 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
         throw new HttpError(403, 'Document appointments are available to new applicants only')
       }
 
-      const prevAppt =
-        existingApptSnap.exists && ['BOOKED', 'PENDING'].includes(existingApptSnap.data().status)
-          ? existingApptSnap.data()
-          : null
-      if (
-        existingApptSnap.exists &&
-        !['BOOKED', 'PENDING', 'CANCELLED'].includes(existingApptSnap.data().status)
-      ) {
-        throw new HttpError(
-          409,
-          'This appointment is locked because staff have already reviewed the submitted documents'
-        )
-      }
-      if (existingApptSnap.exists && existingApptSnap.data().phase2Audit) {
-        throw new HttpError(
-          409,
-          'This appointment is locked because staff have already reviewed the submitted documents'
-        )
-      }
+      const existingAppointment = existingApptSnap.exists ? existingApptSnap.data() : null
+      assertAppointmentCanBeChanged(existingAppointment)
       let previousSlotRef = null
       let previousSlotSnapshot = null
       if (
-        prevAppt &&
-        prevAppt.date &&
-        prevAppt.windowId &&
-        (prevAppt.date !== date || prevAppt.windowId !== win.id)
+        existingAppointment &&
+        ['BOOKED', 'PENDING'].includes(existingAppointment.status) &&
+        existingAppointment.date &&
+        existingAppointment.windowId &&
+        (existingAppointment.date !== date || existingAppointment.windowId !== win.id)
       ) {
         previousSlotRef = db
           .collection('appointmentSlots')
-          .doc(slotDocId(prevAppt.date, prevAppt.windowId))
+          .doc(slotDocId(existingAppointment.date, existingAppointment.windowId))
         previousSlotSnapshot = await tx.get(previousSlotRef)
       }
+      const prevAppt =
+        existingAppointment && ['BOOKED', 'PENDING'].includes(existingAppointment.status)
+          ? existingAppointment
+          : null
 
       const now = new Date()
       const { nextBooked } = await reserveAppointmentSlot(tx, {
@@ -332,6 +351,8 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
         label: win.label,
         defaultCapacity: win.capacity,
         existingAppointment: prevAppt,
+        enrollmentStartDate,
+        enrollmentEndDate: maximumDate,
         now,
       })
 
@@ -411,18 +432,8 @@ router.delete('/me/appointments', requireRole('student'), async (req, res) => {
 
     await db.runTransaction(async (tx) => {
       const apptSnap = await tx.get(apptRef)
-      if (!apptSnap.exists || apptSnap.data().status === 'CANCELLED') return
-      if (
-        apptSnap.data().phase2Audit ||
-        !['BOOKED', 'PENDING'].includes(apptSnap.data().status)
-      ) {
-        throw new HttpError(
-          409,
-          'This appointment is locked because staff have already reviewed the submitted documents'
-        )
-      }
-
-      const appt = apptSnap.data()
+      const appt = apptSnap.exists ? apptSnap.data() : null
+      if (!assertAppointmentCanBeCancelled(appt)) return
       if (appt.date && appt.windowId) {
         const slotRef = db.collection('appointmentSlots').doc(slotDocId(appt.date, appt.windowId))
         const slotSnap = await tx.get(slotRef)

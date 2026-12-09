@@ -55,10 +55,17 @@ export function formatAuditSummary(summary, targetId) {
   return redactedSummary || 'Change recorded.'
 }
 
-export function formatInstructorName(currentOfferingName, storedEnrollmentName) {
-  const currentName = String(currentOfferingName || '').trim()
-  if (currentName) return currentName
+function readableInstructorName(value) {
+  const name = String(value || '').trim()
+  const looksLikeOpaqueIdentifier =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(name) ||
+    /^[A-Za-z0-9_-]{20,}$/.test(name)
+  return name && !name.includes('@') && !looksLikeOpaqueIdentifier ? name : ''
+}
 
-  const storedName = String(storedEnrollmentName || '').trim()
-  return storedName.includes('@') ? '' : storedName
+export function formatInstructorName(currentOfferingName, storedEnrollmentName) {
+  const currentValue = String(currentOfferingName || '').trim()
+  if (currentValue) return readableInstructorName(currentValue)
+
+  return readableInstructorName(storedEnrollmentName)
 }

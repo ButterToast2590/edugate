@@ -1,13 +1,76 @@
-const DOWN_PAYMENT_OPTIONS = [
-  { id: 'LOW', label: 'Low down payment', percentage: 30 },
-  { id: 'HIGH', label: 'High down payment', percentage: 50 },
-]
-const CASHIER_PAYMENT_OPTIONS = [
-  ...DOWN_PAYMENT_OPTIONS,
+const DEFAULT_PAYMENT_PLAN_PERCENTAGES = Object.freeze({ LOW: 30, HIGH: 50 })
+const PAYMENT_PLAN_SETTINGS_COLLECTION = 'tuitionFeeSettings'
+const PAYMENT_PLAN_SETTINGS_DOCUMENT = 'paymentPlans'
+const PAYMENT_PLAN_OPTIONS = Object.freeze([
+  { id: 'LOW', label: 'Low down payment' },
+  { id: 'HIGH', label: 'High down payment' },
+])
+const CASHIER_PAYMENT_OPTIONS = Object.freeze([
+  ...PAYMENT_PLAN_OPTIONS,
   { id: 'FULL', label: 'Full payment', percentage: 100 },
-]
+])
 
-function calculateAssessment(units, tuitionRateCents, fixedFees) {
+function normalizePaymentPlanPercentages(value = DEFAULT_PAYMENT_PLAN_PERCENTAGES) {
+  const low = value?.LOW ?? DEFAULT_PAYMENT_PLAN_PERCENTAGES.LOW
+  const high = value?.HIGH ?? DEFAULT_PAYMENT_PLAN_PERCENTAGES.HIGH
+  if (
+    !Number.isInteger(low) ||
+    !Number.isInteger(high) ||
+    low < 1 ||
+    low > 99 ||
+    high < 1 ||
+    high > 99 ||
+    low >= high
+  ) {
+    throw new Error('Payment plan percentages must be whole numbers from 1 to 99, with Low below High')
+  }
+  return { LOW: low, HIGH: high }
+}
+
+function paymentPlanPercentagesFromAssessment(assessment, fallback = DEFAULT_PAYMENT_PLAN_PERCENTAGES) {
+  const savedPercentages = assessment?.paymentPlanPercentages || (
+    Array.isArray(assessment?.paymentOptions)
+      ? Object.fromEntries(
+          assessment.paymentOptions
+            .filter((option) => option?.id === 'LOW' || option?.id === 'HIGH')
+            .map((option) => [option.id, option.percentage])
+        )
+      : null
+  )
+  try {
+    return normalizePaymentPlanPercentages(savedPercentages || fallback)
+  } catch {
+    return normalizePaymentPlanPercentages(fallback)
+  }
+}
+
+function getPaymentPlanOptions(paymentPlanPercentages = DEFAULT_PAYMENT_PLAN_PERCENTAGES) {
+  const percentages = normalizePaymentPlanPercentages(paymentPlanPercentages)
+  return PAYMENT_PLAN_OPTIONS.map((option) => ({
+    ...option,
+    percentage: percentages[option.id],
+  }))
+}
+
+async function loadPaymentPlanPercentages(db, transaction = null) {
+  const settingsRef = db
+    .collection(PAYMENT_PLAN_SETTINGS_COLLECTION)
+    .doc(PAYMENT_PLAN_SETTINGS_DOCUMENT)
+  const snapshot = transaction
+    ? await transaction.get(settingsRef)
+    : await settingsRef.get()
+  return snapshot.exists
+    ? normalizePaymentPlanPercentages(snapshot.data())
+    : DEFAULT_PAYMENT_PLAN_PERCENTAGES
+}
+
+function calculateAssessment(
+  units,
+  tuitionRateCents,
+  fixedFees,
+  paymentPlanPercentages = DEFAULT_PAYMENT_PLAN_PERCENTAGES
+) {
+  const normalizedPaymentPlanPercentages = normalizePaymentPlanPercentages(paymentPlanPercentages)
   const numericUnits = Number(units)
   if (
     !Number.isSafeInteger(numericUnits) ||
@@ -44,7 +107,8 @@ function calculateAssessment(units, tuitionRateCents, fixedFees) {
     fixedFees: normalizedFees,
     fixedFeesCents,
     totalCents,
-    paymentOptions: DOWN_PAYMENT_OPTIONS.map((option) => {
+    paymentPlanPercentages: normalizedPaymentPlanPercentages,
+    paymentOptions: getPaymentPlanOptions(normalizedPaymentPlanPercentages).map((option) => {
       const downPaymentCents = Math.round((totalCents * option.percentage) / 100)
       return {
         ...option,
@@ -66,18 +130,37 @@ function findCashierPaymentOption(assessment, optionId) {
   if (!option || !Number.isSafeInteger(assessment?.totalCents) || assessment.totalCents < 1) {
     return null
   }
-  const amountCents = Math.round((assessment.totalCents * option.percentage) / 100)
+  const savedOption = Array.isArray(assessment.paymentOptions)
+    ? assessment.paymentOptions.find((candidate) => candidate.id === normalizedOptionId)
+    : null
+  const percentage =
+    option.id === 'FULL'
+      ? 100
+      : savedOption?.percentage ??
+        assessment.paymentPlanPercentages?.[option.id] ??
+        DEFAULT_PAYMENT_PLAN_PERCENTAGES[option.id]
+  const amountCents =
+    savedOption?.downPaymentCents ??
+    Math.round((assessment.totalCents * percentage) / 100)
   if (!Number.isSafeInteger(amountCents) || amountCents < 1) return null
   return {
     ...option,
+    percentage,
     downPaymentCents: amountCents,
     remainingCents: assessment.totalCents - amountCents,
   }
 }
 
 module.exports = {
-  DOWN_PAYMENT_OPTIONS,
+  DEFAULT_PAYMENT_PLAN_PERCENTAGES,
+  PAYMENT_PLAN_SETTINGS_COLLECTION,
+  PAYMENT_PLAN_SETTINGS_DOCUMENT,
+  PAYMENT_PLAN_OPTIONS,
   CASHIER_PAYMENT_OPTIONS,
+  normalizePaymentPlanPercentages,
+  paymentPlanPercentagesFromAssessment,
+  getPaymentPlanOptions,
+  loadPaymentPlanPercentages,
   calculateAssessment,
   findPaymentOption,
   findCashierPaymentOption,

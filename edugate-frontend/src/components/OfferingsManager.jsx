@@ -11,6 +11,7 @@ import shared, {
   SCHEDULE_DAYS,
 } from 'edugate-shared'
 import { normalizeStatus } from '../lib/status'
+import { formatInstructorName } from '../utils/displayLabels'
 import { readSessionValue, writeSessionValue } from '../utils/safeSessionState'
 
 const {
@@ -283,13 +284,18 @@ export default function OfferingsManager() {
 
   function openDrawer(offering) {
     if (busy) return
+    const storedInstructor = String(offering?.instructor || '').trim()
+    const readableInstructor = formatInstructorName(storedInstructor)
     const selectedFaculty = offering
       ? activeFacultyMembers.find(
           (facultyMember) => facultyMember.uid === offering.instructorUid
         ) ||
         activeFacultyMembers.find(
           (facultyMember) =>
-            normalizedName(facultyDisplayName(facultyMember)) === normalizedName(offering.instructor)
+            (readableInstructor &&
+              normalizedName(facultyDisplayName(facultyMember)) === normalizedName(readableInstructor)) ||
+            (storedInstructor &&
+              String(facultyMember.email || '').trim().toLowerCase() === storedInstructor.toLowerCase())
         )
       : null
     const initial = offering
@@ -298,9 +304,9 @@ export default function OfferingsManager() {
           section: normalizeOfferingBatchCode(offering),
           instructor: selectedFaculty
             ? facultyDisplayName(selectedFaculty)
-            : offering.instructor || '',
+            : readableInstructor,
           instructorUid: selectedFaculty?.uid || '',
-          instructorMode: selectedFaculty ? 'faculty' : offering.instructor ? 'other' : 'none',
+          instructorMode: selectedFaculty ? 'faculty' : readableInstructor ? 'other' : 'none',
           scheduleSlots: Array.isArray(offering.scheduleSlots)
             ? offering.scheduleSlots
                 .filter((slot) => slot && typeof slot === 'object')
@@ -647,7 +653,7 @@ export default function OfferingsManager() {
                       </>
                     )}
                   </td>
-                  <td>{offering.instructor || '-'}</td>
+                  <td>{formatInstructorName(offering.instructor) || '-'}</td>
                   <td>
                     {offering.enrolledCount}/{offering.maxSlots}
                   </td>

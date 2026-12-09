@@ -96,7 +96,14 @@ router.get('/lookup', requireRole('cashier'), async (req, res) => {
       confirmationCode: code,
       student: readStudentSummary(studentSnapshot.data()),
       periodKey,
-      assessment: assessmentSnapshot.data(),
+      assessment: {
+        ...assessmentSnapshot.data(),
+        paymentMethod:
+          handoff.paymentMethod ||
+          assessmentSnapshot.data().paymentMethod ||
+          (paymentSnapshot.exists ? paymentSnapshot.data().paymentMethod : '') ||
+          'CASH',
+      },
       cashierPaymentOptions: CASHIER_PAYMENT_OPTIONS.map(
         (option) => findCashierPaymentOption(assessmentSnapshot.data(), option.id)
       ),
@@ -180,6 +187,26 @@ router.post('/payments', requireRole('cashier'), async (req, res) => {
           errorStatus: 400,
           error: 'Choose a valid Cashier payment plan.',
           field: 'planId',
+        }
+      }
+      const expectedPlanKey =
+        handoff.paymentPlanKey || assessment.selectedPlan?.id || assessment.paymentPlanKey
+      if (!expectedPlanKey || planId !== String(expectedPlanKey).trim().toUpperCase()) {
+        return {
+          errorStatus: 409,
+          error: 'The selected payment plan does not match the student’s saved plan.',
+          field: 'planId',
+        }
+      }
+      const expectedPaymentMethod =
+        handoff.paymentMethod ||
+        assessment.paymentMethod ||
+        (paymentSnapshot.exists ? paymentSnapshot.data().paymentMethod : '')
+      if (expectedPaymentMethod && paymentMethod !== String(expectedPaymentMethod).trim().toUpperCase()) {
+        return {
+          errorStatus: 409,
+          error: 'The payment method does not match the student’s saved method.',
+          field: 'paymentMethod',
         }
       }
       if (receivedAmountCents !== selectedPlan.downPaymentCents) {

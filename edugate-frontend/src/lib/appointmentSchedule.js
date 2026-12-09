@@ -71,7 +71,8 @@ export function isAppointmentWindowEnded(visitDate, windowId, now = new Date()) 
 export function getAppointmentDateError(
   visitDate,
   today = getTodayInCampusTimezone(),
-  maximumDate = ''
+  maximumDate = '',
+  enrollmentStartDate = ''
 ) {
   if (!isValidCalendarDate(visitDate)) {
     return 'Choose a valid visit date.'
@@ -84,6 +85,19 @@ export function getAppointmentDateError(
   }
   if (maximumDate && !isValidCalendarDate(maximumDate)) {
     return 'The enrollment closing date could not be verified. Refresh the page and try again.'
+  }
+  if (enrollmentStartDate && !isValidCalendarDate(enrollmentStartDate)) {
+    return 'The enrollment opening date could not be verified. Refresh the page and try again.'
+  }
+  if (enrollmentStartDate && maximumDate && enrollmentStartDate > maximumDate) {
+    return 'The enrollment date range could not be verified. Refresh the page and try again.'
+  }
+  if (
+    enrollmentStartDate &&
+    maximumDate &&
+    (visitDate < enrollmentStartDate || visitDate > maximumDate)
+  ) {
+    return `Choose a visit date between ${enrollmentStartDate} and ${maximumDate}, within the active enrollment period.`
   }
   if (maximumDate && visitDate > maximumDate) {
     return `Choose a visit date on or before ${maximumDate}, the enrollment closing date.`

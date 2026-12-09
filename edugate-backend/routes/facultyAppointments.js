@@ -3,7 +3,17 @@ const { FieldValue, getFirestore } = require('firebase-admin/firestore')
 const { requireRole } = require('../middleware/auth')
 const { HttpError, sendError, readNotes } = require('edugate-shared')
 const { recordAuditLog } = require('../lib/auditLog')
-const { synchronizeCashierHandoff } = require('../lib/cashierHandoff')
+const {
+  CASHIER_HANDOFF_COLLECTION,
+  cashierHandoffDocumentId,
+  synchronizeCashierHandoff,
+} = require('../lib/cashierHandoff')
+const {
+  calculateAssessment,
+  findPaymentOption,
+  loadPaymentPlanPercentages,
+  paymentPlanPercentagesFromAssessment,
+} = require('../lib/paymentAssessment')
 const { isValidStudentGrade } = require('../lib/gradeScale')
 const { buildFacultyReviewQueue } = require('../lib/facultyReviewQueue')
 const {
@@ -82,10 +92,9 @@ function buildSlotISO(dateStr, hour) {
 router.get('/review-queue', requireRole('faculty', 'admin'), async (_req, res) => {
   try {
     const [appointmentsSnapshot, pendingEnrollmentsSnapshot] = await Promise.all([
-      db.collection('freshmanAppointments').limit(100).get(),
+      db.collection('freshmanAppointments').get(),
       db.collection('enrollments')
         .where('status', '==', 'PENDING_FACULTY_CHECK')
-        .limit(100)
         .get(),
     ])
     const appointments = appointmentsSnapshot.docs.map((document) => {
@@ -131,7 +140,11 @@ router.get('/freshman-appointments/lookup', requireRole('faculty', 'admin'), asy
   try {
     const rawQuery = String(req.query.q || '').trim()
     if (!rawQuery) {
-      throw new HttpError(400, 'Enter a student enrollment code, queue code, or UID.', 'q')
+      throw new HttpError(
+        400,
+        'Enter an enrollment number, appointment queue code, cashier handoff code, or UID.',
+        'q'
+      )
     }
 
     const normalizedCode = rawQuery
@@ -172,6 +185,32 @@ router.get('/freshman-appointments/lookup', requireRole('faculty', 'admin'), asy
       }
     }
 
+    if (!userDoc && !apptDoc && normalizedCode) {
+      const handoffMatches = await db
+        .collection(CASHIER_HANDOFF_COLLECTION)
+        .where('confirmationCode', '==', upperCode)
+        .limit(2)
+        .get()
+      if (handoffMatches.size > 1) {
+        throw new HttpError(
+          409,
+          'That cashier handoff code matches multiple student records. Contact an administrator.'
+        )
+      }
+      if (!handoffMatches.empty) {
+        const handoff = handoffMatches.docs[0].data()
+        const handoffStudentUid = String(handoff.studentUid || '').trim()
+        if (handoffStudentUid) {
+          const [handoffUser, handoffAppointment] = await Promise.all([
+            db.collection('users').doc(handoffStudentUid).get(),
+            db.collection('freshmanAppointments').doc(handoffStudentUid).get(),
+          ])
+          if (handoffUser.exists) userDoc = handoffUser
+          if (handoffAppointment.exists) apptDoc = handoffAppointment
+        }
+      }
+    }
+
     if (!userDoc && apptDoc) {
       const uidFromAppt = apptDoc.data()?.uid || apptDoc.id
       const uSnap = await db.collection('users').doc(uidFromAppt).get()
@@ -184,7 +223,10 @@ router.get('/freshman-appointments/lookup', requireRole('faculty', 'admin'), asy
     }
 
     if (!userDoc && !apptDoc) {
-      throw new HttpError(404, 'No student record found for that code. Check the enrollment or queue code and try again.')
+      throw new HttpError(
+        404,
+        'No student record found for that code. Check the enrollment, queue, or cashier handoff code and try again.'
+      )
     }
 
     const userData = userDoc && userDoc.exists ? userDoc.data() : {}
@@ -219,6 +261,23 @@ router.get('/freshman-appointments/lookup', requireRole('faculty', 'admin'), asy
         ? curriculumSnap.data().items
         : []
     const academicPeriod = periodsSnap.docs[0]
+    let feeScheduleSnap = null
+    let handoffSnap = null
+    let assessmentSnap = null
+    if (academicPeriod && targetUid && userData.programCode) {
+      ;[feeScheduleSnap, handoffSnap, assessmentSnap] = await Promise.all([
+        db.collection('tuitionFeeSchedules')
+          .doc(`${academicPeriod.id}__${userData.programCode}`)
+          .get(),
+        db.collection(CASHIER_HANDOFF_COLLECTION)
+          .doc(cashierHandoffDocumentId(targetUid, academicPeriod.id))
+          .get(),
+        db.collection('studentAssessments')
+          .doc(`${targetUid}__${academicPeriod.id}`)
+          .get(),
+      ])
+    }
+    const currentPaymentPlanPercentages = await loadPaymentPlanPercentages(db)
     const currentSemester = academicPeriod ? Number(academicPeriod.data().semester) : 0
     const yearLevel = Number(userData.yearLevel || 1)
     const priorCurriculumItems = curriculumItems.filter((item) => {
@@ -278,6 +337,70 @@ router.get('/freshman-appointments/lookup', requireRole('faculty', 'admin'), asy
         ? total + grade.units
         : total,
     0)
+    let paymentAssessment = null
+    if (academicPeriod && feeScheduleSnap?.exists) {
+      const savedPaymentPlanPercentages =
+        handoffSnap?.exists &&
+        handoffSnap.data().paymentPlanKey &&
+        assessmentSnap.exists
+          ? paymentPlanPercentagesFromAssessment(
+              assessmentSnap.data(),
+              currentPaymentPlanPercentages
+            )
+          : currentPaymentPlanPercentages
+      const approvedEnrollments = enrollments.filter(
+        (enrollment) =>
+          enrollment.periodKey === academicPeriod.id &&
+          String(enrollment.status || '').toUpperCase() === 'APPROVED'
+      )
+      if (approvedEnrollments.length > 0) {
+        const feeSchedule = feeScheduleSnap.data()
+        const approvedUnits = approvedEnrollments.reduce(
+          (total, enrollment) => total + Number(enrollment.units || 0),
+          0
+        )
+        const calculatedAssessment = calculateAssessment(
+          approvedUnits,
+          feeSchedule.tuitionRateCents,
+          feeSchedule.fixedFees,
+          savedPaymentPlanPercentages
+        )
+        const selectedPlanKey =
+          handoffSnap?.exists
+            ? handoffSnap.data().paymentPlanKey || assessmentSnap?.data()?.selectedPlan?.id || null
+            : assessmentSnap?.data()?.selectedPlan?.id || null
+        paymentAssessment = {
+          ...calculatedAssessment,
+          periodKey: academicPeriod.id,
+          periodLabel: [
+            academicPeriod.data().academicYear,
+            academicPeriod.data().semester === 1
+              ? '1st semester'
+              : academicPeriod.data().semester === 2
+                ? '2nd semester'
+                : 'Summer',
+          ].filter(Boolean).join(', ') || academicPeriod.id,
+          selectedPlan: selectedPlanKey
+            ? findPaymentOption(calculatedAssessment, selectedPlanKey)
+            : null,
+          paymentMethod:
+            handoffSnap?.exists
+              ? handoffSnap.data().paymentMethod || assessmentSnap?.data()?.paymentMethod || 'CASH'
+              : assessmentSnap?.data()?.paymentMethod || 'CASH',
+          approvedEnrollments: approvedEnrollments.map((enrollment) => ({
+            id: enrollment.id,
+            subjectCode: enrollment.subjectCode,
+            subjectTitle: enrollment.subjectTitle,
+            units: Number(enrollment.units || 0),
+            section: enrollment.section || '',
+            schedule: enrollment.schedule || '',
+            room: enrollment.room || '',
+          })),
+          confirmationCode:
+            handoffSnap?.exists ? handoffSnap.data().confirmationCode || '' : '',
+        }
+      }
+    }
     const isNewApplicant =
       String(userData.enrollmentType || '').toUpperCase() === 'NEW' ||
       String(userData.lifecycleStatus || '').startsWith('APPLICANT_')
@@ -290,6 +413,7 @@ router.get('/freshman-appointments/lookup', requireRole('faculty', 'admin'), asy
       checklistGradeReviewPending,
       currentSemester,
       verifiedCreditedUnits,
+      paymentAssessment,
       shiftStatus: computeShiftStatus(appt ? { ...appt, startAt, endAt } : null),
       appointment: {
         uid: targetUid,
@@ -547,6 +671,150 @@ router.post('/freshman-appointments/:uid/audit', requireRole('faculty', 'admin')
     return sendError(res, err)
   }
 })
+
+router.post(
+  '/students/:uid/payment-plan',
+  requireRole('faculty', 'admin'),
+  async (req, res) => {
+    try {
+      const uid = String(req.params.uid || '').trim()
+      const planId = String(req.body?.planId || '').trim().toUpperCase()
+      if (!uid) throw new HttpError(400, 'Student UID is required.')
+      if (!['LOW', 'HIGH'].includes(planId)) {
+        throw new HttpError(400, 'Choose a Low or High payment plan.', 'planId')
+      }
+
+      const result = await db.runTransaction(async (tx) => {
+        const [userSnap, periodsSnap, enrollmentsSnap, feeSchedulesSnap] = await Promise.all([
+          tx.get(db.collection('users').doc(uid)),
+          tx.get(db.collection('academicPeriods').where('isCurrent', '==', true)),
+          tx.get(db.collection('enrollments').where('studentUid', '==', uid)),
+          tx.get(db.collection('tuitionFeeSchedules')),
+        ])
+        if (!userSnap.exists || userSnap.data().role !== 'student') {
+          return { errorStatus: 404, error: 'Student record not found.' }
+        }
+        const period = periodsSnap.docs[0]
+        if (!period) return { errorStatus: 409, error: 'No active academic period is available.' }
+        const student = userSnap.data()
+        const handoffRef = db.collection(CASHIER_HANDOFF_COLLECTION)
+          .doc(cashierHandoffDocumentId(uid, period.id))
+        const assessmentRef = db.collection('studentAssessments').doc(`${uid}__${period.id}`)
+        const [handoffSnapshot, previousAssessmentSnapshot, currentPlanPercentages] = await Promise.all([
+          tx.get(handoffRef),
+          tx.get(assessmentRef),
+          loadPaymentPlanPercentages(db, tx),
+        ])
+        if (String(student.lifecycleStatus || '').startsWith('APPLICANT_') &&
+            (student.documentSubmissionStatus !== 'RECEIVED' ||
+              student.classificationStatus !== 'ASSIGNED')) {
+          return { errorStatus: 409, error: 'Complete document review and academic classification before assigning a payment plan.' }
+        }
+
+        const periodEnrollments = enrollmentsSnap.docs
+          .map((document) => ({ id: document.id, ...document.data() }))
+          .filter((enrollment) => enrollment.periodKey === period.id)
+        if (periodEnrollments.some((enrollment) =>
+          !['APPROVED', 'REJECTED', 'DROPPED'].includes(String(enrollment.status || '').toUpperCase())
+        )) {
+          return { errorStatus: 409, error: 'Finish reviewing every class request before assigning a payment plan.' }
+        }
+        const approvedEnrollments = periodEnrollments.filter(
+          (enrollment) => String(enrollment.status || '').toUpperCase() === 'APPROVED'
+        )
+        if (approvedEnrollments.length === 0) {
+          return { errorStatus: 409, error: 'At least one approved class is required before assigning a payment plan.' }
+        }
+
+        const feeSchedule = feeSchedulesSnap.docs
+          .map((document) => document.data())
+          .find((schedule) =>
+            schedule.periodKey === period.id &&
+            schedule.programCode === student.programCode
+          )
+        if (!feeSchedule) {
+          return { errorStatus: 404, error: 'A tuition and fee schedule is not configured for this student’s program.' }
+        }
+
+        const approvedUnits = approvedEnrollments.reduce(
+          (total, enrollment) => total + Number(enrollment.units || 0),
+          0
+        )
+        const paymentPlanPercentages =
+          handoffSnapshot.exists &&
+          handoffSnapshot.data().paymentPlanKey &&
+          previousAssessmentSnapshot.exists
+            ? paymentPlanPercentagesFromAssessment(
+                previousAssessmentSnapshot.data(),
+                currentPlanPercentages
+              )
+            : currentPlanPercentages
+        const assessment = calculateAssessment(
+          approvedUnits,
+          feeSchedule.tuitionRateCents,
+          feeSchedule.fixedFees,
+          paymentPlanPercentages
+        )
+        const selectedPlan = findPaymentOption(assessment, planId)
+        if (!selectedPlan) return { errorStatus: 400, error: 'Choose a valid payment plan.', field: 'planId' }
+
+        const handoff = await synchronizeCashierHandoff(tx, db, {
+          studentUid: uid,
+          periodKey: period.id,
+          enrollments: periodEnrollments,
+          paymentPlanKey: selectedPlan.id,
+        })
+        if (handoff.status !== 'READY') {
+          return { errorStatus: 409, error: 'The student load is not ready for Cashier handoff.' }
+        }
+
+        const now = new Date()
+        tx.set(
+          assessmentRef,
+          {
+            ...assessment,
+            periodKey: period.id,
+            periodLabel: [
+              period.data().academicYear,
+              period.data().semester === 1
+                ? '1st semester'
+                : period.data().semester === 2
+                  ? '2nd semester'
+                  : 'Summer',
+            ].filter(Boolean).join(', ') || period.id,
+            selectedPlan,
+            approvedEnrollments,
+            createdAt: previousAssessmentSnapshot.exists
+              ? previousAssessmentSnapshot.data().createdAt || now
+              : now,
+            updatedAt: now,
+          },
+          { merge: true }
+        )
+
+        return {
+          ok: true,
+          assessment: { ...assessment, selectedPlan },
+          cashierConfirmation: {
+            status: 'READY',
+            code: handoff.code,
+            paymentPlanKey: selectedPlan.id,
+          },
+        }
+      })
+
+      if (result.errorStatus) throw new HttpError(result.errorStatus, result.error, result.field)
+      await recordAuditLog(db, req.user, {
+        action: 'payment_plan.assigned',
+        targetType: 'payment_plan',
+        summary: `Assigned a ${result.cashierConfirmation.paymentPlanKey} payment plan for a student.`,
+      })
+      res.json(result)
+    } catch (err) {
+      sendError(res, err)
+    }
+  }
+)
 
 router.post(
   '/students/:uid/enrollments/:enrollmentId/review',

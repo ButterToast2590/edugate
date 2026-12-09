@@ -1,3 +1,10 @@
+function looksLikeOpaqueInstructorIdentifier(value) {
+  return (
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value) ||
+    /^[A-Za-z0-9_-]{20,}$/.test(value)
+  )
+}
+
 function createOfferingInstructorNameResolver(facultyRecords) {
   const facultyByUid = new Map()
   const facultyByEmail = new Map()
@@ -18,10 +25,19 @@ function createOfferingInstructorNameResolver(facultyRecords) {
       : facultyByEmail.get(storedInstructor.toLowerCase())
 
     if (faculty) {
-      return [faculty.firstName, faculty.lastName].filter(Boolean).join(' ').trim()
+      const currentName = [faculty.firstName, faculty.lastName].filter(Boolean).join(' ').trim()
+      return currentName.includes('@') || looksLikeOpaqueInstructorIdentifier(currentName)
+        ? ''
+        : currentName
     }
 
-    if (instructorUid || storedInstructor.includes('@')) return ''
+    if (
+      instructorUid ||
+      storedInstructor.includes('@') ||
+      looksLikeOpaqueInstructorIdentifier(storedInstructor)
+    ) {
+      return ''
+    }
     return storedInstructor
   }
 }

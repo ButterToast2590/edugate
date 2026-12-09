@@ -2,13 +2,22 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import APSOUniversityLogo from '../components/APSOUniversityLogo'
 import CloudWaveDivider from '../components/CloudWaveDivider'
 import LoginPortalModal from '../components/LoginPortalModal'
+import apsoClassroom from '../assets/apso/apso-classroom.png'
 import apsoClassroomPanorama from '../assets/apso/apso-classroom-panorama.jpg'
 import apsoLaptopEnrollment from '../assets/apso/apso-laptop-enrollment.jpg'
+import apsoLaptop from '../assets/apso/apso-laptop.png'
+import apsoLibrary from '../assets/apso/apso-library.png'
 import apsoLibraryResearch from '../assets/apso/apso-library-research.jpg'
 import apsoMobileEnrollment from '../assets/apso/apso-mobile-enrollment.jpg'
+import apsoPhone from '../assets/apso/apso-phone.png'
 import apsoStudentDocuments from '../assets/apso/apso-student-documents.jpg'
 import apsoStudentHero from '../assets/apso/apso-student-hero.jpg'
 import apsoStudentsStudyingTogether from '../assets/apso/apso-students-studying-together.jpg'
+import apsoStudentBoy from '../assets/apso/apso-student-boy.png'
+import apsoStudentCourses from '../assets/apso/apso-student-courses.png'
+import apsoStudentSmiling from '../assets/apso/apso-student-smiling.png'
+import apsoStudentsStudying from '../assets/apso/apso-students-studying.png'
+import apsoUniversityCampus from '../assets/apso/apso-university-campus.png'
 
 const enrollmentPathways = [
   {
@@ -74,23 +83,20 @@ const portalFeatures = [
 
 const campusGallery = [
   {
-    image: apsoStudentHero,
-    imageAlt: 'APSO student smiling with a laptop',
-    imageAspectClass: 'aspect-[1.14/1]',
+    image: apsoUniversityCampus,
+    imageAlt: 'APSO University campus framed by trees',
     title: 'A welcoming first step',
     description: 'Get started with a clear application path.',
   },
   {
-    image: apsoStudentsStudyingTogether,
-    imageAlt: 'APSO students learning together in a classroom',
-    imageAspectClass: 'aspect-[1.75/1]',
+    image: apsoClassroom,
+    imageAlt: 'Students following a lecture in an APSO classroom',
     title: 'Learning together',
     description: 'Keep your focus on the people and learning that matter.',
   },
   {
-    image: apsoLibraryResearch,
-    imageAlt: 'APSO student scanning a book in the library',
-    imageAspectClass: 'aspect-[1.15/1]',
+    image: apsoLibrary,
+    imageAlt: 'APSO student using a library scanner',
     title: 'A week that works for you',
     description: 'Compare schedules and make an informed choice.',
   },
@@ -99,17 +105,30 @@ const campusGallery = [
 const sampleStudentJourneys = [
   {
     quote: 'I can see what to finish before I move on to choosing classes.',
-    attribution: 'New enrollee · Sample journey',
+    attribution: 'New enrollee - Althea O. Pancho',
+    image: apsoStudentSmiling,
+    imageAlt: 'Smiling student holding books on campus',
     backgroundClass: 'bg-card-surface',
   },
   {
     quote: 'Comparing batch schedules makes it easier to find a good fit.',
-    attribution: 'Regular student · Sample journey',
+    attribution: 'Continuing student - Kacy Aliana Hufemia',
+    image: apsoStudentsStudying,
+    imageAlt: 'Four students working together around a laptop',
     backgroundClass: 'bg-warm-beige',
   },
   {
     quote: 'My enrollment and payment steps are easier to follow in one place.',
-    attribution: 'Continuing student · Sample journey',
+    attribution: 'Regular student - Gemmalyn Pielago',
+    image: apsoStudentCourses,
+    imageAlt: 'APSO students from different programs standing together on campus',
+    backgroundClass: 'bg-pale-oat',
+  },
+  {
+    quote: 'My irregular study plan gives me a clear next step each semester.',
+    attribution: 'Super Irregular - Gilbert Adriane P. Tica',
+    image: apsoStudentBoy,
+    imageAlt: 'Student holding a folder in a campus hallway',
     backgroundClass: 'bg-pale-oat',
   },
 ]
@@ -231,8 +250,7 @@ export default function Landing({ openLogin = false }) {
             className="relative z-10 mx-auto grid min-h-[560px] max-w-7xl items-center gap-12 px-6 pb-32 pt-10 lg:grid-cols-[1.05fr_0.95fr] lg:px-10 lg:pb-36 lg:pt-12"
           >
             <div className="max-w-2xl">
-              <p className="inline-flex items-center gap-2 rounded-full border border-card-surface/20 bg-card-surface/10 px-4 py-2 text-sm font-semibold text-card-surface">
-                <span className="h-2 w-2 rounded-full bg-soft-gold" />
+              <p className="text-sm font-semibold text-card-surface">
                 A brighter way to begin
               </p>
               <h1 className="mt-7 max-w-2xl text-5xl font-black leading-[1.04] tracking-tight text-card-surface sm:text-6xl lg:text-7xl">
@@ -352,11 +370,11 @@ export default function Landing({ openLogin = false }) {
                   className="h-full w-full object-cover"
                 />
               </div>
-              <div className="absolute bottom-1 right-2 h-[245px] w-[60%] rotate-6 overflow-hidden rounded-[28px] border-[7px] border-card-surface shadow-xl">
+              <div className="absolute bottom-1 right-2 h-[270px] w-[46%] rotate-6 overflow-hidden rounded-[28px] border-[7px] border-card-surface shadow-xl">
                 <img
-                  src={apsoStudentDocuments}
-                  alt="APSO applicant holding enrollment documents"
-                  className="h-full w-full object-cover"
+                  src={apsoPhone}
+                  alt="APSO University enrollment portal displayed on a smartphone"
+                  className="h-full w-full object-cover object-center"
                 />
               </div>
               <span className="absolute right-8 top-2 h-14 w-14 rounded-full border-[5px] border-soft-gold/70" />
@@ -396,12 +414,12 @@ export default function Landing({ openLogin = false }) {
               </p>
             </div>
 
-            <div className="mt-14 grid items-start gap-6 md:grid-cols-3">
+            <div className="mt-14 grid items-stretch gap-6 md:grid-cols-3">
               {enrollmentPathways.map((pathway, index) => (
                 <article
                   key={pathway.title}
-                  className={`overflow-hidden rounded-[24px] border border-border-subtle bg-card-surface p-3 shadow-md transition hover:-translate-y-2 hover:shadow-xl ${
-                    index === 1 ? 'md:mt-10' : index === 2 ? 'md:mt-5' : ''
+                  className={`flex h-full flex-col overflow-hidden rounded-[24px] border border-border-subtle bg-card-surface p-3 shadow-md transition hover:-translate-y-2 hover:shadow-xl ${
+                    index === 1 ? 'md:mt-10' : ''
                   }`}
                 >
                   <div className="relative overflow-hidden rounded-[18px]">
@@ -414,7 +432,7 @@ export default function Landing({ openLogin = false }) {
                       {pathway.number}
                     </span>
                   </div>
-                  <div className="px-3 pb-3 pt-5">
+                  <div className="flex flex-1 flex-col px-3 pb-3 pt-5">
                     <span className="inline-flex rounded-full bg-warm-beige px-3 py-1 text-xs font-bold text-navy-primary">
                       {pathway.tag}
                     </span>
@@ -424,7 +442,7 @@ export default function Landing({ openLogin = false }) {
                     </p>
                     <Link
                       to={pathway.link}
-                      className="mt-4 inline-flex items-center gap-2 font-bold text-navy-primary hover:text-text-secondary"
+                      className="mt-auto inline-flex items-center gap-2 pt-4 font-bold text-navy-primary hover:text-text-secondary"
                     >
                       {pathway.action} <span aria-hidden="true">→</span>
                     </Link>
@@ -458,9 +476,9 @@ export default function Landing({ openLogin = false }) {
                 </div>
                 <div className="mt-8 rotate-[3deg] overflow-hidden rounded-[24px] border-[5px] border-card-surface shadow-lg">
                   <img
-                    src={apsoLaptopEnrollment}
-                    alt="Laptop displaying the APSO online enrollment portal"
-                    className="aspect-[1.46/1] w-full object-cover"
+                    src={apsoLaptop}
+                    alt="Laptop showing the APSO enrollment program selection"
+                    className="aspect-[1.46/1] w-full object-cover object-center"
                   />
                 </div>
               </div>
@@ -506,21 +524,28 @@ export default function Landing({ openLogin = false }) {
               </h2>
             </div>
 
-            <div className="mt-12 grid gap-6 md:grid-cols-3">
-              <div className="overflow-hidden rounded-[28px] border-[6px] border-card-surface shadow-lg md:col-span-3">
+            <div className="mt-12 grid items-end gap-6 md:grid-cols-12">
+              <div className="overflow-hidden rounded-[28px] border-[6px] border-card-surface shadow-lg md:col-span-12">
                 <img
                   src={apsoClassroomPanorama}
                   alt="Wide view of students learning together in an APSO classroom"
                   className="aspect-[6.86/1] min-h-28 w-full object-cover object-center"
                 />
               </div>
-              {campusGallery.map((card) => (
-                <article key={card.title} className="group relative pb-5">
+              {campusGallery.map((card, index) => (
+                <article
+                  key={card.title}
+                  className={`group relative pb-5 ${
+                    index === 0 || index === 2 ? 'md:col-span-5' : 'md:col-span-2'
+                  }`}
+                >
                   <div className="overflow-hidden rounded-[28px] border-[6px] border-card-surface shadow-lg">
                     <img
                       src={card.image}
                       alt={card.imageAlt}
-                      className={`${card.imageAspectClass} w-full object-cover transition duration-500 group-hover:scale-105`}
+                      className={`${
+                        index === 1 ? 'aspect-square' : 'aspect-[1.75/1]'
+                      } w-full object-cover transition duration-500 group-hover:scale-105`}
                     />
                   </div>
                   <div className="relative mx-4 -mt-7 rounded-full border border-border-subtle bg-card-surface px-5 py-4 text-center shadow-md">
@@ -542,26 +567,34 @@ export default function Landing({ openLogin = false }) {
               <h2 className="mt-3 text-4xl font-black text-navy-primary sm:text-5xl">
                 Student voices, one step at a time.
               </h2>
-              <p className="mt-4 text-sm text-text-secondary">
-                Sample student journeys shown for illustration.
-              </p>
             </div>
 
-            <div className="mt-12 grid gap-5 md:grid-cols-3">
+            <div className="mt-12 grid items-stretch gap-5 md:grid-cols-2 xl:grid-cols-4">
               {sampleStudentJourneys.map((journey) => (
                 <figure
                   key={journey.attribution}
-                  className={`relative rounded-[26px] border border-border-subtle p-7 shadow-sm ${journey.backgroundClass}`}
+                  className={`flex h-full flex-col overflow-hidden rounded-[26px] border border-border-subtle shadow-sm ${journey.backgroundClass}`}
                 >
-                  <span aria-hidden="true" className="absolute right-6 top-1 text-7xl font-black text-soft-gold/55">
-                    “
-                  </span>
-                  <blockquote className="relative mt-8 text-xl font-semibold leading-8 text-navy-primary">
-                    “{journey.quote}”
-                  </blockquote>
-                  <figcaption className="mt-7 border-t border-border-subtle pt-4 text-sm font-bold text-text-secondary">
-                    {journey.attribution}
-                  </figcaption>
+                  <div className="aspect-[4/3] overflow-hidden">
+                    <img
+                      src={journey.image}
+                      alt={journey.imageAlt}
+                      loading="lazy"
+                      decoding="async"
+                      className="h-full w-full object-cover object-top"
+                    />
+                  </div>
+                  <div className="relative flex flex-1 flex-col p-6">
+                    <span aria-hidden="true" className="absolute right-5 top-0 text-6xl font-black text-soft-gold/55">
+                      “
+                    </span>
+                    <blockquote className="relative mt-6 text-lg font-semibold leading-7 text-navy-primary">
+                      “{journey.quote}”
+                    </blockquote>
+                    <figcaption className="mt-auto border-t border-border-subtle pt-4 text-sm font-bold text-text-secondary">
+                      {journey.attribution}
+                    </figcaption>
+                  </div>
                 </figure>
               ))}
             </div>

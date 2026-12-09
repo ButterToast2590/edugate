@@ -28,5 +28,8 @@ test('removes internal record identifiers from audit summaries', () => {
 test('prefers the current instructor name and suppresses stale email snapshots', () => {
   assert.equal(formatInstructorName('Anton Reyes', 'old@example.edu'), 'Anton Reyes')
   assert.equal(formatInstructorName('', 'old@example.edu'), '')
+  assert.equal(formatInstructorName('old@example.edu', 'Old Name'), '')
+  assert.equal(formatInstructorName('a1b2c3d4e5f6g7h8i9j0k1l2m3n4', ''), '')
+  assert.equal(formatInstructorName('', '123e4567-e89b-42d3-a456-426614174000'), '')
   assert.equal(formatInstructorName('', 'Visiting Lecturer'), 'Visiting Lecturer')
 })
