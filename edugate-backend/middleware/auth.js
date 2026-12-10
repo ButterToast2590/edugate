@@ -24,9 +24,14 @@ function requireRole(...roles) {
       next()
     } catch (err) {
       if (INVALID_TOKEN_CODES.has(err.code)) {
+        console.error('[requireRole token verification]', {
+          code: err?.code ?? null,
+          message: err?.message || String(err),
+          stack: err?.stack || null,
+        })
         return sendError(res, new HttpError(401, 'Invalid or expired login'))
       }
-      return sendError(res, err)
+      return sendError(res, err, { context: 'requireRole token verification' })
     }
   }
 }

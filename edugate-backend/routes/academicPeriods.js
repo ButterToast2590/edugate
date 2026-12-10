@@ -71,7 +71,7 @@ router.get('/', requireRole('admin', 'faculty', 'cashier', 'student'), async (re
     periods.sort((a, b) => b.academicYear.localeCompare(a.academicYear) || b.semester - a.semester)
     res.json(periods)
   } catch (err) {
-    sendError(res, err)
+    sendError(res, err, { context: 'GET /api/academic-periods' })
   }
 })
 

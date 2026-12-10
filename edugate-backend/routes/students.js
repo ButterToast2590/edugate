@@ -40,6 +40,7 @@ const {
   isSubjectActiveForEnrollment,
 } = require('../lib/studentFlow')
 const { createOfferingInstructorNameResolver } = require('../lib/offeringInstructor')
+const { buildStudentPortalPaymentState } = require('../lib/studentPortalPayment')
 const {
   CASHIER_HANDOFF_COLLECTION,
   cashierHandoffDocumentId,
@@ -1130,13 +1131,12 @@ router.get('/me', requireRole('student'), async (req, res) => {
     const resolveInstructorName = createOfferingInstructorNameResolver(
       facultySnap.docs.map((document) => ({ id: document.id, ...document.data() }))
     )
-    const rafReleased =
-      cashierHandoffSnap?.exists &&
-      cashierHandoffSnap.data().status === 'PAID' &&
-      rafSnap?.exists &&
-      rafSnap.data().status === 'GENERATED' &&
-      paymentSnap?.exists &&
-      paymentSnap.data().status === 'PAID'
+    const paymentState = buildStudentPortalPaymentState({
+      assessmentSnapshot: assessmentSnap,
+      paymentSnapshot: paymentSnap,
+      cashierHandoffSnapshot: cashierHandoffSnap,
+      rafSnapshot: rafSnap,
+    })
     const rawCurrItems = curriculumItemsOf(currSnap).map((item) => ({
       ...item,
       subjectCode: canonicalSubjectCode(subjectMap, item.subjectCode),
@@ -1457,49 +1457,17 @@ router.get('/me', requireRole('student'), async (req, res) => {
       currentEnrollments,
       offerings,
       periodOfferingCount: offSnap.docs.length,
-      paymentAssessment: assessmentSnap?.exists ? assessmentSnap.data() : null,
-      enrollmentStatus: rafReleased ? 'OFFICIALLY_ENROLLED' : null,
-      paymentSummary: rafReleased
-        ? {
-            amountCents: Number(paymentSnap.data().amountCents || 0),
-            totalAssessmentCents: Number(paymentSnap.data().totalAssessmentCents || 0),
-            cashierSelectedPlan:
-              assessmentSnap?.data()?.cashierSelectedPlan || {
-                id: paymentSnap.data().paymentPlanKey || '',
-                label:
-                  paymentSnap.data().paymentPlanLabel ||
-                  paymentSnap.data().paymentPlanKey ||
-                  '',
-              },
-            paymentPlanLabel:
-              paymentSnap.data().paymentPlanLabel ||
-              rafSnap.data().selectedPlan?.label ||
-              paymentSnap.data().paymentPlanKey ||
-              '',
-            paymentMethod: paymentSnap.data().paymentMethod || '',
-            receiptNumber: paymentSnap.data().receiptNumber || '',
-            paidAt: paymentSnap.data().paidAt || null,
-          }
-        : null,
-      cashierConfirmation: cashierHandoffSnap?.exists
-        ? cashierHandoffSnap.data().status === 'READY' &&
-          cashierHandoffSnap.data().paymentPlanKey
-          ? {
-              status: 'READY',
-              code: cashierHandoffSnap.data().confirmationCode || '',
-              paymentPlanKey: cashierHandoffSnap.data().paymentPlanKey,
-            }
-          : {
-              status:
-                cashierHandoffSnap.data().status === 'READY'
-                  ? 'PENDING_PAYMENT_PLAN'
-                  : cashierHandoffSnap.data().status || 'INACTIVE',
-              code: null,
-            }
-        : null,
+      ...paymentState,
     })
   } catch (err) {
-    sendError(res, err)
+    if (err instanceof HttpError) return sendError(res, err)
+    if (err?.code && studentAuthErrors[err.code]) {
+      return sendError(res, err, {
+        authErrors: studentAuthErrors,
+        context: 'GET /api/students/me',
+      })
+    }
+    return sendError(res, err, { context: 'GET /api/students/me' })
   }
 })
 

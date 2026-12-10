@@ -256,11 +256,10 @@ export default function FreshmanPhaseOne({
         unavailableReason: message,
       })
       setAvailabilityError(message)
-      showToast(message, 'error')
     } finally {
       if (requestVersion === slotRequestVersion.current) setLoadingSlots(false)
     }
-  }, [enrollmentStartDate, maximumDate, showToast, todayInManila])
+  }, [enrollmentStartDate, maximumDate, todayInManila])
 
   useEffect(() => {
     const loadTimer = window.setTimeout(() => {
@@ -807,7 +806,10 @@ export default function FreshmanPhaseOne({
                 Today’s appointment shifts have ended. Please select the next available open day.
               </p>
             )}
-            {dateAvailability?.date === selectedDate && !dateAvailability.isAvailable && !loadingSlots && (
+            {!availabilityError &&
+              dateAvailability?.date === selectedDate &&
+              !dateAvailability.isAvailable &&
+              !loadingSlots && (
               <p role="status" className="mt-2 text-xs font-medium text-amber-900">
                 {dateAvailability.unavailableReason || 'This date is unavailable under the appointment schedule.'}
               </p>
@@ -866,11 +868,11 @@ export default function FreshmanPhaseOne({
                     </label>
                   )
                 })
-              ) : (
+              ) : !availabilityError ? (
                 <p role="status" className="text-xs text-slate-500">
                   No appointment windows are available for this date.
                 </p>
-              )}
+              ) : null}
             </div>
 
             <button

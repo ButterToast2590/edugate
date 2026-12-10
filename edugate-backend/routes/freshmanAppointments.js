@@ -10,11 +10,14 @@ const {
   reserveAppointmentSlot,
 } = require('../lib/appointmentBooking')
 const {
+  countActiveAppointmentsForSlot,
+  getConfiguredSlotCapacity,
   getCampusDate,
   getCampusOfficeStatus,
   getDateClosureReason,
   getEnrollmentPeriodDateError,
   getRemainingSlotCount,
+  getSlotClosureReason,
   getTodayInCampusTimezone,
   hasAppointmentWindowEnded,
   isValidAppointmentDate,

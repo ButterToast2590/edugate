@@ -5,6 +5,7 @@ import { auth } from '../firebase'
 import { apiFetch } from '../api'
 import APSOUniversityLogo from '../components/APSOUniversityLogo'
 import CloudWaveDivider from '../components/CloudWaveDivider'
+import ConfirmDialog from '../components/ConfirmDialog'
 import shared from 'edugate-shared'
 import {
   getAssignedProgramCode,
@@ -24,7 +25,7 @@ const {
   readPassword,
   readMobile,
 } = shared
-const FIELD_ORDER = ['enrollmentType', 'firstName', 'middleName', 'lastName', 'email', 'password', 'admitType', 'programCode', 'yearLevel', 'contactNumber']
+const FIELD_ORDER = ['enrollmentType', 'firstName', 'middleName', 'lastName', 'email', 'password', 'confirmPassword', 'admitType', 'programCode', 'yearLevel', 'contactNumber']
 const REGISTRATION_DRAFT_STORAGE_KEY = 'edugate_reg_draft_v1'
 const EMPTY_REGISTRATION_FORM = {
   enrollmentType: 'NEW',
@@ -33,6 +34,7 @@ const EMPTY_REGISTRATION_FORM = {
   lastName: '',
   email: '',
   password: '',
+  confirmPassword: '',
   programCode: '',
   admitType: 'NEW_ENROLLEE',
   yearLevel: '1',
@@ -334,6 +336,7 @@ export default function Register() {
   const [showPassword, setShowPassword] = useState(false)
   const [hasConfirmedDetails, setHasConfirmedDetails] = useState(false)
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(Boolean(storedDraftResult.draft))
+  const [confirmClearDraft, setConfirmClearDraft] = useState(false)
   const fieldRefs = useRef({})
   const hasManuallySelectedProgram = useRef(false)
 
@@ -427,7 +430,11 @@ export default function Register() {
     setForm(updatedForm)
     setHasUnsavedChanges(true)
     setDraftStorageWarning(persistRegistrationDraft(updatedForm, step))
-    setFieldErrors((current) => ({ ...current, [key]: '' }))
+    setFieldErrors((current) => ({
+      ...current,
+      [key]: '',
+      ...(key === 'password' || key === 'confirmPassword' ? { confirmPassword: '' } : {}),
+    }))
     setError('')
   }
 
@@ -471,6 +478,11 @@ export default function Register() {
       if (lastNameError) errors.lastName = lastNameError
       if (emailError) errors.email = emailError
       if (passwordError) errors.password = passwordError
+      if (!form.confirmPassword) {
+        errors.confirmPassword = 'Confirm your password.'
+      } else if (form.confirmPassword !== form.password) {
+        errors.confirmPassword = 'Passwords do not match.'
+      }
       if (contactNumberError) errors.contactNumber = contactNumberError
     }
     return errors
@@ -577,12 +589,15 @@ export default function Register() {
     }
     setBusy(true)
 
+    const registrationForm = { ...form }
+    delete registrationForm.confirmPassword
+
     try {
       const res = await fetch(API + '/api/students/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ...form,
+          ...registrationForm,
           applicantType:
             form.admitType === 'NEW_ENROLLEE'
               ? 'FRESHMAN'
@@ -1022,6 +1037,24 @@ export default function Register() {
               </label>
 
               <label className={label}>
+                Confirm password
+                <input
+                  ref={(element) => { fieldRefs.current.confirmPassword = element }}
+                  type="password"
+                  className={fieldClass('confirmPassword')}
+                  placeholder="Re-enter your password"
+                  value={form.confirmPassword}
+                  onChange={set('confirmPassword')}
+                  minLength={8}
+                  maxLength={64}
+                  required
+                  aria-invalid={Boolean(fieldErrors.confirmPassword)}
+                  aria-describedby={fieldErrors.confirmPassword ? 'confirmPassword-error' : undefined}
+                />
+                {fieldError('confirmPassword')}
+              </label>
+
+              <label className={label}>
                 Contact number (optional)
                 <input
                   ref={(element) => { fieldRefs.current.contactNumber = element }}
@@ -1111,7 +1144,7 @@ export default function Register() {
               {hasRegistrationDraftContent(form, step) && (
                 <button
                   type="button"
-                  onClick={clearRegistrationDraft}
+                  onClick={() => setConfirmClearDraft(true)}
                   disabled={busy || isProgramDefaultsLoading}
                   className="rounded-full px-5 py-3 text-sm font-semibold text-text-secondary transition hover:bg-page-surface hover:text-navy-primary disabled:opacity-50"
                 >
@@ -1157,6 +1190,19 @@ export default function Register() {
               selectedProgram={selectedProgram}
             />
           </div>
+          {confirmClearDraft && (
+            <ConfirmDialog
+              title="Clear application draft?"
+              message="This will remove the information entered in this application from this tab. This cannot be undone."
+              confirmLabel="Clear draft"
+              danger
+              onConfirm={() => {
+                setConfirmClearDraft(false)
+                clearRegistrationDraft()
+              }}
+              onCancel={() => setConfirmClearDraft(false)}
+            />
+          )}
         </div>
       </main>
     </div>

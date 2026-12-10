@@ -40,6 +40,7 @@ const MESSAGES = {
   emailTakenStudent: 'This email is already in use. Please log in or use another email address.',
   emailNotValid: 'That email address is not valid',
   accountMissing: 'This account no longer exists in Firebase Authentication',
+  serviceUnavailable: 'The service is temporarily unavailable. Please try again later.',
 }
 
 function personNameMessage(label, min) {

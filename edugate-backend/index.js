@@ -3,12 +3,22 @@ const express = require('express')
 const cors = require('cors')
 const { initializeApp, cert } = require('firebase-admin/app')
 const { getFirestore } = require('firebase-admin/firestore')
-const { MESSAGES, sendError } = require('edugate-shared')
+const { sendError } = require('edugate-shared')
 const serviceAccount = require('./serviceAccountKey.json')
 const { requireRole } = require('./middleware/auth')
 
-initializeApp({ credential: cert(serviceAccount) })
-const db = getFirestore()
+let db
+try {
+  initializeApp({ credential: cert(serviceAccount) })
+  db = getFirestore()
+} catch (error) {
+  console.error('[Firebase Admin initialization]', {
+    code: error?.code ?? null,
+    message: error?.message || String(error),
+    stack: error?.stack || null,
+  })
+  throw error
+}
 
 const app = express()
 app.use(cors({ origin: 'http://localhost:5173' }))
@@ -29,8 +39,10 @@ app.get('/api/db-check', async (req, res) => {
     const snap = await db.collection('users').limit(1).get()
     res.json({ connected: true, documentsFound: snap.size })
   } catch (error) {
-    console.error(error)
-    res.status(500).json({ connected: false, error: MESSAGES.misunderstood })
+    return sendError(res, error, {
+      context: 'GET /api/db-check',
+      extraFields: { connected: false },
+    })
   }
 })
 
@@ -51,7 +63,7 @@ app.use('/api/students', require('./routes/students'))
 
 // Catch-all so errors come back as JSON (must stay after all the routes)
 app.use((err, req, res, next) => {
-  sendError(res, err)
+  sendError(res, err, { context: 'Express error handler' })
 })
 
 const PORT = process.env.PORT || 5000

@@ -7,6 +7,7 @@ const HTTP = {
   FORBIDDEN: 403,
   NOT_FOUND: 404,
   CONFLICT: 409,
+  SERVICE_UNAVAILABLE: 503,
   SERVER_ERROR: 500,
 }
 
@@ -48,10 +49,22 @@ class HttpError extends Error {
   }
 }
 
-function replyBody(error, field) {
-  const body = { error }
+function replyBody(error, field, extraFields) {
+  const body = { ...(extraFields || {}), error }
   if (field) body.field = field
   return body
+}
+
+function logError(err, context) {
+  if (!context) {
+    console.error(err)
+    return
+  }
+  console.error(`[${context}]`, {
+    code: err && typeof err === 'object' ? err.code ?? null : null,
+    message: err && typeof err === 'object' ? err.message || String(err) : String(err),
+    stack: err && typeof err === 'object' ? err.stack || null : null,
+  })
 }
 
 // Turns a thrown error into the JSON shape the pages already read: { error, field? }.
@@ -60,21 +73,41 @@ function sendError(res, err, options) {
 
   if (err instanceof HttpError) {
     const hide = malformedMessages.has(err.message)
-    if (hide) console.error(err)
+    if (hide) logError(err, options?.context)
     const error = hide ? MESSAGES.misunderstood : err.message
-    return res.status(err.status).json(replyBody(error, hide ? undefined : err.field))
+    return res
+      .status(err.status)
+      .json(replyBody(error, hide ? undefined : err.field, options?.extraFields))
+  }
+
+  if (
+    err &&
+    typeof err === 'object' &&
+    (err.code === 8 || err.code === '8' || err.code === 'RESOURCE_EXHAUSTED')
+  ) {
+    logError(err, options?.context)
+    return res
+      .status(HTTP.SERVICE_UNAVAILABLE)
+      .json(replyBody(MESSAGES.serviceUnavailable, undefined, options?.extraFields))
   }
 
   if (err && typeof err === 'object' && authErrors[err.code]) {
     const mapped = authErrors[err.code]
-    return res.status(mapped.status).json(replyBody(mapped.error, mapped.field))
+    logError(err, options?.context)
+    return res
+      .status(mapped.status)
+      .json(replyBody(mapped.error, mapped.field, options?.extraFields))
   }
 
-  console.error(err)
+  logError(err, options?.context)
   if (err && err.type === 'entity.parse.failed') {
-    return res.status(HTTP.BAD_REQUEST).json({ error: MESSAGES.misunderstood })
+    return res
+      .status(HTTP.BAD_REQUEST)
+      .json(replyBody(MESSAGES.misunderstood, undefined, options?.extraFields))
   }
-  return res.status(HTTP.SERVER_ERROR).json({ error: MESSAGES.misunderstood })
+  return res
+    .status(HTTP.SERVER_ERROR)
+    .json(replyBody(MESSAGES.misunderstood, undefined, options?.extraFields))
 }
 
 module.exports = {
