@@ -1,15 +1,12 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-// Shows a temporary password once. Closing it any way except the "I have copied it"
-// button asks first, because the password cannot be shown again.
 export default function PasswordDialog({ name, email, password, onDone }) {
   const [copied, setCopied] = useState(false)
   const [copyFailed, setCopyFailed] = useState(false)
   const [warning, setWarning] = useState(false)
 
   useEffect(() => {
-    // Esc asks before closing, and goes back if the warning is already showing
     const onKey = (e) => e.key === 'Escape' && setWarning((w) => !w)
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)

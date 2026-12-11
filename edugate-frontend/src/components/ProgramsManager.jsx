@@ -14,14 +14,14 @@ export default function ProgramsManager() {
   const [programs, setPrograms] = useState([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
-  const [drawer, setDrawer] = useState(null) // { editing: program or null, initial: form values }
+  const [drawer, setDrawer] = useState(null)
   const [form, setForm] = useState(emptyForm)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('ALL')
   const [formError, setFormError] = useState('')
   const [fieldErrors, setFieldErrors] = useState({})
   const [busy, setBusy] = useState(false)
-  const [confirm, setConfirm] = useState(null) // { kind: 'delete' | 'deactivate', item }
+  const [confirm, setConfirm] = useState(null)
 
   async function load() {
     setLoading(true)

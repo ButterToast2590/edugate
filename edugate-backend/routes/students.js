@@ -260,7 +260,6 @@ function buildEffectiveGrades(enrollments, priorGradeDocs) {
     })
   }
 
-  // School Personnel-approved enrollment grades are the only enrollment grades that count.
   for (const enr of enrollments) {
     if (enr.facultyCheckStatus !== 'APPROVED') continue
     const g = Number(enr.grade)
@@ -402,7 +401,6 @@ function buildApprovedLoadAssessment(
   }
 }
 
-// Public active courses list for /register
 router.get('/programs', async (req, res) => {
   try {
     const snap = await db.collection('programs').get()
@@ -420,7 +418,6 @@ router.get('/programs', async (req, res) => {
   }
 })
 
-// Public registration for new enrollees (Freshman, Transferee, Shiftee)
 router.post('/forgot-password', async (req, res) => {
   try {
     const email = readStudentEmail(req.body?.email)
@@ -658,7 +655,6 @@ router.post('/register', async (req, res) => {
   }
 })
 
-// Sync email verification status from Firebase Auth into Firestore
 router.post('/me/verify-email-sync', requireRole('student'), async (req, res) => {
   try {
     const authUser = await getAuth().getUser(req.user.uid)
@@ -853,7 +849,6 @@ router.post('/me/verification-email-request', requireRole('student'), async (req
   }
 })
 
-// Save self-inputted prior grades (raw percentage -> 1.00-5.00, UNVERIFIED until School Personnel check)
 router.post('/me/grades', requireRole('student'), async (req, res) => {
   try {
     if (!isStudentChecklistMutationAllowed('SAVE_GRADE')) {
@@ -1028,7 +1023,6 @@ router.put('/me/checklist/:subjectCode', requireRole('student'), async (req, res
   }
 })
 
-// Checklist entries are retained so students can fill up and edit prior-term records.
 router.delete('/me/grades/:subjectCode', requireRole('student'), async (req, res) => {
   try {
     throw new HttpError(
@@ -1040,7 +1034,6 @@ router.delete('/me/grades/:subjectCode', requireRole('student'), async (req, res
   }
 })
 
-// Load student profile, current period, prior grades, curriculum, and offerings
 router.get('/me', requireRole('student'), async (req, res) => {
   try {
     const uid = req.user.uid
@@ -1699,7 +1692,6 @@ router.post('/me/payment-plan', requireRole('student'), async (req, res) => {
   }
 })
 
-// Submit selected offerings for final School Personnel check (enforces current period + isEnrollmentOpen)
 router.post('/me/enroll', requireRole('student'), async (req, res) => {
   try {
     const uid = req.user.uid
@@ -2050,7 +2042,6 @@ router.post('/me/enroll', requireRole('student'), async (req, res) => {
   }
 })
 
-// Drop a subject while still awaiting final School Personnel check
 router.post('/me/drop', requireRole('student'), async (req, res) => {
   try {
     const enrollmentId = squash(req.body.enrollmentId)

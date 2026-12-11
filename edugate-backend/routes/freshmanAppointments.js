@@ -28,7 +28,6 @@ const db = getFirestore()
 const OPERATING_START_HOUR = 7
 const OPERATING_END_HOUR = 19
 
-// Two 4-hour blocks daily; raise capacity if more staff audit freshman docs
 const FIXED_TIME_WINDOWS = [
   { id: 'AM_08_12', label: 'Morning (8:00 AM – 12:00 PM)', startHour: 8, endHour: 12, capacity: 25 },
   { id: 'PM_01_05', label: 'Afternoon (1:00 PM – 5:00 PM)', startHour: 13, endHour: 17, capacity: 25 },
@@ -67,7 +66,6 @@ function assertOperatingWindow(window) {
   }
 }
 
-// Load fixed time windows, slot counts, and any active appointment for the student
 router.get('/me/appointment-slots', requireRole('student'), async (req, res) => {
   try {
     FIXED_TIME_WINDOWS.forEach(assertOperatingWindow)
@@ -200,7 +198,6 @@ router.get('/me/appointment-slots', requireRole('student'), async (req, res) => 
   }
 })
 
-// Request or update a fixed document-submission appointment after confirming core requirements
 router.post('/me/appointments', requireRole('student'), async (req, res) => {
   try {
     const uid = req.user.uid
@@ -426,7 +423,6 @@ router.post('/me/appointments', requireRole('student'), async (req, res) => {
   }
 })
 
-// Cancel an active freshman appointment and free up its slot once
 router.delete('/me/appointments', requireRole('student'), async (req, res) => {
   try {
     const uid = req.user.uid

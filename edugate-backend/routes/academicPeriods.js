@@ -17,7 +17,6 @@ const validId = (raw) => {
 
 const { currentYear, isYearOver } = require('../lib/dates')
 
-// Is enrollment open right now for this period?
 function isEnrollmentOpen(p, now = new Date()) {
   if (!p.isCurrent) return false
   if (p.override === 'open') return true
@@ -46,7 +45,6 @@ function readWindow(body) {
   return { enrollmentStart: start.toISOString(), enrollmentEnd: end.toISOString() }
 }
 
-// The enrollment window must fall in or near its academic year (catches a wrong year)
 function checkWindowFitsYear(win, firstYear) {
   const earliest = new Date(firstYear - 1, 0, 1)
   const latest = new Date(firstYear + 2, 0, 1)
@@ -85,7 +83,6 @@ router.post('/', requireRole('admin'), async (req, res) => {
       throw new HttpError(400, 'Academic year must look like 2026-2027', 'academicYear')
     }
 
-    // Only the current year's academic year can be created
     const thisYear = currentYear()
     if (first !== thisYear) {
       throw new HttpError(
@@ -125,7 +122,6 @@ router.post('/', requireRole('admin'), async (req, res) => {
   }
 })
 
-// Fix the enrollment dates (the year and semester never change)
 router.patch('/:id', requireRole('admin'), async (req, res) => {
   try {
     const id = validId(req.params.id)
@@ -160,7 +156,6 @@ router.patch('/:id', requireRole('admin'), async (req, res) => {
   }
 })
 
-// Make one period the current one (and unset the old one), all in one step
 router.patch('/:id/current', requireRole('admin'), async (req, res) => {
   try {
     const id = validId(req.params.id)
@@ -195,7 +190,6 @@ router.patch('/:id/current', requireRole('admin'), async (req, res) => {
   }
 })
 
-// Manual override: 'open', 'closed', or null (follow the schedule)
 router.patch('/:id/override', requireRole('admin'), async (req, res) => {
   try {
     const id = validId(req.params.id)
@@ -224,7 +218,6 @@ router.patch('/:id/override', requireRole('admin'), async (req, res) => {
   }
 })
 
-// Delete a period that nothing uses (for fixing a mistake)
 router.delete('/:id', requireRole('admin'), async (req, res) => {
   try {
     const id = validId(req.params.id)

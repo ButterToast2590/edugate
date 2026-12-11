@@ -155,7 +155,6 @@ router.patch('/:code/status', requireRole('admin'), async (req, res) => {
   }
 })
 
-// Permanently delete a course that nothing uses (for fixing a mistake in a new entry)
 router.delete('/:code', requireRole('admin'), async (req, res) => {
   try {
     const code = readCourseCode(req.params.code, { field: 'code', status: 404 })

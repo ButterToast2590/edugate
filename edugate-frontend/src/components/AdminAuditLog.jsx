@@ -24,10 +24,13 @@ function formatTargetType(value) {
   return formatStatusLabel(value)
 }
 
-async function requestAuditPage(role, cursor) {
+async function requestAuditPage(role, cursor, forceRefresh = false) {
   const query = new URLSearchParams({ limit: String(PAGE_SIZE), role })
   if (cursor) query.set('cursor', cursor)
-  return apiFetch('/api/admin/audit-logs?' + query.toString())
+  return apiFetch(
+    '/api/admin/audit-logs?' + query.toString(),
+    forceRefresh ? { cache: 'reload' } : undefined
+  )
 }
 
 export default function AdminAuditLog() {
@@ -52,12 +55,16 @@ export default function AdminAuditLog() {
     setAvailableRoles(result.availableRoles.filter((role) => ROLE_LABELS[role]))
   }, [])
 
-  async function loadPage(role = selectedRole, cursor = cursorHistory[cursorHistory.length - 1] || null) {
+  async function loadPage(
+    role = selectedRole,
+    cursor = cursorHistory[cursorHistory.length - 1] || null,
+    forceRefresh = false
+  ) {
     setLoading(true)
     setLoadError('')
 
     try {
-      const result = await requestAuditPage(role, cursor)
+      const result = await requestAuditPage(role, cursor, forceRefresh)
       applyPageResult(result)
     } catch (error) {
       console.error('Could not load the Admin Audit Log:', error)
@@ -144,7 +151,7 @@ export default function AdminAuditLog() {
           </label>
           <button
             type="button"
-            onClick={() => loadPage(selectedRole, currentCursor)}
+            onClick={() => loadPage(selectedRole, currentCursor, true)}
             disabled={loading}
             className="rounded-xl border border-line bg-white px-4 py-2 text-sm font-medium text-ink hover:bg-surface disabled:opacity-50"
           >
@@ -158,7 +165,7 @@ export default function AdminAuditLog() {
           <p>{loadError}</p>
           <button
             type="button"
-            onClick={() => loadPage(selectedRole, currentCursor)}
+            onClick={() => loadPage(selectedRole, currentCursor, true)}
             disabled={loading}
             className="rounded-lg border border-red-300 bg-white px-3 py-1.5 font-medium disabled:opacity-50"
           >

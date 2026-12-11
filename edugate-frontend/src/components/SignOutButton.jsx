@@ -10,6 +10,7 @@ export default function SignOutButton({
   className = '',
   disabled = false,
   warning = '',
+  onClick,
 }) {
   const navigate = useNavigate()
   const [confirming, setConfirming] = useState(false)
@@ -42,6 +43,7 @@ export default function SignOutButton({
       <button
         type="button"
         onClick={() => {
+          onClick?.()
           setError('')
           setConfirming(true)
         }}

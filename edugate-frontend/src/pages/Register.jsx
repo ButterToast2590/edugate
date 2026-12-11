@@ -334,6 +334,7 @@ export default function Register() {
   const [busy, setBusy] = useState(false)
   const [step, setStep] = useState(() => storedDraftResult.draft?.step || 1)
   const [showPassword, setShowPassword] = useState(false)
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [hasConfirmedDetails, setHasConfirmedDetails] = useState(false)
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(Boolean(storedDraftResult.draft))
   const [confirmClearDraft, setConfirmClearDraft] = useState(false)
@@ -1038,19 +1039,30 @@ export default function Register() {
 
               <label className={label}>
                 Confirm password
-                <input
-                  ref={(element) => { fieldRefs.current.confirmPassword = element }}
-                  type="password"
-                  className={fieldClass('confirmPassword')}
-                  placeholder="Re-enter your password"
-                  value={form.confirmPassword}
-                  onChange={set('confirmPassword')}
-                  minLength={8}
-                  maxLength={64}
-                  required
-                  aria-invalid={Boolean(fieldErrors.confirmPassword)}
-                  aria-describedby={fieldErrors.confirmPassword ? 'confirmPassword-error' : undefined}
-                />
+                <div className="relative">
+                  <input
+                    ref={(element) => { fieldRefs.current.confirmPassword = element }}
+                    type={showConfirmPassword ? 'text' : 'password'}
+                    className={`${fieldClass('confirmPassword')} pr-20`}
+                    placeholder="Re-enter your password"
+                    value={form.confirmPassword}
+                    onChange={set('confirmPassword')}
+                    minLength={8}
+                    maxLength={64}
+                    required
+                    aria-invalid={Boolean(fieldErrors.confirmPassword)}
+                    aria-describedby={fieldErrors.confirmPassword ? 'confirmPassword-error' : undefined}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmPassword((visible) => !visible)}
+                    aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                    aria-pressed={showConfirmPassword}
+                    className="absolute inset-y-0 right-3 my-auto h-8 rounded-full px-2 text-xs font-semibold text-navy-primary hover:bg-warm-beige"
+                  >
+                    {showConfirmPassword ? 'Hide' : 'Show'}
+                  </button>
+                </div>
                 {fieldError('confirmPassword')}
               </label>
 

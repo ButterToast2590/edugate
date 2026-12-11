@@ -21,19 +21,17 @@ try {
 }
 
 const app = express()
-app.use(cors({ origin: 'http://localhost:5173' }))
+app.use(cors({ origin: ['http://localhost:5173', 'http://localhost:4173'] }))
 app.use(express.json())
 
 app.get('/api/admin/ping', requireRole('admin'), (req, res) => {
   res.json({ message: 'Hello admin', uid: req.user.uid })
 })
 
-// Is the server alive?
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok' })
 })
 
-// Can the server talk to Firestore?
 app.get('/api/db-check', async (req, res) => {
   try {
     const snap = await db.collection('users').limit(1).get()
@@ -61,7 +59,6 @@ app.use('/api/cashier', require('./routes/cashier'))
 app.use('/api/rooms', require('./routes/rooms'))
 app.use('/api/students', require('./routes/students'))
 
-// Catch-all so errors come back as JSON (must stay after all the routes)
 app.use((err, req, res, next) => {
   sendError(res, err, { context: 'Express error handler' })
 })

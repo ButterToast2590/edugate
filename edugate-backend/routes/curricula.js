@@ -155,7 +155,6 @@ function buildCurriculumView(program, rawItems, subjectMap) {
     }
   }
 
-  // Direct checklist template pulled straight from the course curriculum
   const checklistTemplate = enriched.map((x) => ({
     courseCode: program.code,
     subjectCode: x.subjectCode,

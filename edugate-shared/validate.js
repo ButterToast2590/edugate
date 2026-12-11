@@ -16,7 +16,6 @@ function normalizeStatus(value, fallback = 'ACTIVE') {
   return status || String(fallback).trim().toUpperCase()
 }
 
-// Typing helper: capitals, digits, and dashes only.
 function cleanCode(value) {
   return String(value ?? '').toUpperCase().replace(/[^A-Z0-9-]/g, '')
 }
@@ -195,8 +194,6 @@ function readFeeName(value) {
   return name
 }
 
-// Optional unless required is true. Digits only, 11 long, starting with 09.
-// +639 is not accepted.
 function readMobile(value, options) {
   const required = Boolean(options && options.required)
   const field = (options && options.field) || 'contactNumber'

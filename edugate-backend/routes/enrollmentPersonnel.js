@@ -43,7 +43,6 @@ function assertEditable(period) {
   }
 }
 
-// Checks the duty dates against today and against the period's enrollment window
 function readDuty(body, period) {
   const { startDate, endDate } = body
   if (!isDate(startDate) || !isDate(endDate)) {
@@ -77,7 +76,6 @@ function readUids(raw) {
   return [...new Set(raw.map(validUid))]
 }
 
-// Assigned and unassigned faculty for one academic period
 router.get('/', requireRole('admin'), async (req, res) => {
   try {
     const periodId = validPeriodId(req.query.periodId)
@@ -124,7 +122,6 @@ router.get('/', requireRole('admin'), async (req, res) => {
   }
 })
 
-// Assign one or more professors in a single all-or-nothing step
 router.post('/', requireRole('admin'), async (req, res) => {
   try {
     const periodId = validPeriodId(req.body.periodId)
@@ -174,7 +171,6 @@ router.post('/', requireRole('admin'), async (req, res) => {
   }
 })
 
-// Change the duty dates
 router.patch('/:periodId/:uid', requireRole('admin'), async (req, res) => {
   try {
     const periodId = validPeriodId(req.params.periodId)
@@ -201,7 +197,6 @@ router.patch('/:periodId/:uid', requireRole('admin'), async (req, res) => {
   }
 })
 
-// Remove from enrollment duty (the faculty account is not touched)
 router.delete('/:periodId/:uid', requireRole('admin'), async (req, res) => {
   try {
     const periodId = validPeriodId(req.params.periodId)

@@ -6,7 +6,6 @@ import { useToastVisibility } from './toastContext'
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
-// More than one aria-modal element means another dialog is open on top of the panel
 const anotherDialogOpen = () => document.querySelectorAll('[aria-modal="true"]').length > 1
 
 export default function Drawer({
@@ -29,7 +28,6 @@ export default function Drawer({
     else onClose()
   }, [busy, dirty, onClose])
 
-  // Freeze the page behind the panel, focus the first usable field, and hand focus back on close
   useEffect(() => {
     if (hasActiveToast) return
 
@@ -49,7 +47,6 @@ export default function Drawer({
     }
   }, [hasActiveToast])
 
-  // Esc asks to close, and Tab stays inside the panel
   useEffect(() => {
     if (hasActiveToast) return
 
@@ -88,7 +85,6 @@ export default function Drawer({
 
   return createPortal(
     <div className="fixed inset-0 z-40">
-        {/* Clicking the dimmed area does nothing, so typed data is never lost by accident */}
         <div className="absolute inset-0 bg-black/40" aria-hidden="true" />
 
         <div

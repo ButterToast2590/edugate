@@ -48,14 +48,12 @@ const sectionInput = (body) =>
     String(value ?? '').trim()
   )
 
-// Reads a period inside a transaction. Returns null when it does not exist.
 async function readPeriod(t, db, periodKey) {
   if (!PERIOD_ID.test(String(periodKey))) return null
   const snap = await t.get(db.collection('academicPeriods').doc(periodKey))
   return snap.exists ? snap.data() : null
 }
 
-// Offerings stay editable until the period's academic year is over
 function assertEditable(period) {
   if (period && isYearOver(Number(period.academicYear.slice(0, 4)))) {
     throw new HttpError(

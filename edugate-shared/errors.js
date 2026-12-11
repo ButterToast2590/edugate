@@ -1,6 +1,5 @@
 const { MESSAGES, MALFORMED_REQUEST_MESSAGES } = require('./messages')
 
-// The common response statuses used by route and validation errors.
 const HTTP = {
   BAD_REQUEST: 400,
   UNAUTHORIZED: 401,
@@ -15,8 +14,6 @@ const ALLOWED_STATUSES = new Set(Object.values(HTTP))
 
 const malformedMessages = new Set(MALFORMED_REQUEST_MESSAGES)
 
-// Faculty login failures. Student registration passes studentAuthErrors instead,
-// because "email already used" is worded differently there.
 const facultyAuthErrors = {
   'auth/email-already-exists': { status: HTTP.CONFLICT, error: MESSAGES.emailTakenFaculty },
   'auth/user-not-found': { status: HTTP.NOT_FOUND, error: MESSAGES.accountMissing },
@@ -67,7 +64,6 @@ function logError(err, context) {
   })
 }
 
-// Turns a thrown error into the JSON shape the pages already read: { error, field? }.
 function sendError(res, err, options) {
   const authErrors = (options && options.authErrors) || facultyAuthErrors
 

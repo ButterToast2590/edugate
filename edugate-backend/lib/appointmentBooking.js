@@ -99,7 +99,6 @@ async function reserveAppointmentSlot(transaction, {
   }
 
   const nextBooked = currentBooked + 1
-  // The slot document is a transaction lock: concurrent bookings for this date/window conflict and retry.
   transaction.set(
     targetSlotRef,
     {

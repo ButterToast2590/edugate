@@ -1,8 +1,6 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-// In-page replacement for window.confirm and window.prompt, which browsers and
-// embedded previews can block. Set requireText to make the user type it to confirm.
 export default function ConfirmDialog({
   title,
   message,

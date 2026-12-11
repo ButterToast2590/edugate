@@ -3,7 +3,10 @@ const { getFirestore } = require('firebase-admin/firestore')
 const { HttpError, sendError, readCourseCode, readCurrencyAmount, readFeeName } = require('edugate-shared')
 const { requireRole } = require('../middleware/auth')
 const { recordAuditLog } = require('../lib/auditLog')
-const { findCourseDocumentByCode } = require('../lib/courseRecordLookup')
+const {
+  feeScheduleDocumentId,
+  findProgramForTransaction,
+} = require('../lib/tuitionFeeLookups')
 const {
   DEFAULT_PAYMENT_PLAN_PERCENTAGES,
   PAYMENT_PLAN_SETTINGS_COLLECTION,
@@ -29,10 +32,6 @@ function readPaymentPlanPercentages(value) {
       'paymentPlanPercentages'
     )
   }
-}
-
-function feeScheduleId(periodKey, programCode) {
-  return periodKey + '__' + programCode
 }
 
 function readPeriodKey(value) {
@@ -168,15 +167,15 @@ router.put('/:periodKey/:programCode', requireRole('admin'), async (req, res) =>
     const tuitionRateCents = readCurrencyAmount(req.body.tuitionRate, 'tuitionRate')
     const fixedFees = readFixedFees(req.body.fixedFees)
     const db = getFirestore()
-    const scheduleRef = db.collection(FEE_SCHEDULE_COLLECTION).doc(feeScheduleId(periodKey, programCode))
+    const scheduleRef = db.collection(FEE_SCHEDULE_COLLECTION)
+      .doc(feeScheduleDocumentId(periodKey, programCode))
 
     const wasCreated = await db.runTransaction(async (transaction) => {
-      const [periodSnapshot, programsSnapshot, existingSchedule] = await Promise.all([
+      const [periodSnapshot, programSnapshot, existingSchedule] = await Promise.all([
         transaction.get(db.collection('academicPeriods').doc(periodKey)),
-        transaction.get(db.collection('programs')),
+        findProgramForTransaction(transaction, db, programCode),
         transaction.get(scheduleRef),
       ])
-      const programSnapshot = findCourseDocumentByCode(programsSnapshot, programCode)
       if (!periodSnapshot.exists) throw new HttpError(404, 'Academic period not found')
       if (!programSnapshot) throw new HttpError(404, 'Course not found')
 
@@ -200,11 +199,11 @@ router.put('/:periodKey/:programCode', requireRole('admin'), async (req, res) =>
     await recordAuditLog(db, req.user, {
       action: wasCreated ? 'tuition_fee_schedule.created' : 'tuition_fee_schedule.updated',
       targetType: 'tuition_fee_schedule',
-      targetId: feeScheduleId(periodKey, programCode),
+      targetId: feeScheduleDocumentId(periodKey, programCode),
       summary: (wasCreated ? 'Created' : 'Updated') +
         ' tuition fee schedule for ' + programCode + ' in ' + periodKey + '.',
     })
-    res.json({ ok: true, id: feeScheduleId(periodKey, programCode) })
+    res.json({ ok: true, id: feeScheduleDocumentId(periodKey, programCode) })
   } catch (error) {
     sendError(res, error)
   }
@@ -218,7 +217,8 @@ router.delete('/:periodKey/:programCode', requireRole('admin'), async (req, res)
       status: 404,
     })
     const db = getFirestore()
-    const scheduleRef = db.collection(FEE_SCHEDULE_COLLECTION).doc(feeScheduleId(periodKey, programCode))
+    const scheduleRef = db.collection(FEE_SCHEDULE_COLLECTION)
+      .doc(feeScheduleDocumentId(periodKey, programCode))
 
     await db.runTransaction(async (transaction) => {
       const scheduleSnapshot = await transaction.get(scheduleRef)
@@ -229,7 +229,7 @@ router.delete('/:periodKey/:programCode', requireRole('admin'), async (req, res)
     await recordAuditLog(db, req.user, {
       action: 'tuition_fee_schedule.deleted',
       targetType: 'tuition_fee_schedule',
-      targetId: feeScheduleId(periodKey, programCode),
+      targetId: feeScheduleDocumentId(periodKey, programCode),
       summary: 'Deleted tuition fee schedule for ' + programCode + ' in ' + periodKey + '.',
     })
     res.json({ ok: true })

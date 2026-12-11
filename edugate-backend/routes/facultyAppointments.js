@@ -16,6 +16,7 @@ const {
 } = require('../lib/paymentAssessment')
 const { isValidStudentGrade } = require('../lib/gradeScale')
 const { buildFacultyReviewQueue } = require('../lib/facultyReviewQueue')
+const { findFeeScheduleForTransaction } = require('../lib/tuitionFeeLookups')
 const {
   hasPendingPriorGradeReviews,
   isPriorCurriculumItem,
@@ -130,7 +131,6 @@ router.get('/review-queue', requireRole('faculty', 'admin'), async (_req, res) =
   }
 })
 
-// GET /api/faculty-appointments/freshman-appointments/lookup?q=...
 router.get('/freshman-appointments/lookup', requireRole('faculty', 'admin'), async (req, res) => {
   try {
     const rawQuery = String(req.query.q || '').trim()
@@ -451,7 +451,6 @@ router.get('/freshman-appointments/lookup', requireRole('faculty', 'admin'), asy
   }
 })
 
-// POST /api/faculty-appointments/freshman-appointments/:uid/audit
 router.post('/freshman-appointments/:uid/audit', requireRole('faculty', 'admin'), async (req, res) => {
   try {
     const uid = String(req.params.uid || '').trim()
@@ -680,11 +679,10 @@ router.post(
       }
 
       const result = await db.runTransaction(async (tx) => {
-        const [userSnap, periodsSnap, enrollmentsSnap, feeSchedulesSnap] = await Promise.all([
+        const [userSnap, periodsSnap, enrollmentsSnap] = await Promise.all([
           tx.get(db.collection('users').doc(uid)),
           tx.get(db.collection('academicPeriods').where('isCurrent', '==', true)),
           tx.get(db.collection('enrollments').where('studentUid', '==', uid)),
-          tx.get(db.collection('tuitionFeeSchedules')),
         ])
         if (!userSnap.exists || userSnap.data().role !== 'student') {
           return { errorStatus: 404, error: 'Student record not found.' }
@@ -721,12 +719,13 @@ router.post(
           return { errorStatus: 409, error: 'At least one approved class is required before assigning a payment plan.' }
         }
 
-        const feeSchedule = feeSchedulesSnap.docs
-          .map((document) => document.data())
-          .find((schedule) =>
-            schedule.periodKey === period.id &&
-            schedule.programCode === student.programCode
-          )
+        const feeScheduleSnapshot = await findFeeScheduleForTransaction(
+          tx,
+          db,
+          period.id,
+          student.programCode
+        )
+        const feeSchedule = feeScheduleSnapshot?.data() || null
         if (!feeSchedule) {
           return { errorStatus: 404, error: 'A tuition and fee schedule is not configured for this student’s program.' }
         }

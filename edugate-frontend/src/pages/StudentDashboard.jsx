@@ -19,6 +19,7 @@ import {
 import shared from 'edugate-shared'
 import { readSessionValue, writeSessionValue } from '../utils/safeSessionState'
 import { isValidPercentageGrade } from '../utils/inputValidation'
+import { createExponentialBackoff } from '../lib/exponentialBackoff'
 
 const QUICK_SCORES = [95, 90, 85, 80, 75]
 const STUDENT_TABS = ['enroll', 'checklist', 'enrollment', 'payment']
@@ -117,6 +118,7 @@ export default function StudentDashboard() {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false)
   const [restoredTab] = useState(() =>
     readSessionValue(
       'edugate_student_tab_v1',
@@ -132,6 +134,7 @@ export default function StudentDashboard() {
   const [selectedIds, setSelectedIds] = useState([])
   const [submitting, setSubmitting] = useState(false)
   const [verificationBusy, setVerificationBusy] = useState(false)
+  const [verificationCheckBusy, setVerificationCheckBusy] = useState(false)
   const [verificationCooldown, setVerificationCooldown] = useState(0)
   const [verificationCheckMessage, setVerificationCheckMessage] = useState('')
   const [isEmailChangeFormOpen, setIsEmailChangeFormOpen] = useState(false)
@@ -139,6 +142,14 @@ export default function StudentDashboard() {
   const [emailChangeError, setEmailChangeError] = useState('')
   const [emailChangeBusy, setEmailChangeBusy] = useState(false)
   const verificationCheckInProgress = useRef(false)
+  const verificationTimerRef = useRef(null)
+  const verificationNextCheckAtRef = useRef(0)
+  const checkEmailVerificationRef = useRef(null)
+  const [verificationBackoff] = useState(() => createExponentialBackoff({
+    baseDelayMs: 30_000,
+    maxDelayMs: 4 * 60_000,
+    maxFailures: 6,
+  }))
   const initialTabInitialized = useRef(Boolean(restoredTab))
   const [droppingId, setDroppingId] = useState('')
   const [confirmDrop, setConfirmDrop] = useState(null)
@@ -421,18 +432,89 @@ export default function StudentDashboard() {
     showToast('Payment plan saved. Present your Cashier code when paying.', 'success')
   }
 
-  const checkEmailVerification = useCallback(async () => {
+  const scheduleVerificationCheck = useCallback((delayMs) => {
+    if (verificationTimerRef.current !== null) {
+      window.clearTimeout(verificationTimerRef.current)
+      verificationTimerRef.current = null
+    }
+    if (document.visibilityState === 'hidden' || delayMs === null) return
+
+    verificationTimerRef.current = window.setTimeout(() => {
+      verificationTimerRef.current = null
+      checkEmailVerificationRef.current?.()
+    }, delayMs)
+  }, [])
+
+  const checkEmailVerification = useCallback(async (manual = false) => {
     const user = auth.currentUser
-    if (!user || verificationCheckInProgress.current) return
+    if (!user) {
+      setVerificationCheckMessage('Your sign-in session has expired. Sign in again to check verification.')
+      return
+    }
+    if (verificationCheckInProgress.current) return
+    if (!manual) {
+      if (
+        document.visibilityState === 'hidden' ||
+        verificationBackoff.getState().paused
+      ) {
+        return
+      }
+      const remainingDelay = verificationNextCheckAtRef.current - Date.now()
+      if (remainingDelay > 0) {
+        scheduleVerificationCheck(remainingDelay)
+        return
+      }
+    }
+
+    if (verificationTimerRef.current !== null) {
+      window.clearTimeout(verificationTimerRef.current)
+      verificationTimerRef.current = null
+    }
     verificationCheckInProgress.current = true
+    setVerificationCheckBusy(true)
+    let nextDelay = null
+
+    const scheduleRetry = (message) => {
+      const retry = verificationBackoff.recordFailure()
+      const pauseMessage = retry.paused
+        ? ' Automatic checking is paused after repeated failures; use Check again to retry.'
+        : ' Automatic checks are backing off.'
+      setVerificationCheckMessage(message + pauseMessage)
+      if (!retry.paused) {
+        verificationNextCheckAtRef.current = Date.now() + retry.delayMs
+        nextDelay = retry.delayMs
+      } else {
+        verificationNextCheckAtRef.current = 0
+      }
+    }
+
+    const resumeNormalChecks = () => {
+      verificationBackoff.reset()
+      setVerificationCheckMessage('')
+      verificationNextCheckAtRef.current = Date.now() + 5000
+      nextDelay = 5000
+    }
+
     try {
       await reload(user)
-      if (!user.emailVerified) return
+      if (!user.emailVerified) {
+        resumeNormalChecks()
+        return
+      }
 
       const result = await apiFetch('/api/students/me/verify-email-sync', { method: 'POST' })
-      if (result.error) throw new Error(result.error)
-      if (!result.emailVerified) return
+      if (result.error) {
+        scheduleRetry(result.error)
+        return
+      }
+      if (!result.emailVerified) {
+        scheduleRetry('Email verification is not synchronized yet.')
+        return
+      }
 
+      verificationBackoff.reset()
+      verificationNextCheckAtRef.current = 0
+      setVerificationCheckMessage('')
       setData((current) =>
         current
           ? {
@@ -449,16 +531,15 @@ export default function StudentDashboard() {
           : current
       )
       setVerificationCooldown(0)
-      setVerificationCheckMessage('')
       showToast('Email verified. You can now enroll in classes.', 'success')
     } catch (err) {
-      setVerificationCheckMessage(
-        err.message || 'We could not check your verification status just now. We will keep trying.'
-      )
+      scheduleRetry(err.message || 'We could not check your verification status just now.')
     } finally {
       verificationCheckInProgress.current = false
+      setVerificationCheckBusy(false)
+      if (nextDelay !== null) scheduleVerificationCheck(nextDelay)
     }
-  }, [showToast])
+  }, [scheduleVerificationCheck, showToast, verificationBackoff])
 
   const isProfileEmailVerified = data?.profile?.emailVerified
 
@@ -468,21 +549,49 @@ export default function StudentDashboard() {
   }, [])
 
   useEffect(() => {
-    if (isProfileEmailVerified !== false) return undefined
+    checkEmailVerificationRef.current = checkEmailVerification
+    if (isProfileEmailVerified !== false) {
+      if (verificationTimerRef.current !== null) {
+        window.clearTimeout(verificationTimerRef.current)
+        verificationTimerRef.current = null
+      }
+      return undefined
+    }
 
     const checkWhenVisible = () => {
-      if (document.visibilityState === 'visible') checkEmailVerification()
+      if (document.visibilityState === 'hidden') {
+        if (verificationTimerRef.current !== null) {
+          window.clearTimeout(verificationTimerRef.current)
+          verificationTimerRef.current = null
+        }
+        return
+      }
+      if (verificationBackoff.getState().paused) return
+
+      const remainingDelay = verificationNextCheckAtRef.current - Date.now()
+      if (remainingDelay > 0) {
+        scheduleVerificationCheck(remainingDelay)
+      } else {
+        checkEmailVerificationRef.current?.()
+      }
     }
     checkWhenVisible()
-    const timer = window.setInterval(checkWhenVisible, 5000)
     document.addEventListener('visibilitychange', checkWhenVisible)
     window.addEventListener('focus', checkWhenVisible)
     return () => {
-      window.clearInterval(timer)
+      if (verificationTimerRef.current !== null) {
+        window.clearTimeout(verificationTimerRef.current)
+        verificationTimerRef.current = null
+      }
       document.removeEventListener('visibilitychange', checkWhenVisible)
       window.removeEventListener('focus', checkWhenVisible)
     }
-  }, [isProfileEmailVerified, checkEmailVerification])
+  }, [
+    checkEmailVerification,
+    isProfileEmailVerified,
+    scheduleVerificationCheck,
+    verificationBackoff,
+  ])
 
   useEffect(() => {
     if (verificationCooldown <= 0) return undefined
@@ -1008,6 +1117,84 @@ export default function StudentDashboard() {
   return (
     <div className="playful-page-background min-h-screen">
       <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
+        {mobileNavigationOpen && (
+          <div className="fixed inset-0 z-50 lg:hidden">
+            <button
+              type="button"
+              aria-label="Close student navigation"
+              onClick={() => setMobileNavigationOpen(false)}
+              className="absolute inset-0 bg-slate-950/40"
+            />
+            <aside
+              id="student-mobile-navigation"
+              className="absolute inset-y-0 left-0 flex w-80 max-w-[85vw] flex-col bg-white p-5 shadow-2xl"
+            >
+              <div className="flex items-center justify-between gap-3 border-b border-slate-200 pb-4">
+                <div className="flex items-center gap-3">
+                  <APSOUniversityLogo className="h-10 w-10" />
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                      Student Portal
+                    </p>
+                    <p className="text-sm font-semibold text-slate-900">
+                      {[profile.firstName, profile.lastName].filter(Boolean).join(' ')}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMobileNavigationOpen(false)}
+                  className="rounded-full border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700"
+                >
+                  Close
+                </button>
+              </div>
+              <nav aria-label="Student sections" className="mt-5 flex-1 space-y-2">
+                {!isApplicantOnboarding && studentTabs.map((studentTab) => (
+                  <button
+                    key={studentTab.id}
+                    type="button"
+                    disabled={studentTab.locked}
+                    aria-current={tab === studentTab.id ? 'page' : undefined}
+                    title={studentTab.locked ? studentTab.lockHint : undefined}
+                    onClick={() => {
+                      setTab(studentTab.id)
+                      setMobileNavigationOpen(false)
+                    }}
+                    className={`w-full rounded-xl px-4 py-3 text-left text-sm font-semibold ${
+                      tab === studentTab.id
+                        ? 'bg-soft-gold text-navy-primary'
+                        : studentTab.locked
+                          ? 'cursor-not-allowed bg-slate-100 text-slate-400'
+                          : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {studentTab.label}
+                  </button>
+                ))}
+                {applicantChecklistAvailable && (
+                  <button
+                    type="button"
+                    aria-current={tab === 'checklist' ? 'page' : undefined}
+                    onClick={() => {
+                      setTab('checklist')
+                      setMobileNavigationOpen(false)
+                    }}
+                    className="w-full rounded-xl bg-slate-50 px-4 py-3 text-left text-sm font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    Prior-term checklist
+                  </button>
+                )}
+              </nav>
+              <div className="border-t border-slate-200 pt-4">
+                <SignOutButton
+                  className="flex justify-center"
+                  onClick={() => setMobileNavigationOpen(false)}
+                />
+              </div>
+            </aside>
+          </div>
+        )}
         <div className="rounded-[28px] border border-white/85 bg-white/75 p-5 shadow-[0_10px_34px_rgba(15,23,42,0.06)] ring-1 ring-slate-900/5 backdrop-blur-2xl sm:p-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="flex min-w-0 items-start gap-3">
@@ -1040,8 +1227,23 @@ export default function StudentDashboard() {
                   {profile.email}
                 </div>
               )}
+              <button
+                type="button"
+                aria-controls="student-mobile-navigation"
+                aria-expanded={mobileNavigationOpen}
+                aria-label={mobileNavigationOpen ? 'Close navigation menu' : 'Open navigation menu'}
+                onClick={() => setMobileNavigationOpen((isOpen) => !isOpen)}
+                className="flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 lg:hidden"
+              >
+                <span aria-hidden="true" className="flex flex-col gap-1">
+                  <span className="h-0.5 w-4 rounded bg-current" />
+                  <span className="h-0.5 w-4 rounded bg-current" />
+                  <span className="h-0.5 w-4 rounded bg-current" />
+                </span>
+                {mobileNavigationOpen ? 'Close menu' : 'Menu'}
+              </button>
               <SignOutButton
-                className="flex flex-col items-end"
+                className="hidden flex-col items-end lg:flex"
               />
             </div>
           </div>
@@ -1070,6 +1272,14 @@ export default function StudentDashboard() {
                 </p>
               )}
               <div className="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={verificationCheckBusy}
+                  onClick={() => checkEmailVerification(true)}
+                  className="rounded-full border border-border-subtle bg-card-surface px-4 py-2 text-xs font-semibold text-navy-primary hover:bg-page-surface disabled:opacity-50"
+                >
+                  {verificationCheckBusy ? 'Checking...' : 'Check again'}
+                </button>
                 <button
                   type="button"
                   disabled={verificationBusy || verificationCooldown > 0}
@@ -1240,7 +1450,7 @@ export default function StudentDashboard() {
             )}
             {(!isApplicantOnboarding || applicantChecklistAvailable) && (
               <>
-                <div className="flex flex-wrap gap-2">
+                <nav aria-label="Student sections" className="hidden flex-wrap gap-2 lg:flex">
                   {!isApplicantOnboarding && (
                     studentTabs.map((studentTab) => (
                       <button
@@ -1275,7 +1485,7 @@ export default function StudentDashboard() {
                       Prior-term checklist
                     </button>
                   )}
-                </div>
+                </nav>
                 {isRegularGuidedFlow && nextStepHint && (
                   <p role="status" className="mt-3 rounded-xl border border-slate-200 bg-white/70 px-3.5 py-2.5 text-xs text-slate-600">
                     {nextStepHint}

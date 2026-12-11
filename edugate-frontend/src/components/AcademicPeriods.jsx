@@ -1,18 +1,17 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiFetch } from '../api'
 import ConfirmDialog from './ConfirmDialog'
 import Drawer from './Drawer'
 import { useToast } from './toastContext'
+import { createExponentialBackoff } from '../lib/exponentialBackoff'
 
 const semesterName = { 1: '1st semester', 2: '2nd semester', 3: 'Summer' }
 const periodLabel = (p) => p.academicYear + ', ' + semesterName[p.semester]
 const fmt = (iso) => new Date(iso).toLocaleString('en-PH', { dateStyle: 'medium', timeStyle: 'short' })
 
-// Once the academic year is over (January 1 after its second year), its dates are locked
 const isLocked = (p) => new Date().getFullYear() >= Number(p.academicYear.slice(0, 4)) + 2
 
 const pad = (n) => String(n).padStart(2, '0')
-// ISO string -> the value a datetime-local input expects, in this computer's time zone
 function toLocalInput(iso) {
   const d = new Date(iso)
   return (
@@ -37,6 +36,12 @@ export default function AcademicPeriods() {
   const [periods, setPeriods] = useState([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
+  const [refreshPaused, setRefreshPaused] = useState(false)
+  const [refreshBackoff] = useState(() => createExponentialBackoff({
+    baseDelayMs: 60_000,
+    maxDelayMs: 8 * 60_000,
+    maxFailures: 5,
+  }))
   const [form, setForm] = useState(emptyForm)
   const [formInitial, setFormInitial] = useState(emptyForm())
   const [editing, setEditing] = useState(null)
@@ -44,26 +49,114 @@ export default function AcademicPeriods() {
   const [formError, setFormError] = useState('')
   const [fieldErrors, setFieldErrors] = useState({})
   const [busy, setBusy] = useState(false)
-  const [confirm, setConfirm] = useState(null) // { kind, period }
+  const [confirm, setConfirm] = useState(null)
+  const refreshTimerRef = useRef(null)
+  const nextRefreshAtRef = useRef(0)
+  const requestInFlightRef = useRef(false)
+  const loadRef = useRef(null)
 
-  async function load(silent = false) {
-    if (!silent) setLoading(true)
-    const data = await apiFetch('/api/academic-periods')
-    if (Array.isArray(data)) {
-      setPeriods(data)
-      setLoadError('')
-    } else if (!silent) {
-      setLoadError(data.error || 'Could not load academic periods')
+  const clearRefreshTimer = useCallback(() => {
+    if (refreshTimerRef.current !== null) {
+      window.clearTimeout(refreshTimerRef.current)
+      refreshTimerRef.current = null
     }
-    setLoading(false)
-  }
+  }, [])
+
+  const scheduleRefresh = useCallback((delayMs) => {
+    clearRefreshTimer()
+    if (delayMs === null) {
+      nextRefreshAtRef.current = 0
+      return
+    }
+    nextRefreshAtRef.current = Date.now() + delayMs
+    if (document.visibilityState === 'hidden') return
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = null
+      nextRefreshAtRef.current = 0
+      loadRef.current?.(true)
+    }, delayMs)
+  }, [clearRefreshTimer])
+
+  const load = useCallback(async (silent = false, forceRefresh = false) => {
+    if (requestInFlightRef.current) return
+    requestInFlightRef.current = true
+    clearRefreshTimer()
+    nextRefreshAtRef.current = 0
+    if (!silent) setLoading(true)
+
+    const handleFailure = (message, httpStatus) => {
+      setLoadError(message)
+      const status = Number(httpStatus)
+      if (Number.isFinite(status) && status > 0 && status < 500) {
+        refreshBackoff.pause()
+        setRefreshPaused(true)
+        nextRefreshAtRef.current = 0
+        return
+      }
+
+      const retry = refreshBackoff.recordFailure()
+      setRefreshPaused(retry.paused)
+      if (!retry.paused) scheduleRefresh(retry.delayMs)
+      else nextRefreshAtRef.current = 0
+    }
+
+    try {
+      const data = await apiFetch(
+        '/api/academic-periods',
+        forceRefresh ? { cache: 'reload' } : undefined
+      )
+      if (Array.isArray(data)) {
+        setPeriods(data)
+        setLoadError('')
+        refreshBackoff.reset()
+        setRefreshPaused(false)
+        scheduleRefresh(60_000)
+      } else {
+        handleFailure(data?.error || 'Could not load academic periods', data?.httpStatus)
+      }
+    } catch (error) {
+      handleFailure(error.message || 'Could not load academic periods')
+    } finally {
+      requestInFlightRef.current = false
+      setLoading(false)
+    }
+  }, [clearRefreshTimer, refreshBackoff, scheduleRefresh])
 
   useEffect(() => {
-    load()
-    // refresh every minute so the status follows the schedule
-    const id = setInterval(() => load(true), 60000)
-    return () => clearInterval(id)
-  }, [])
+    let wasHidden = document.visibilityState === 'hidden'
+    loadRef.current = load
+    const initialLoadTimer = window.setTimeout(() => loadRef.current?.(), 0)
+
+    const handleVisibilityChange = () => {
+      const isHidden = document.visibilityState === 'hidden'
+      if (isHidden) {
+        wasHidden = true
+        clearRefreshTimer()
+        return
+      }
+      if (wasHidden) {
+        wasHidden = false
+        const backoffState = refreshBackoff.getState()
+        if (backoffState.paused) return
+        if (backoffState.failures > 0) {
+          const remainingDelay = nextRefreshAtRef.current - Date.now()
+          if (remainingDelay > 0) {
+            scheduleRefresh(remainingDelay)
+            return
+          }
+        }
+        clearRefreshTimer()
+        loadRef.current?.(true)
+      }
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => {
+      window.clearTimeout(initialLoadTimer)
+      clearRefreshTimer()
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
+  }, [clearRefreshTimer, load, refreshBackoff, scheduleRefresh])
 
   const set = (key) => (e) => {
     setForm({ ...form, [key]: e.target.value })
@@ -269,14 +362,24 @@ export default function AcademicPeriods() {
             Only the current period can be open for enrollment.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={startAdd}
-          disabled={busy}
-          className="shrink-0 rounded-full bg-ios-blue px-5 py-2 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
-        >
-          Add academic period
-        </button>
+        <div className="flex shrink-0 gap-2">
+          <button
+            type="button"
+            onClick={() => load(false, true)}
+            disabled={loading}
+            className="rounded-full border border-line px-4 py-2 text-sm font-semibold text-ios-blue hover:bg-surface disabled:opacity-50"
+          >
+            {loading ? 'Refreshing...' : 'Refresh'}
+          </button>
+          <button
+            type="button"
+            onClick={startAdd}
+            disabled={busy}
+            className="rounded-full bg-ios-blue px-5 py-2 text-sm font-semibold text-white hover:bg-ios-blue-dark disabled:opacity-50"
+          >
+            Add academic period
+          </button>
+        </div>
       </div>
 
       {!loading && loadError && (
@@ -284,12 +387,14 @@ export default function AcademicPeriods() {
           {loadError}{' '}
           <button
             type="button"
-            onClick={() => load()}
-            disabled={busy}
+            onClick={() => load(false, true)}
+            disabled={loading}
             className="font-medium text-ios-blue hover:underline disabled:opacity-50"
           >
             Try again
           </button>
+          {periods.length > 0 && <span> The last successful data remains visible.</span>}
+          {refreshPaused && <span> Automatic refresh is paused; use Refresh to try again.</span>}
         </p>
       )}
 

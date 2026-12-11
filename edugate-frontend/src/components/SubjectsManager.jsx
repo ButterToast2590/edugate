@@ -22,7 +22,7 @@ export default function SubjectsManager() {
   const [gradeScale, setGradeScale] = useState({ options: [3], defaultGrade: 3 })
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
-  const [drawer, setDrawer] = useState(null) // { editing: subject or null, initial: form values }
+  const [drawer, setDrawer] = useState(null)
   const [form, setForm] = useState(emptyForm)
   const [pick, setPick] = useState({ code: '', minGrade: '3' })
   const [formError, setFormError] = useState('')
@@ -30,7 +30,7 @@ export default function SubjectsManager() {
   const [busy, setBusy] = useState(false)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('ACTIVE')
-  const [confirm, setConfirm] = useState(null) // { kind: 'delete' | 'deactivate' | 'duplicateTitle', item?, match? }
+  const [confirm, setConfirm] = useState(null)
   const errorRef = useRef(null)
 
   async function load() {
@@ -108,7 +108,6 @@ export default function SubjectsManager() {
     init()
   }, [])
 
-  // Keep a red message in view if the panel is scrolled
   useEffect(() => {
     if (formError) errorRef.current?.scrollIntoView({ block: 'nearest' })
   }, [formError])
@@ -132,7 +131,6 @@ export default function SubjectsManager() {
 
   const closeDrawer = () => setDrawer(null)
 
-  // A prerequisite that is chosen but not added yet also counts as unsaved
   const dirty =
     drawer !== null &&
     (form.code !== drawer.initial.code ||
@@ -143,7 +141,6 @@ export default function SubjectsManager() {
 
   const titleOf = (code) => subjects.find((s) => s.code === code)?.title || ''
 
-  // Only active subjects, not the subject being edited, and not already added
   const pickable = subjects.filter(
     (s) =>
       s.status === 'ACTIVE' &&

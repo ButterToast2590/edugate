@@ -7,7 +7,6 @@ import { useToast } from './toastContext'
 import shared from 'edugate-shared'
 import { normalizeStatus } from '../lib/status'
 
-// Must match EMAIL_DOMAIN in the backend (routes/faculty.js)
 const EMAIL_DOMAIN = 'apso.edu.ph'
 const SUFFIX = '@' + EMAIL_DOMAIN
 const ADMIN_DEPARTMENTS = [
@@ -42,13 +41,13 @@ export default function FacultyManagement() {
   const [departmentLoadError, setDepartmentLoadError] = useState('')
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
-  const [drawer, setDrawer] = useState(null) // { editing: faculty or null, initial: form values }
+  const [drawer, setDrawer] = useState(null)
   const [form, setForm] = useState(emptyForm)
   const [formError, setFormError] = useState('')
   const [fieldErrors, setFieldErrors] = useState({})
   const [busy, setBusy] = useState(false)
-  const [confirm, setConfirm] = useState(null) // { kind: 'deactivate' | 'email' | 'reset', faculty?, body? }
-  const [secret, setSecret] = useState(null) // { name, email, password }
+  const [confirm, setConfirm] = useState(null)
+  const [secret, setSecret] = useState(null)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('ALL')
 
@@ -166,7 +165,6 @@ export default function FacultyManagement() {
     }
 
     const body = { firstName, lastName, department, contactNumber }
-    // New accounts need an email. When editing, a blank username keeps the current email.
     if (!editing || form.username) {
       let email
       try {

@@ -73,9 +73,15 @@ export default function AdminDashboard() {
           type="button"
           aria-controls="admin-navigation"
           aria-expanded={mobileNavigationOpen}
+          aria-label={mobileNavigationOpen ? 'Close navigation menu' : 'Open navigation menu'}
           onClick={() => setMobileNavigationOpen((isOpen) => !isOpen)}
-          className="shrink-0 rounded-full border border-border-subtle bg-card-surface px-4 py-2 text-sm font-semibold text-navy-primary hover:bg-page-surface"
+          className="flex shrink-0 items-center gap-2 rounded-full border border-border-subtle bg-card-surface px-4 py-2 text-sm font-semibold text-navy-primary hover:bg-page-surface"
         >
+          <span aria-hidden="true" className="flex flex-col gap-1">
+            <span className="h-0.5 w-4 rounded bg-current" />
+            <span className="h-0.5 w-4 rounded bg-current" />
+            <span className="h-0.5 w-4 rounded bg-current" />
+          </span>
           {mobileNavigationOpen ? 'Close menu' : 'Menu'}
         </button>
       </header>
@@ -131,7 +137,7 @@ export default function AdminDashboard() {
           </nav>
 
           <div className="mt-auto border-t border-border-subtle pt-5">
-            <SignOutButton />
+            <SignOutButton onClick={() => setMobileNavigationOpen(false)} />
           </div>
         </div>
       </aside>

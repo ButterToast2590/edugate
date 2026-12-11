@@ -97,6 +97,7 @@ function getReviewStatusClass(status) {
 export default function FacultyDashboard() {
   const toast = useToast()
 
+  const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false)
   const [codeInput, setCodeInput] = useState('')
   const [searching, setSearching] = useState(false)
   const [lookupError, setLookupError] = useState('')
@@ -109,7 +110,7 @@ export default function FacultyDashboard() {
   const queueItemRefs = useRef(new Map())
   const [activeReviewTab, setActiveReviewTab] = useState('class-load')
 
-  const [record, setRecord] = useState(null) // { requiredDocs, shiftStatus, appointment }
+  const [record, setRecord] = useState(null)
   const [checkedDocs, setCheckedDocs] = useState(new Set())
   const [toFollowDocIds, setToFollowDocIds] = useState(new Set())
   const [decision, setDecision] = useState('VERIFIED')
@@ -126,7 +127,7 @@ export default function FacultyDashboard() {
   const [formError, setFormError] = useState('')
   const [gradeReviewError, setGradeReviewError] = useState('')
   const [saving, setSaving] = useState(false)
-  const [confirmAction, setConfirmAction] = useState(null) // { type: 'save' | 'signout' | 'clear' }
+  const [confirmAction, setConfirmAction] = useState(null)
 
   const queuePageResult = useMemo(
     () =>
@@ -204,6 +205,7 @@ export default function FacultyDashboard() {
   }, [updateApplicantQueue])
 
   function retryApplicantQueue() {
+    setMobileNavigationOpen(false)
     setQueueLoading(true)
     setQueueError('')
     loadApplicantQueue()
@@ -296,6 +298,7 @@ export default function FacultyDashboard() {
       return
     }
 
+    setMobileNavigationOpen(false)
     setCodeInput(lookupCode)
     setLookupError('')
     if (
@@ -312,6 +315,7 @@ export default function FacultyDashboard() {
 
   function runLookup(event) {
     event?.preventDefault()
+    setMobileNavigationOpen(false)
     if (searching || saving) return
     requestApplicantLookup(codeInput)
   }
@@ -616,7 +620,36 @@ export default function FacultyDashboard() {
 
   return (
     <div className="min-h-screen bg-page-surface lg:flex">
-      <aside className="flex w-full flex-col border-b border-border-subtle bg-card-surface lg:sticky lg:top-0 lg:h-screen lg:w-[330px] lg:shrink-0 lg:border-b-0 lg:border-r">
+      <header className="flex items-center justify-between gap-4 border-b border-border-subtle bg-card-surface px-4 py-3 lg:hidden">
+        <div className="flex items-center gap-3">
+          <APSOUniversityLogo className="h-10 w-10" />
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary">
+              School Personnel
+            </p>
+            <p className="text-sm font-bold text-navy-primary">Applicant review</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          aria-controls="faculty-navigation"
+          aria-expanded={mobileNavigationOpen}
+          aria-label={mobileNavigationOpen ? 'Close navigation menu' : 'Open navigation menu'}
+          onClick={() => setMobileNavigationOpen((isOpen) => !isOpen)}
+          className="flex items-center gap-2 rounded-full border border-border-subtle bg-card-surface px-4 py-2 text-sm font-semibold text-navy-primary hover:bg-page-surface"
+        >
+          <span aria-hidden="true" className="flex flex-col gap-1">
+            <span className="h-0.5 w-4 rounded bg-current" />
+            <span className="h-0.5 w-4 rounded bg-current" />
+            <span className="h-0.5 w-4 rounded bg-current" />
+          </span>
+          {mobileNavigationOpen ? 'Close menu' : 'Menu'}
+        </button>
+      </header>
+      <aside
+        id="faculty-navigation"
+        className={`${mobileNavigationOpen ? 'flex' : 'hidden'} max-h-[calc(100vh-4rem)] w-full flex-col overflow-y-auto border-b border-border-subtle bg-card-surface lg:sticky lg:top-0 lg:flex lg:h-screen lg:max-h-none lg:w-[330px] lg:shrink-0 lg:overflow-visible lg:border-b-0 lg:border-r`}
+      >
         <div className="flex items-center gap-3 px-5 py-5">
           <APSOUniversityLogo className="h-11 w-11" />
           <div>
@@ -666,6 +699,7 @@ export default function FacultyDashboard() {
                 type="button"
                 disabled={searching || saving}
                 onClick={() => {
+                  setMobileNavigationOpen(false)
                   setCodeInput('')
                   setPinnedLookupCodes([])
                   setQueuePage(1)
@@ -684,6 +718,37 @@ export default function FacultyDashboard() {
             </p>
           )}
         </form>
+
+        {record && (
+          <nav
+            aria-label="Applicant review sections"
+            className="border-t border-border-subtle px-4 py-4 lg:hidden"
+          >
+            <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-text-secondary">
+              Review sections
+            </h2>
+            <div className="mt-2 space-y-2">
+              {REVIEW_TABS.map((reviewTab) => (
+                <button
+                  key={reviewTab.id}
+                  type="button"
+                  aria-current={activeReviewTab === reviewTab.id ? 'page' : undefined}
+                  onClick={() => {
+                    setActiveReviewTab(reviewTab.id)
+                    setMobileNavigationOpen(false)
+                  }}
+                  className={`w-full rounded-xl px-3 py-2.5 text-left text-sm font-semibold ${
+                    activeReviewTab === reviewTab.id
+                      ? 'bg-pale-oat text-navy-primary'
+                      : 'bg-page-surface text-text-secondary hover:text-navy-primary'
+                  }`}
+                >
+                  {reviewTab.label}
+                </button>
+              ))}
+            </div>
+          </nav>
+        )}
 
         <div className="flex max-h-80 flex-1 flex-col overflow-y-auto border-t border-border-subtle px-3 py-4 lg:max-h-none">
           <div className="mb-3 flex items-center justify-between px-1">
@@ -704,6 +769,7 @@ export default function FacultyDashboard() {
             onChange={(event) => {
               setQueueStatusFilter(event.target.value)
               setQueuePage(1)
+              setMobileNavigationOpen(false)
             }}
             className="mb-3 w-full rounded-xl border border-border-subtle bg-page-surface px-3 py-2 text-sm text-navy-primary outline-none focus:border-soft-gold focus:ring-2 focus:ring-soft-gold/40"
           >
@@ -755,7 +821,10 @@ export default function FacultyDashboard() {
                   }}
                   type="button"
                   disabled={searching || saving}
-                  onClick={() => requestApplicantLookup(applicant.lookupCode)}
+                  onClick={() => {
+                    setMobileNavigationOpen(false)
+                    requestApplicantLookup(applicant.lookupCode)
+                  }}
                   aria-current={isSelected || isPinned ? 'true' : undefined}
                   className={`w-full rounded-2xl border p-3 text-left transition ${
                     isSelected || isPinned
@@ -802,7 +871,10 @@ export default function FacultyDashboard() {
                 <button
                   type="button"
                   disabled={queuePageResult.page <= 1}
-                  onClick={() => setQueuePage(queuePageResult.page - 1)}
+                  onClick={() => {
+                    setQueuePage(queuePageResult.page - 1)
+                    setMobileNavigationOpen(false)
+                  }}
                   className="rounded-full border border-border-subtle px-3 py-1.5 text-xs font-semibold text-navy-primary disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   Previous
@@ -810,7 +882,10 @@ export default function FacultyDashboard() {
                 <button
                   type="button"
                   disabled={queuePageResult.page >= queuePageResult.pageCount}
-                  onClick={() => setQueuePage(queuePageResult.page + 1)}
+                  onClick={() => {
+                    setQueuePage(queuePageResult.page + 1)
+                    setMobileNavigationOpen(false)
+                  }}
                   className="rounded-full border border-border-subtle px-3 py-1.5 text-xs font-semibold text-navy-primary disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   Next
@@ -825,6 +900,7 @@ export default function FacultyDashboard() {
             className="flex justify-center"
             disabled={saving || searching}
             warning={dirty ? 'Unsaved review changes will be discarded.' : ''}
+            onClick={() => setMobileNavigationOpen(false)}
           />
         </div>
       </aside>

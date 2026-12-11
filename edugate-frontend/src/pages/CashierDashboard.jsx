@@ -30,6 +30,7 @@ function formatPaymentDate(value) {
 }
 
 export default function CashierDashboard() {
+  const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false)
   const [code, setCode] = useState('')
   const [receiptNumber, setReceiptNumber] = useState('')
   const [paymentPlanId, setPaymentPlanId] = useState('')
@@ -129,12 +130,68 @@ export default function CashierDashboard() {
               <h1 className="text-2xl font-bold">Cashier Portal</h1>
             </div>
           </div>
-          <SignOutButton
-            disabled={processing}
-          />
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              aria-controls="cashier-mobile-navigation"
+              aria-expanded={mobileNavigationOpen}
+              aria-label={mobileNavigationOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              onClick={() => setMobileNavigationOpen((isOpen) => !isOpen)}
+              className="flex items-center gap-2 rounded-full border border-line bg-white px-3.5 py-2 text-sm font-semibold text-ink hover:bg-surface lg:hidden"
+            >
+              <span aria-hidden="true" className="flex flex-col gap-1">
+                <span className="h-0.5 w-4 rounded bg-current" />
+                <span className="h-0.5 w-4 rounded bg-current" />
+                <span className="h-0.5 w-4 rounded bg-current" />
+              </span>
+              {mobileNavigationOpen ? 'Close menu' : 'Menu'}
+            </button>
+            <SignOutButton className="hidden lg:flex" disabled={processing} />
+          </div>
         </header>
 
-        <section className="rounded-card border border-line bg-white p-5 shadow-sm sm:p-6 print:hidden">
+        {mobileNavigationOpen && (
+          <div className="fixed inset-0 z-50 lg:hidden">
+            <button
+              type="button"
+              aria-label="Close Cashier navigation"
+              onClick={() => setMobileNavigationOpen(false)}
+              className="absolute inset-0 bg-slate-950/40"
+            />
+            <aside
+              id="cashier-mobile-navigation"
+              className="absolute inset-y-0 right-0 flex w-80 max-w-[85vw] flex-col bg-white p-5 shadow-2xl"
+            >
+              <div className="flex-1 space-y-2">
+                <a
+                  href="#cashier-lookup"
+                  onClick={() => setMobileNavigationOpen(false)}
+                  className="block rounded-xl bg-surface px-4 py-3 text-sm font-semibold text-ink hover:bg-line/40"
+                >
+                  Find student payment
+                </a>
+                {record && (
+                  <a
+                    href="#cashier-record"
+                    onClick={() => setMobileNavigationOpen(false)}
+                    className="block rounded-xl bg-surface px-4 py-3 text-sm font-semibold text-ink hover:bg-line/40"
+                  >
+                    Payment record
+                  </a>
+                )}
+              </div>
+              <div className="border-t border-line pt-4">
+                <SignOutButton
+                  className="flex justify-center"
+                  disabled={processing}
+                  onClick={() => setMobileNavigationOpen(false)}
+                />
+              </div>
+            </aside>
+          </div>
+        )}
+
+        <section id="cashier-lookup" className="rounded-card border border-line bg-white p-5 shadow-sm sm:p-6 print:hidden">
           <h2 className="text-lg font-semibold">Find student payment</h2>
           <p className="mt-1 text-sm text-muted">
             Enter the code the student received after School Personnel approval and payment-plan selection.
@@ -177,7 +234,7 @@ export default function CashierDashboard() {
         </section>
 
         {record && (
-          <div className="mt-6 space-y-5">
+          <div id="cashier-record" className="mt-6 space-y-5">
             <section className="rounded-card border border-line bg-white p-5 shadow-sm sm:p-6 print:hidden">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>

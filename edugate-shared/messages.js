@@ -1,6 +1,3 @@
-// Exact sentences from the approved message catalog.
-// Routes and pages will import these later so the wording cannot drift.
-
 const UNUNDERSTOOD = 'That request was not understood. Refresh the page and try again.'
 
 const MESSAGES = {
@@ -80,7 +77,6 @@ function invalidCurriculumPlacementMessage(subjectCode, courseCode) {
     courseCode + ' has an invalid year or semester.'
 }
 
-// Requests the page should never send. The real text stays in the terminal.
 const MALFORMED_REQUEST_MESSAGES = [
   'active must be true or false',
   'open must be true or false',

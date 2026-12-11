@@ -22,22 +22,19 @@ export default function CurriculumManager() {
   const [curriculumLoadError, setCurriculumLoadError] = useState('')
   const [busy, setBusy] = useState(false)
 
-  // Add to curriculum form state
   const [subjectCode, setSubjectCode] = useState('')
   const [year, setYear] = useState('1')
   const [semester, setSemester] = useState('1')
   const [formError, setFormError] = useState('')
   const [fieldErrors, setFieldErrors] = useState({})
-  const [addDrawer, setAddDrawer] = useState(null) // { initial: { subjectCode, year, semester } }
+  const [addDrawer, setAddDrawer] = useState(null)
 
-  // Direct subject lookup across courses
   const [lookupCode, setLookupCode] = useState('')
   const [lookupResult, setLookupResult] = useState(null)
   const [lookupError, setLookupError] = useState('')
   const [lookupFieldError, setLookupFieldError] = useState('')
 
-  // Move slot drawer & remove confirm
-  const [moveDrawer, setMoveDrawer] = useState(null) // { item, initial: { year, semester } }
+  const [moveDrawer, setMoveDrawer] = useState(null)
   const [moveForm, setMoveForm] = useState({ year: '1', semester: '1' })
   const [moveError, setMoveError] = useState('')
   const [moveFieldErrors, setMoveFieldErrors] = useState({})

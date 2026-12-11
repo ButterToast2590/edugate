@@ -26,7 +26,6 @@ function readDetails(body) {
   }
 }
 
-// 12 characters with upper, lower and digits, leaving out look-alikes (0 O 1 l I)
 const UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ'
 const LOWER = 'abcdefghijkmnopqrstuvwxyz'
 const DIGITS = '23456789'
@@ -42,7 +41,6 @@ function generatePassword() {
   return chars.join('')
 }
 
-// Returns the user's doc only if it belongs to a faculty member
 async function findFaculty(uid) {
   const id = String(uid || '')
   if (!id || id.includes('/')) throw new HttpError(404, 'School Personnel account not found')
@@ -129,7 +127,6 @@ router.post('/', requireRole('admin'), async (req, res) => {
   }
 })
 
-// Edit details, and optionally fix the email
 router.patch('/:uid', requireRole('admin'), async (req, res) => {
   try {
     const { ref, data } = await findFaculty(req.params.uid)
@@ -175,7 +172,6 @@ router.patch('/:uid', requireRole('admin'), async (req, res) => {
   }
 })
 
-// Activate or deactivate an account
 router.patch('/:uid/status', requireRole('admin'), async (req, res) => {
   try {
     if (typeof req.body.active !== 'boolean') {
@@ -197,7 +193,6 @@ router.patch('/:uid/status', requireRole('admin'), async (req, res) => {
   }
 })
 
-// New temporary password, shown once. The old one stops working and they are signed out.
 router.post('/:uid/reset-password', requireRole('admin'), async (req, res) => {
   try {
     const { data } = await findFaculty(req.params.uid)

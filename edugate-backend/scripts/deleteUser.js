@@ -23,7 +23,6 @@ async function main() {
     if (err.code !== 'auth/user-not-found') throw err
   }
 
-  // Find the record by uid, or by email if the login is already gone
   let records = []
   if (user) {
     const snap = await db.collection('users').doc(user.uid).get()

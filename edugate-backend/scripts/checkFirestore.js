@@ -5,7 +5,6 @@ const serviceAccount = require('../serviceAccountKey.json')
 
 initializeApp({ credential: cert(serviceAccount) })
 
-// Gives up after 15 seconds, so a stuck step shows up as a message instead of waiting forever
 function timed(name, work) {
   const started = Date.now()
   const limit = new Promise((_, reject) =>

@@ -12,7 +12,6 @@ const periodName = (p) => p.academicYear + ', ' + semesterName[p.semester]
 const localDate = (iso) => new Date(iso).toLocaleDateString('en-CA')
 const today = () => new Date().toLocaleDateString('en-CA')
 
-// Start with the enrollment window's dates, and never suggest an end date in the past
 function defaultDates(period) {
   if (!period) return { startDate: '', endDate: '' }
   const end = localDate(period.enrollmentEnd)
@@ -52,13 +51,13 @@ export default function EnrollmentPersonnel() {
   const [loadError, setLoadError] = useState('')
   const [selected, setSelected] = useState(new Set())
   const [dates, setDates] = useState({ startDate: '', endDate: '' })
-  const [editDrawer, setEditDrawer] = useState(null) // { person, initial: { startDate, endDate } }
+  const [editDrawer, setEditDrawer] = useState(null)
   const [editDates, setEditDates] = useState({ startDate: '', endDate: '' })
   const [editError, setEditError] = useState('')
   const [editFieldErrors, setEditFieldErrors] = useState({})
   const [assignError, setAssignError] = useState('')
   const [assignFieldErrors, setAssignFieldErrors] = useState({})
-  const [assignDrawer, setAssignDrawer] = useState(null) // { initial: { selectedUids, startDate, endDate } }
+  const [assignDrawer, setAssignDrawer] = useState(null)
   const [removeTarget, setRemoveTarget] = useState(null)
   const [busy, setBusy] = useState(false)
 
@@ -113,7 +112,6 @@ export default function EnrollmentPersonnel() {
         }
         setData(res)
         setLoadError('')
-        // Drop anyone who is no longer in the unassigned list
         setSelected((previous) =>
           new Set(
             [...previous].filter((uid) =>

@@ -56,7 +56,6 @@ function readPrerequisites(body) {
   })
 }
 
-// Would giving `code` these prerequisites create a loop (A needs B, B needs A)?
 function createsLoop(code, prereqCodes, subjects) {
   const stack = [...prereqCodes]
   const seen = new Set()
@@ -78,7 +77,6 @@ function checkPrerequisites(code, prereqs, subjects, existingCodes) {
   const missing = codes.filter((c) => !subjects.has(c))
   if (missing.length) throw new HttpError(400, 'Unknown subject: ' + missing.join(', '))
 
-  // Prerequisites that are already saved may be inactive; new ones must be active
   const inactive = codes.filter((c) => !isActive(subjects.get(c)) && !existingCodes.has(c))
   if (inactive.length) {
     throw new HttpError(400, 'Inactive subjects cannot be added as prerequisites: ' + inactive.join(', '))
@@ -175,7 +173,6 @@ router.post('/', requireRole('admin'), async (req, res) => {
   }
 })
 
-// Edit title, units and prerequisites (the code never changes)
 router.patch('/:code', requireRole('admin'), async (req, res) => {
   try {
     const code = readSubjectCode(req.params.code, { status: 404 })
@@ -241,7 +238,7 @@ router.patch('/:code/status', requireRole('admin'), async (req, res) => {
       const subjects = await loadAll(t, db)
       const current = subjects.get(code)
       if (!current) throw new HttpError(404, 'Subject not found')
-      if (isActive(current) === activate) return false // already in that state
+      if (isActive(current) === activate) return false
 
       if (!activate) {
         const { curricula, offerings } = await loadSubjectReferenceRecords(t, db)
@@ -292,7 +289,6 @@ router.patch('/:code/status', requireRole('admin'), async (req, res) => {
   }
 })
 
-// Permanently delete a subject that nothing uses (for fixing a mistake in a new entry)
 router.delete('/:code', requireRole('admin'), async (req, res) => {
   try {
     const code = readSubjectCode(req.params.code, { status: 404 })
